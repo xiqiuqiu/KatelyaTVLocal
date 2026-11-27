@@ -127,6 +127,8 @@ export async function fetchSourcePreferencesInBatches(
       responses.some((response) =>
         response.results.some((result) => result.kind === 'direct')
       );
+    const checksStartupAvailability =
+      options.startupProbe && !options.background && !hasVerifiedCandidate;
     let response: Response;
     try {
       response = await fetcher(endpoint, {
@@ -141,10 +143,10 @@ export async function fetchSourcePreferencesInBatches(
         signal: options.signal,
         body: JSON.stringify({
           sources: batch,
-          ...(start === 0 && options.startupProbe && !options.background
-            ? { startupProbe: true }
-            : {}),
-          ...(start > 0 && options.allowLiveProbeFallback !== false
+          ...(checksStartupAvailability ? { startupProbe: true } : {}),
+          ...(start > 0 &&
+          !checksStartupAvailability &&
+          options.allowLiveProbeFallback !== false
             ? { checkRankedAvailability: false }
             : {}),
           ...(options.allowLiveProbeFallback === undefined

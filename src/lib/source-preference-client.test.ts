@@ -6,7 +6,7 @@ describe('source preference client batching', () => {
   });
 
   it.each([true, false])(
-    'only requests early startup results in the first foreground batch (verified: %s)',
+    'keeps ranked startup checks enabled until a batch confirms direct playback (verified: %s)',
     async (verified) => {
       const fetchMock = jest.fn(async (_url: string, init?: RequestInit) => ({
         ok: true,
@@ -32,11 +32,16 @@ describe('source preference client batching', () => {
         'startupProbe',
         true
       );
-      expect(JSON.parse(String(second?.body))).not.toHaveProperty(
-        'startupProbe'
-      );
-      if (verified) expect(second).toHaveProperty('priority', 'low');
-      else expect(second).not.toHaveProperty('priority');
+      const secondBody = JSON.parse(String(second?.body));
+      if (verified) {
+        expect(secondBody).not.toHaveProperty('startupProbe');
+        expect(secondBody).toHaveProperty('checkRankedAvailability', false);
+        expect(second).toHaveProperty('priority', 'low');
+      } else {
+        expect(secondBody).toHaveProperty('startupProbe', true);
+        expect(secondBody).not.toHaveProperty('checkRankedAvailability');
+        expect(second).not.toHaveProperty('priority');
+      }
     }
   );
 

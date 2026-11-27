@@ -667,6 +667,39 @@ describe('PlayPage source initialization', () => {
       }
     );
 
+    it('starts on a confirmed first batch without waiting for background rankings', async () => {
+      window.localStorage.setItem('enableOptimization', 'true');
+      const sources = Array.from({ length: 7 }, (_, index) =>
+        createSource({ source: `line-${index}`, id: String(index) })
+      );
+      const preference = deferred<Response>();
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith('/api/search'))
+          return Promise.resolve(response({ results: sources }));
+        if (url === '/api/source-preference') {
+          return JSON.parse(String(init?.body)).sources.length === 1
+            ? preference.promise
+            : Promise.resolve(
+                response({
+                  results: [{ sourceKey: 'line-1-1', kind: 'direct' }],
+                })
+              );
+        }
+        return originalFetch(input, init);
+      });
+      mockSearchParams = new URLSearchParams({ title: sources[0].title });
+      await act(async () => {
+        render(<PlayPage />);
+      });
+      expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+        'data-source',
+        'line-1'
+      );
+      expect(media()?.loadSource).toHaveBeenCalledWith(sources[1].episodes[0]);
+    });
+
     describe('30 second startup choices', () => {
       const emitNative = (event: string) => {
         mockArtPlayerInstance?.video.addEventListener?.mock.calls

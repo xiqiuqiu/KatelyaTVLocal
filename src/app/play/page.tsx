@@ -4961,7 +4961,10 @@ function usePlayPageSession() {
     const requestedUrls = new Map(
       requestSources.map(({ sourceKey, episodeUrl }) => [sourceKey, episodeUrl])
     );
-    let finishExtendedWait: (() => void) | undefined;
+    let confirmStartupBatch: () => void = () => undefined;
+    const confirmedStartupBatch = new Promise<void>((resolve) => {
+      confirmStartupBatch = resolve;
+    });
     const appliedResults = new Set<string>();
 
     const applyPreferenceResults = (
@@ -5064,13 +5067,17 @@ function usePlayPageSession() {
       setPrecomputedVideoInfo(videoInfoMap);
       scoreCurrentSelection();
       if (
-        finishExtendedWait &&
-        sourceEntries.some(({ sourceKey }) => {
-          const kind = statusMap.get(sourceKey)?.kind;
-          return kind === 'direct' || kind === 'playable';
+        !options.background &&
+        preferenceData.results.some((result) => {
+          const kind = statusMap.get(result.sourceKey)?.kind;
+          return (
+            result.kind === 'direct' &&
+            appliedResults.has(result.sourceKey) &&
+            (kind === 'direct' || kind === 'playable')
+          );
         })
       ) {
-        finishExtendedWait();
+        confirmStartupBatch();
       }
     };
 
@@ -5100,6 +5107,7 @@ function usePlayPageSession() {
 
     await Promise.race([
       settledPromise,
+      confirmedStartupBatch,
       new Promise<null>((resolve) =>
         window.setTimeout(resolve, SOURCE_PREFERENCE_FAST_BUDGET_MS, null)
       ),
@@ -5109,9 +5117,7 @@ function usePlayPageSession() {
     if (!preferenceSettled && !confirmed) {
       await Promise.race([
         settledPromise,
-        new Promise<void>((resolve) => {
-          finishExtendedWait = resolve;
-        }),
+        confirmedStartupBatch,
         new Promise<null>((resolve) =>
           window.setTimeout(
             resolve,
@@ -5123,7 +5129,6 @@ function usePlayPageSession() {
           )
         ),
       ]);
-      finishExtendedWait = undefined;
       if (!preferenceStillCurrent()) return null;
       confirmed = pickBestSource(true);
     }
