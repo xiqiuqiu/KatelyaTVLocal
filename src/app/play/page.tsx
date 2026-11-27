@@ -93,6 +93,7 @@ import {
   sanitizePlaybackEvidenceUrl,
   summarizeUserAgent,
 } from '@/lib/playback-attempt';
+import { createPlaybackBufferProgress } from '@/lib/playback-buffer-progress';
 import {
   type PlaybackHistoryRecord,
   resolvePlaybackHistoryRecovery,
@@ -246,6 +247,7 @@ const SOURCE_PREFERENCE_MAX_BUDGET_MS = 3000;
 const SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS = 1800;
 const PROGRESSIVE_SOURCE_PROBE_MAX_TIMEOUT_MS = 2600;
 const PROGRESSIVE_SOURCE_PROBE_BUFFER_SECONDS = 5;
+const HLS_FORWARD_BUFFER_SECONDS = 60;
 const SOURCE_CHANGE_TIMEOUT_MS = 10_000;
 const PROGRESSIVE_SOURCE_PROBE_STABLE_DELAY_MS = 10000;
 const PROGRESSIVE_SOURCE_PROBE_INTERVAL_MS = 20000;
@@ -1620,6 +1622,9 @@ function usePlayPageSession() {
   const wasPlayingBeforeBackgroundRef = useRef(false);
   const startupFeedbackSentRef = useRef(false);
   const waitingRecoveryTimerRef = useRef<number | null>(null);
+  const bufferedProgressRef = useRef<ReturnType<
+    typeof createPlaybackBufferProgress
+  > | null>(null);
   const playbackStarvationRef = useRef(createPlaybackStarvationState());
   const sourceChangeTimeoutTimerRef = useRef<number | null>(null);
   const sourceChangeAttemptIdRef = useRef(0);
@@ -3548,6 +3553,7 @@ function usePlayPageSession() {
 
   const startHlsPlaybackSession = () => {
     clearWaitingRecoveryTimer();
+    bufferedProgressRef.current?.clear();
     resetProgressiveSourceProbeStability();
     const state = hlsRecoveryStateRef.current;
     state.playbackSessionId += 1;
@@ -5545,6 +5551,7 @@ function usePlayPageSession() {
 
   const disposeCurrentPlayer = () => {
     startHlsPlaybackSession();
+    bufferedProgressRef.current = null;
     systemPausePendingRef.current = false;
     clearTvPlayerControlBindings();
     const player = artPlayerRef.current;
@@ -7659,9 +7666,10 @@ function usePlayPageSession() {
                 fragLoadingMaxRetry: 1,
 
                 /* 缓冲/内存相关 */
-                maxBufferLength: 60, // 增大前向缓冲，提升波动网络下的连续播放稳定性
+                maxBufferLength: HLS_FORWARD_BUFFER_SECONDS,
+                // 按字节预算换算的时长在低码率下也受此上限约束。
+                maxMaxBufferLength: HLS_FORWARD_BUFFER_SECONDS,
                 backBufferLength: 90, // 适度保留已播放缓冲，降低 seek/恢复时的二次卡顿
-                maxBufferSize: 90 * 1000 * 1000, // 约 90MB，换取更稳的点播缓冲空间
 
                 /* 自定义loader */
                 loader: CustomHlsJsLoader as any,
@@ -7768,6 +7776,11 @@ function usePlayPageSession() {
                   qualitySessionId &&
                 currentEpisodeIndexRef.current === observedEpisode &&
                 getCurrentSourceKey() === observedSource;
+              const syncBufferedProgress = () => {
+                if (isCurrentMedia()) bufferedProgressRef.current?.sync();
+              };
+              hls.on(Hls.Events.FRAG_BUFFERED, syncBufferedProgress);
+              hls.on(Hls.Events.BUFFER_FLUSHED, syncBufferedProgress);
               const isObserving = () =>
                 document.visibilityState !== 'hidden' &&
                 playbackSessionStateRef.current.playbackIntent !==
@@ -8543,6 +8556,15 @@ function usePlayPageSession() {
             },
           ],
         });
+
+        const bufferedProgress = createPlaybackBufferProgress(
+          artPlayerRef.current.template?.$player,
+          artPlayerRef.current.video
+        );
+        bufferedProgressRef.current = bufferedProgress;
+        artPlayerRef.current.on('video:progress', bufferedProgress.sync);
+        artPlayerRef.current.on('video:durationchange', bufferedProgress.sync);
+        artPlayerRef.current.on('video:emptied', bufferedProgress.clear);
 
         // 监听播放器事件
         artPlayerRef.current.on('document:mousemove', () => {

@@ -13,6 +13,13 @@
 
 提交或创建/更新 PR 前，Agent 必须阅读 [REVIEW.md](REVIEW.md)，执行与本次变更适用的验收规则，并报告当前变更对应的检查证据、未执行项和阻塞。该文档是项目验收规范，不代表 Hook 或 CI 门禁已经启用。
 
+| 播放规则                                                      | 验收检查                                                                                                   |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 首个已确认可播的批次即可起播，确认前续批验证当前集            | [优选批次测试](src/lib/source-preference-client.test.ts)和[播放页起播集成测试](src/app/play/page.test.tsx) |
+| 恢复监听和计时器只处理当前媒体尝试                            | [播放页换线集成测试](src/app/play/page.test.tsx)中的旧 `canplay` 回归                                      |
+| 自适应起播采纳近期、同 URL 的本机分片测速，质量标签取视频高度 | [测速测试](src/lib/browser-source-speed.test.ts)和[播放策略测试](src/lib/hls-playback-policy.test.ts)      |
+| 缓冲条按实际时间区间显示，切集时清空旧缓冲                    | [ArtPlayer 缓冲条集成测试](src/app/play/page.test.tsx)                                                     |
+
 ## Agent skills
 
 ### Issue tracker

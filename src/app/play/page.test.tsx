@@ -700,6 +700,42 @@ describe('PlayPage source initialization', () => {
       expect(media()?.loadSource).toHaveBeenCalledWith(sources[1].episodes[0]);
     });
 
+    it('shows separate buffered ranges on the real ArtPlayer timeline and clears them on episode change', async () => {
+      mockUseRealArtPlayer = true;
+      mockUseRealMediaAdapter = true;
+      mockDefaultPlayerDuration = 100;
+      const source = requested();
+      requests(
+        Promise.resolve(response({ results: [source] })),
+        Promise.resolve(response(source))
+      );
+      await act(async () => render(<PlayPage />));
+      const player = mockArtPlayerInstance;
+      if (!player?.emit) throw new Error('real player was not created');
+      const loaded = player.template.$player.querySelector<HTMLElement>(
+        '.art-progress-loaded'
+      );
+      expect(loaded).not.toBeNull();
+      Object.defineProperties(player.video, {
+        buffered: {
+          configurable: true,
+          value: {
+            length: 2,
+            start: (index: number) => (index === 0 ? 0 : 70),
+            end: (index: number) => (index === 0 ? 20 : 80),
+          },
+        },
+      });
+      act(() => player.emit?.('video:progress'));
+      expect(
+        loaded?.style.getPropertyValue('--playback-buffer-progress')
+      ).toContain('transparent 20% 70%');
+      await act(async () => mockEpisodeChangeHandler?.(2));
+      expect(loaded?.style.getPropertyValue('--playback-buffer-progress')).toBe(
+        'none'
+      );
+    });
+
     describe('30 second startup choices', () => {
       const emitNative = (event: string) => {
         mockArtPlayerInstance?.video.addEventListener?.mock.calls
