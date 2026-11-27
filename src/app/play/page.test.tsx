@@ -3415,54 +3415,65 @@ describe('PlayPage automatic source-switch resume', () => {
     ]);
   });
 
-  it('keeps watching a stall that starts inside the post-switch settle window', async () => {
-    await settleWithSources();
-    await switchToFreshHlsSource();
-    const player = mockArtPlayerInstance;
-    if (!player) throw new Error('player was not created');
-    player.video.paused = false;
-    player.video.seeking = false;
-    player.video.ended = false;
-    player.currentTime = 115;
-    player.video.currentTime = 115;
-    const waiting = player.video.addEventListener?.mock.calls
-      .filter(([event]) => event === 'waiting')
-      .at(-1)?.[1];
-    expect(waiting).toEqual(expect.any(Function));
-    // Manifest finalize is a fake-timer microtask. If it runs after waiting
-    // is armed, it clears the stall watcher before the settle window ends.
-    await act(async () => {
-      jest.runAllTicks();
-      await Promise.resolve();
-    });
-    const reduceMock = jest.mocked(reducePlaybackSession);
-    reduceMock.mockClear();
-    const switches = () =>
-      reduceMock.mock.results.flatMap((result) =>
-        result.type === 'return'
-          ? result.value.effects.filter(
-              (effect) => effect.type === 'switchSource'
-            )
-          : []
-      );
-    act(() => waiting());
-    await act(async () => {
-      jest.advanceTimersByTime(1_000);
-    });
-    expect(switches()).toEqual([]);
-    await act(async () => {
-      for (let elapsed = 2_000; elapsed <= 12_000; elapsed += 1_000) {
+  it.each([false, true])(
+    'keeps watching a post-switch stall with a stale canplay callback: %s',
+    async (staleCanplay) => {
+      await settleWithSources();
+      const previousCanplay =
+        mockArtPlayerInstance?.video.addEventListener?.mock.calls
+          .filter(([event]) => event === 'canplay')
+          .at(-1)?.[1];
+      expect(previousCanplay).toEqual(expect.any(Function));
+      await switchToFreshHlsSource();
+      const player = mockArtPlayerInstance;
+      if (!player) throw new Error('player was not created');
+      player.video.paused = false;
+      player.video.seeking = false;
+      player.video.ended = false;
+      player.currentTime = 115;
+      player.video.currentTime = 115;
+      const waiting = player.video.addEventListener?.mock.calls
+        .filter(([event]) => event === 'waiting')
+        .at(-1)?.[1];
+      expect(waiting).toEqual(expect.any(Function));
+      // Manifest finalize is a fake-timer microtask. If it runs after waiting
+      // is armed, it clears the stall watcher before the settle window ends.
+      await act(async () => {
+        jest.runAllTicks();
+        await Promise.resolve();
+      });
+      const reduceMock = jest.mocked(reducePlaybackSession);
+      reduceMock.mockClear();
+      const switches = () =>
+        reduceMock.mock.results.flatMap((result) =>
+          result.type === 'return'
+            ? result.value.effects.filter(
+                (effect) => effect.type === 'switchSource'
+              )
+            : []
+        );
+      act(() => {
+        waiting();
+        if (staleCanplay) previousCanplay();
+      });
+      await act(async () => {
         jest.advanceTimersByTime(1_000);
-      }
-      await Promise.resolve();
-    });
-    expect(switches()).toEqual([
-      expect.objectContaining({ sourceKey: 'old-1' }),
-    ]);
-    expect(reduceMock.mock.calls.map(([, event]) => event.type)).not.toContain(
-      'timer.sourceChangeTimeout'
-    );
-  });
+      });
+      expect(switches()).toEqual([]);
+      await act(async () => {
+        for (let elapsed = 2_000; elapsed <= 12_000; elapsed += 1_000) {
+          jest.advanceTimersByTime(1_000);
+        }
+        await Promise.resolve();
+      });
+      expect(switches()).toEqual([
+        expect.objectContaining({ sourceKey: 'old-1' }),
+      ]);
+      expect(
+        reduceMock.mock.calls.map(([, event]) => event.type)
+      ).not.toContain('timer.sourceChangeTimeout');
+    }
+  );
 
   it('does not carry waits across a user pause without progress callbacks', async () => {
     const playback = await setupStarvationPlayback();

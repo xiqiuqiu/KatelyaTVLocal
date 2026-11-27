@@ -315,13 +315,7 @@ function reduceVideoPlaybackUi(
 declare global {
   interface HTMLVideoElement {
     hls?: any;
-    recoveryWaitingListener?: EventListener;
-    recoveryPlayingListener?: EventListener;
-    recoveryCanplayListener?: EventListener;
-    recoveryErrorListener?: EventListener;
-    recoveryTimeupdateListener?: EventListener;
-    recoverySeekingListener?: EventListener;
-    recoverySeekedListener?: EventListener;
+    cleanupHlsRecoveryListeners?: () => void;
   }
 }
 
@@ -5543,40 +5537,8 @@ function usePlayPageSession() {
   };
 
   const removeHlsVideoRecoveryListeners = (video: HTMLVideoElement) => {
-    if (video.recoveryWaitingListener) {
-      video.removeEventListener('waiting', video.recoveryWaitingListener);
-      video.recoveryWaitingListener = undefined;
-    }
-
-    if (video.recoveryPlayingListener) {
-      video.removeEventListener('playing', video.recoveryPlayingListener);
-      video.recoveryPlayingListener = undefined;
-    }
-
-    if (video.recoveryCanplayListener) {
-      video.removeEventListener('canplay', video.recoveryCanplayListener);
-      video.recoveryCanplayListener = undefined;
-    }
-
-    if (video.recoveryErrorListener) {
-      video.removeEventListener('error', video.recoveryErrorListener);
-      video.recoveryErrorListener = undefined;
-    }
-
-    if (video.recoveryTimeupdateListener) {
-      video.removeEventListener('timeupdate', video.recoveryTimeupdateListener);
-      video.recoveryTimeupdateListener = undefined;
-    }
-
-    if (video.recoverySeekingListener) {
-      video.removeEventListener('seeking', video.recoverySeekingListener);
-      video.recoverySeekingListener = undefined;
-    }
-
-    if (video.recoverySeekedListener) {
-      video.removeEventListener('seeked', video.recoverySeekedListener);
-      video.recoverySeekedListener = undefined;
-    }
+    video.cleanupHlsRecoveryListeners?.();
+    video.cleanupHlsRecoveryListeners = undefined;
   };
 
   const disposeCurrentPlayer = () => {
@@ -7770,7 +7732,10 @@ function usePlayPageSession() {
                   // A matching early canplay may already be latched. Finalize on
                   // a microtask so the initial ArtPlayer assignment can finish.
                   queueMicrotask(() => {
-                    if (finalizeSourceChangeMediaReady('manifest')) {
+                    if (
+                      isCurrentMedia() &&
+                      finalizeSourceChangeMediaReady('manifest')
+                    ) {
                       playbackPreparation.markFrameReady();
                     }
                   });
@@ -7875,6 +7840,7 @@ function usePlayPageSession() {
                 errorDetails?: string,
                 fatal = false
               ) => {
+                if (!isCurrentMedia()) return;
                 const now = Date.now();
                 const state = hlsRecoveryStateRef.current;
                 const legacyIsUserPaused =
@@ -8166,6 +8132,7 @@ function usePlayPageSession() {
                   playbackSessionStateRef.current.recoveryInFlight === 'R3';
                 const watchStall = () => {
                   waitingRecoveryTimerRef.current = window.setTimeout(() => {
+                    if (!isCurrentMedia()) return;
                     waitingRecoveryTimerRef.current = null;
                     const state = hlsRecoveryStateRef.current;
                     const now = Date.now();
@@ -8393,18 +8360,23 @@ function usePlayPageSession() {
                 markHlsUserSeeked(video.currentTime || 0);
               };
 
-              video.recoveryWaitingListener = handleVideoWaiting;
-              video.recoveryPlayingListener = handleVideoPlaying;
-              video.recoveryCanplayListener = handleVideoCanplay;
-              video.recoveryTimeupdateListener = handleVideoTimeupdate;
-              video.recoverySeekingListener = handleVideoSeeking;
-              video.recoverySeekedListener = handleVideoSeeked;
-              video.addEventListener('waiting', handleVideoWaiting);
-              video.addEventListener('playing', handleVideoPlaying);
-              video.addEventListener('canplay', handleVideoCanplay);
-              video.addEventListener('timeupdate', handleVideoTimeupdate);
-              video.addEventListener('seeking', handleVideoSeeking);
-              video.addEventListener('seeked', handleVideoSeeked);
+              const recoveryListeners = Object.entries({
+                waiting: handleVideoWaiting,
+                playing: handleVideoPlaying,
+                canplay: handleVideoCanplay,
+                timeupdate: handleVideoTimeupdate,
+                seeking: handleVideoSeeking,
+                seeked: handleVideoSeeked,
+              }).map(([event, handle]) => {
+                const listener = () => {
+                  if (isCurrentMedia()) handle();
+                };
+                video.addEventListener(event, listener);
+                return () => video.removeEventListener(event, listener);
+              });
+              video.cleanupHlsRecoveryListeners = () => {
+                for (const remove of recoveryListeners) remove();
+              };
 
               hls.on(Hls.Events.ERROR, function (event: any, data: any) {
                 console.error('HLS Error:', event, data);
