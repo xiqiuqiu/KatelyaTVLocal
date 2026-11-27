@@ -1,3 +1,4 @@
+import { getVideoQualityLabel } from '@/lib/hls-playback-policy';
 import { probeSourcePlaybackUpstream } from '@/lib/source-preference';
 
 export interface OfflineProbeResult {
@@ -40,19 +41,6 @@ function createProbeResultId(): string {
   return `probe-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function getResolutionLabel(height: number | null): string | null {
-  if (!height) {
-    return null;
-  }
-
-  if (height >= 2160) return '4K';
-  if (height >= 1440) return '2K';
-  if (height >= 1080) return '1080p';
-  if (height >= 720) return '720p';
-  if (height >= 480) return '480p';
-  return 'SD';
-}
-
 export async function probePlaybackForRanking(
   episodeUrl: string,
   origin: string
@@ -68,7 +56,7 @@ export async function probePlaybackForRanking(
     domain: result.domain,
     upstreamStatus: result.upstreamStatus,
     probeTimeMs: result.probeTimeMs,
-    resolutionLabel: getResolutionLabel(metrics?.resolutionHeight ?? null),
+    resolutionLabel: getVideoQualityLabel(metrics?.resolutionHeight ?? 0),
     firstSegmentLatencyMs: metrics?.firstSegmentLatencyMs ?? null,
     firstSegmentSpeedKbps: metrics?.firstSegmentSpeedKbps ?? null,
   };

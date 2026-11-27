@@ -47,6 +47,8 @@ import type { HlsPlaybackPolicyResult } from '@/lib/hls-playback-policy';
 import {
   detectAppleDevice,
   detectPlaybackProbePlatform,
+  getInitialHlsBandwidthEstimate,
+  getVideoQualityLabel,
   resolveHlsPlaybackPolicy,
 } from '@/lib/hls-playback-policy';
 import {
@@ -7564,9 +7566,8 @@ function usePlayPageSession() {
               startupSuccess: true,
               startupTimeMs,
               browserQuality:
-                browserInfo?.quality === '未知'
-                  ? undefined
-                  : browserInfo?.quality,
+                getVideoQualityLabel(canplayVideo?.videoHeight ?? 0) ??
+                undefined,
               browserPingMs: browserInfo?.pingTime || undefined,
               browserSpeedLabel: browserInfo?.loadSpeed,
             });
@@ -7639,7 +7640,14 @@ function usePlayPageSession() {
               if (video.hls) {
                 video.hls.destroy();
               }
+              const bandwidthEstimate = getInitialHlsBandwidthEstimate(
+                url,
+                precomputedVideoInfoRef.current.get(getCurrentSourceKey())
+              );
               const hls = new Hls({
+                ...(bandwidthEstimate === undefined
+                  ? {}
+                  : { abrEwmaDefaultEstimate: bandwidthEstimate }),
                 debug: false, // 关闭日志
                 enableWorker: true, // WebWorker 解码，降低主线程压力
                 lowLatencyMode: false, // 点播场景优先稳定性，避免低缓冲导致频繁卡顿

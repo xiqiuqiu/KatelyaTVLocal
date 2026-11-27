@@ -1,8 +1,41 @@
 import {
   detectAppleDevice,
   detectPlaybackProbePlatform,
+  getInitialHlsBandwidthEstimate,
   resolveHlsPlaybackPolicy,
 } from './hls-playback-policy';
+
+it('only seeds automatic quality with a recent browser measurement of the selected URL', () => {
+  const url = 'https://media.example/one.m3u8';
+  const measuredAt = 1_000_000;
+  const info = {
+    quality: '720p',
+    loadSpeed: '976.6 KB/s',
+    pingTime: 40,
+    speedSource: 'browser' as const,
+    browserBandwidthSample: {
+      episodeUrl: url,
+      bandwidthBps: 8_000_000,
+      measuredAt,
+    },
+  };
+  expect(getInitialHlsBandwidthEstimate(url, info, measuredAt + 1000)).toBe(
+    5_000_000
+  );
+  expect(
+    getInitialHlsBandwidthEstimate(url, info, measuredAt + 61_000)
+  ).toBeUndefined();
+  expect(
+    getInitialHlsBandwidthEstimate(`${url}?other`, info, measuredAt)
+  ).toBeUndefined();
+  expect(
+    getInitialHlsBandwidthEstimate(
+      url,
+      { ...info, speedSource: 'backend' },
+      measuredAt
+    )
+  ).toBeUndefined();
+});
 
 describe('resolveHlsPlaybackPolicy', () => {
   const directUrl = 'https://media.example.com/show/index.m3u8';

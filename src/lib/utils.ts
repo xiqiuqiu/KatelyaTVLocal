@@ -2,6 +2,7 @@
 
 import Hls, { type FragLoadingData } from 'hls.js';
 
+import { getVideoQualityLabel } from './hls-playback-policy';
 import { formatSourceSpeedKbps } from './source-preference-video-info';
 import {
   SOURCE_CORS_BLOCKED_REASON,
@@ -869,29 +870,17 @@ export function getVideoResolutionFromM3u8(
     signal?.addEventListener('abort', onAbort, { once: true });
     const finish = () => {
       if (settled) return;
-      const width = video.videoWidth;
-      const quality =
-        width >= 3840
-          ? '4K'
-          : width >= 2560
-          ? '2K'
-          : width >= 1920
-          ? '1080p'
-          : width >= 1280
-          ? '720p'
-          : width >= 854
-          ? '480p'
-          : width > 0
-          ? 'SD'
-          : '未知';
-      const speed =
+      const quality = getVideoQualityLabel(video.videoHeight) ?? '未知';
+      const speedKbps =
         sampleCount >= REQUIRED_SPEED_SAMPLES &&
         (performance.now() < softDeadline ||
           (extending &&
             performance.now() < hardDeadline &&
             extension?.canContinue()))
-          ? formatSourceSpeedKbps((sampleBytes * 8) / sampleTimeMs)
+          ? (sampleBytes * 8) / sampleTimeMs
           : null;
+      const speed = formatSourceSpeedKbps(speedKbps);
+      const measuredAt = Date.now();
       cleanup();
       const info: SourceVideoInfo = {
         quality,
@@ -899,7 +888,15 @@ export function getVideoResolutionFromM3u8(
         pingTime: Math.round(pingTime),
         playbackBitrateBps,
         speedSource: speed ? 'browser' : 'none',
-        speedUpdatedAt: speed ? Date.now() : undefined,
+        speedUpdatedAt: speed ? measuredAt : undefined,
+        ...(speed &&
+          speedKbps && {
+            browserBandwidthSample: {
+              episodeUrl: m3u8Url,
+              bandwidthBps: speedKbps * 1000,
+              measuredAt,
+            },
+          }),
       };
       resolve(speed ? info : markBrowserSpeedUnmeasured(info));
     };
