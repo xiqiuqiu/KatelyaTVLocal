@@ -88,6 +88,22 @@ describe('startup budget authority', () => {
     expect(getStartupSourceTimeoutMs(active.state.startup, progress)).toBe(
       11150
     );
+    const releasedProgress = {
+      attemptId: 1,
+      sourceKey: 'first-1',
+      lastProgressAtMs: 9950,
+    };
+    const released = reducePlaybackSession(
+      state,
+      normalDeadline,
+      releasedProgress
+    );
+    expect(released.effects).toEqual([]);
+    expect(released.state.startup).not.toBeNull();
+    if (!released.state.startup) throw new Error('Expected active startup');
+    expect(
+      getStartupSourceTimeoutMs(released.state.startup, releasedProgress)
+    ).toBe(11150);
 
     const hardCap = reducePlaybackSession(
       active.state,
