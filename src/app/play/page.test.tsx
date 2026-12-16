@@ -3521,6 +3521,15 @@ describe('PlayPage automatic source-switch resume', () => {
     expect(timeupdate).toBeDefined();
     return {
       player,
+      wait(elapsed: number, position: number) {
+        jest.setSystemTime(startedAt + elapsed);
+        player.currentTime = player.video.currentTime = position;
+        forwardBufferSeconds = 0;
+        const waiting = player.video.addEventListener?.mock.calls
+          .filter(([event]) => event === 'waiting')
+          .at(-1)?.[1];
+        act(() => waiting());
+      },
       sample(elapsed: number, currentTime: number, buffer: number) {
         jest.setSystemTime(startedAt + elapsed);
         player.currentTime = currentTime;
@@ -3567,6 +3576,64 @@ describe('PlayPage automatic source-switch resume', () => {
     expect(new URL(window.location.href).searchParams.get('source')).toBe(
       'new'
     );
+  });
+
+  it('switches once after four spaced rebuffers despite healthy progress between them', async () => {
+    const playback = await setupStarvationPlayback();
+    for (let index = 0; index < 4; index += 1) {
+      const elapsed = index * 15_000;
+      const position = 30 + index * 13.5;
+      playback.sample(elapsed, position, 0);
+      expect(playback.getSwitches()).toEqual([]);
+      playback.sample(elapsed + 1500, position, 6);
+      if (index < 3) playback.sample(elapsed + 10_000, position + 8.5, 5);
+    }
+    expect(playback.getSwitches()).toEqual([
+      expect.objectContaining({ sourceKey: 'new-2' }),
+    ]);
+  });
+
+  it.each([
+    { interval: 15_000, wait: 800 },
+    { interval: 21_000, wait: 1500 },
+  ])(
+    'keeps the source for four $wait ms waits spaced $interval ms apart',
+    async ({ interval, wait }) => {
+      const playback = await setupStarvationPlayback();
+      for (let i = 0; i < 4; i++) {
+        const position = 30 + (i * (interval - wait)) / 1000;
+        playback.sample(i * interval, position, 0);
+        playback.sample(i * interval + wait, position, 5);
+      }
+      expect(playback.getSwitches()).toEqual([]);
+    }
+  );
+
+  it('counts waiting even when progress events stop until the buffer refills', async () => {
+    const playback = await setupStarvationPlayback();
+    playback.player.video.paused = false;
+    for (let i = 0; i < 3; i++) {
+      playback.sample(i * 5000, 30 + i * 4, 4);
+      playback.wait(i * 5000 + 200, 30.2 + i * 4);
+      playback.sample(i * 5000 + 1000, 30.2 + i * 4, 5);
+    }
+    expect(playback.getSwitches()).toHaveLength(1);
+  });
+
+  it('does not count background time as a playback freeze', async () => {
+    const playback = await setupStarvationPlayback();
+    playback.sample(0, 30, 0);
+    for (const visibilityState of ['hidden', 'visible']) {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: visibilityState,
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+    playback.sample(9000, 30, 0);
+    expect(playback.getSwitches()).toEqual([]);
   });
 
   it('switches sources when playback freezes and timeupdate stops', async () => {

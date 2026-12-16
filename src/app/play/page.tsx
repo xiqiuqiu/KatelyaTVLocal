@@ -2392,7 +2392,10 @@ function usePlayPageSession() {
     const qoe = playbackQoeRef.current;
     const onVisibility = () => {
       const hidden = document.visibilityState === 'hidden';
-      if (hidden) qoe.suspend();
+      if (hidden) {
+        qoe.suspend();
+        playbackStarvationRef.current = createPlaybackStarvationState();
+      }
       quality.setHidden(hidden);
       dispatchPlaybackSessionEvent({
         type: 'startup.activity',
@@ -2547,12 +2550,15 @@ function usePlayPageSession() {
 
   /**
    * Samples whether the current source is feeding too slowly to keep realtime
-   * playback. Returns true once, then the caller switches source. Hard stalls
+   * playback. Returns the evidence once per threshold crossing. Hard stalls
    * continue through the existing waiting / HLS error path.
    */
   const consumePlaybackStarvation = (video: HTMLVideoElement) => {
-    if (!isPlaybackRecoverySessionAuthorityEnabled()) {
-      return false;
+    if (
+      document.visibilityState === 'hidden' ||
+      !isPlaybackRecoverySessionAuthorityEnabled()
+    ) {
+      return null;
     }
     const sample = samplePlaybackStarvation(playbackStarvationRef.current, {
       nowMs: Date.now(),
@@ -2565,10 +2571,15 @@ function usePlayPageSession() {
     });
     playbackStarvationRef.current = sample.state;
     if (!sample.starved) {
-      return false;
+      return null;
     }
     playbackStarvationRef.current = createPlaybackStarvationState();
-    return true;
+    return {
+      reason: sample.reason,
+      rebufferCount20s: sample.state.rebufferTimesMs.length,
+      longWaitCount60s: sample.state.longWaitTimesMs.length,
+      forwardBufferSeconds: getForwardBufferSecondsFromVideo(video),
+    };
   };
 
   const buildPlaybackSessionSourceStatuses = (
@@ -4005,7 +4016,8 @@ function usePlayPageSession() {
   };
 
   const reportPlaybackStarvation = (video: HTMLVideoElement) => {
-    if (!consumePlaybackStarvation(video)) {
+    const evidence = consumePlaybackStarvation(video);
+    if (!evidence) {
       return false;
     }
     syncPlaybackSessionSources();
@@ -4028,8 +4040,9 @@ function usePlayPageSession() {
     if (!switchEffect) {
       emitPlaybackDebugLog(
         'starvation-switch-unavailable',
-        '当前线路持续喂不饱，但没有可切换的播放源',
+        '当前线路持续或反复卡顿，但没有可切换的播放源',
         {
+          ...evidence,
           currentTime: Number((video.currentTime || 0).toFixed(2)),
           sourceKey: getCurrentSourceKey(),
         }
@@ -4038,8 +4051,9 @@ function usePlayPageSession() {
     }
     emitPlaybackDebugLog(
       'starvation-switch',
-      '当前线路持续喂不饱，立即切换播放源',
+      '当前线路持续或反复卡顿，立即切换播放源',
       {
+        ...evidence,
         currentTime: Number((video.currentTime || 0).toFixed(2)),
         nextSource: switchEffect.source.source,
         nextId: switchEffect.source.id,
@@ -8227,12 +8241,19 @@ function usePlayPageSession() {
               removeHlsVideoRecoveryListeners(video);
 
               const handleVideoWaiting = () => {
+                if (!isCurrentMedia()) return;
+                // A short wait can end before the watchdog's first tick, with
+                // no timeupdate until the buffer is already full again.
                 if (
-                  verified &&
-                  isCurrentMedia() &&
                   isObserving() &&
-                  qoeWaitingTimer === null
+                  progressMediaEpochRef.current.ready &&
+                  sourceChangeMediaAttemptRef.current === null &&
+                  resumeTimeRef.current == null &&
+                  playbackStarvationRef.current.rebufferStartedAtMs == null
                 ) {
+                  reportPlaybackStarvation(video);
+                }
+                if (verified && isObserving() && qoeWaitingTimer === null) {
                   qoeWaitingTimer = setTimeout(() => {
                     if (
                       isCurrentMedia() &&
