@@ -36,6 +36,9 @@ export function applySameSourceRecoverAction(
 }
 
 export interface PlaybackSessionEffectSink {
+  onProbeRecoverySources?: (
+    effect: Extract<PlaybackSessionEffect, { type: 'probeRecoverySources' }>
+  ) => void;
   onStartupBudgetExhausted?: (
     effect: Extract<PlaybackSessionEffect, { type: 'startupBudgetExhausted' }>
   ) => void;
@@ -110,6 +113,9 @@ export function executePlaybackSessionEffects(
         break;
       case 'restoreAutoSourceSwitch':
         sink.onRestoreAutoSourceSwitch?.(effect);
+        break;
+      case 'probeRecoverySources':
+        sink.onProbeRecoverySources?.(effect);
         break;
       case 'showInPlayerFailure':
         sink.onShowInPlayerFailure?.(effect);

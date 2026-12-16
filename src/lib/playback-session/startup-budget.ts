@@ -13,6 +13,8 @@ export interface StartupResumeProgress {
   attemptId: number;
   sourceKey: string;
   lastProgressAtMs: number;
+  /** 预览构建可覆盖已发布的两秒上限。 */
+  extraWaitMs?: number;
 }
 
 export interface StartupBudgetState {
@@ -145,7 +147,8 @@ export function getStartupSourceTimeoutMs(
   if (freshnessRemaining <= 0) return STARTUP_SOURCE_TIMEOUT_MS;
 
   return Math.min(
-    STARTUP_SOURCE_TIMEOUT_MS + RESUME_FRAGMENT_STARTUP_GRACE_MS,
+    STARTUP_SOURCE_TIMEOUT_MS +
+      (resumeProgress.extraWaitMs ?? RESUME_FRAGMENT_STARTUP_GRACE_MS),
     startup.sourceWaitMs + freshnessRemaining
   );
 }

@@ -47,6 +47,8 @@ import type { HlsPlaybackPolicyResult } from '@/lib/hls-playback-policy';
 import {
   detectAppleDevice,
   detectPlaybackProbePlatform,
+  getInitialHlsBandwidthEstimate,
+  getVideoQualityLabel,
   resolveHlsPlaybackPolicy,
 } from '@/lib/hls-playback-policy';
 import {
@@ -92,6 +94,7 @@ import {
   sanitizePlaybackEvidenceUrl,
   summarizeUserAgent,
 } from '@/lib/playback-attempt';
+import { createPlaybackBufferProgress } from '@/lib/playback-buffer-progress';
 import {
   type PlaybackHistoryRecord,
   resolvePlaybackHistoryRecovery,
@@ -124,6 +127,7 @@ import {
   resolveAutomaticEffectGate,
   STARTUP_BUDGET_MS,
 } from '@/lib/playback-session';
+import { probeRecoverySources } from '@/lib/playback-session/recovery-probe';
 import {
   clampSourceSwitchResumeTime,
   getSourceSwitchResumePlan,
@@ -246,6 +250,10 @@ const SOURCE_PREFERENCE_MAX_BUDGET_MS = 3000;
 const SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS = 1800;
 const PROGRESSIVE_SOURCE_PROBE_MAX_TIMEOUT_MS = 2600;
 const PROGRESSIVE_SOURCE_PROBE_BUFFER_SECONDS = 5;
+const HLS_FORWARD_BUFFER_SECONDS = 60;
+const HLS_RESUME_GRACE_PREVIEW_MS = Number(
+  process.env.NEXT_PUBLIC_HLS_RESUME_GRACE_PREVIEW_MS
+);
 const SOURCE_CHANGE_TIMEOUT_MS = 10_000;
 const PROGRESSIVE_SOURCE_PROBE_STABLE_DELAY_MS = 10000;
 const PROGRESSIVE_SOURCE_PROBE_INTERVAL_MS = 20000;
@@ -317,13 +325,7 @@ function reduceVideoPlaybackUi(
 declare global {
   interface HTMLVideoElement {
     hls?: any;
-    recoveryWaitingListener?: EventListener;
-    recoveryPlayingListener?: EventListener;
-    recoveryCanplayListener?: EventListener;
-    recoveryErrorListener?: EventListener;
-    recoveryTimeupdateListener?: EventListener;
-    recoverySeekingListener?: EventListener;
-    recoverySeekedListener?: EventListener;
+    cleanupHlsRecoveryListeners?: () => void;
   }
 }
 
@@ -1583,6 +1585,7 @@ function usePlayPageSession() {
    */
   const sourcePreferenceAbortRef = useRef<AbortController | null>(null);
   const playbackInitCleanupRef = useRef<(() => void) | null>(null);
+  const recoveryProbeAbortRef = useRef<AbortController | null>(null);
   const sourceDiscoveryIdRef = useRef(0);
   const resumeEpisodeIndexRef = useRef<number | null>(null);
   const sourceChangeMediaAttemptRef = useRef<{
@@ -1636,6 +1639,9 @@ function usePlayPageSession() {
   const wasPlayingBeforeBackgroundRef = useRef(false);
   const startupFeedbackSentRef = useRef(false);
   const waitingRecoveryTimerRef = useRef<number | null>(null);
+  const bufferedProgressRef = useRef<ReturnType<
+    typeof createPlaybackBufferProgress
+  > | null>(null);
   const playbackStarvationRef = useRef(createPlaybackStarvationState());
   const sourceChangeTimeoutTimerRef = useRef<number | null>(null);
   const sourceChangeAttemptIdRef = useRef(0);
@@ -2388,7 +2394,10 @@ function usePlayPageSession() {
     const qoe = playbackQoeRef.current;
     const onVisibility = () => {
       const hidden = document.visibilityState === 'hidden';
-      if (hidden) qoe.suspend();
+      if (hidden) {
+        qoe.suspend();
+        playbackStarvationRef.current = createPlaybackStarvationState();
+      }
       quality.setHidden(hidden);
       dispatchPlaybackSessionEvent({
         type: 'startup.activity',
@@ -2543,12 +2552,15 @@ function usePlayPageSession() {
 
   /**
    * Samples whether the current source is feeding too slowly to keep realtime
-   * playback. Returns true once, then the caller switches source. Hard stalls
+   * playback. Returns the evidence once per threshold crossing. Hard stalls
    * continue through the existing waiting / HLS error path.
    */
   const consumePlaybackStarvation = (video: HTMLVideoElement) => {
-    if (!isPlaybackRecoverySessionAuthorityEnabled()) {
-      return false;
+    if (
+      document.visibilityState === 'hidden' ||
+      !isPlaybackRecoverySessionAuthorityEnabled()
+    ) {
+      return null;
     }
     const sample = samplePlaybackStarvation(playbackStarvationRef.current, {
       nowMs: Date.now(),
@@ -2561,10 +2573,15 @@ function usePlayPageSession() {
     });
     playbackStarvationRef.current = sample.state;
     if (!sample.starved) {
-      return false;
+      return null;
     }
     playbackStarvationRef.current = createPlaybackStarvationState();
-    return true;
+    return {
+      reason: sample.reason,
+      rebufferCount20s: sample.state.rebufferTimesMs.length,
+      longWaitCount60s: sample.state.longWaitTimesMs.length,
+      forwardBufferSeconds: getForwardBufferSecondsFromVideo(video),
+    };
   };
 
   const buildPlaybackSessionSourceStatuses = (
@@ -2861,6 +2878,8 @@ function usePlayPageSession() {
       historyIntentVersionRef.current += 1;
       episodeHistoryPendingRef.current = false;
     }
+    const previousProbe =
+      playbackSessionStateRef.current.deferredSourceRecovery?.probe;
     const previousStartup = playbackSessionStateRef.current.startup;
     const previousBadPoints = playbackSessionStateRef.current.badPoints;
     const result = reducePlaybackSession(
@@ -2869,6 +2888,13 @@ function usePlayPageSession() {
       getResumeStartupProgress()
     );
     playbackSessionStateRef.current = result.state;
+    if (
+      previousProbe &&
+      previousProbe !== result.state.deferredSourceRecovery?.probe
+    ) {
+      recoveryProbeAbortRef.current?.abort();
+      recoveryProbeAbortRef.current = null;
+    }
     if (
       event.type === 'startup.started' ||
       event.type === 'startup.retry' ||
@@ -2890,6 +2916,9 @@ function usePlayPageSession() {
     }
 
     executePlaybackSessionEffects(result.effects, {
+      onProbeRecoverySources: ({ probe }) => {
+        void runRecoveryProbe(probe);
+      },
       onStartupBudgetExhausted: () => stopStartupForChoice(),
       onStartupSourceTimeout: (effect) => {
         const pending = sourceTimeoutHandlerRef.current;
@@ -3571,6 +3600,7 @@ function usePlayPageSession() {
 
   const startHlsPlaybackSession = () => {
     clearWaitingRecoveryTimer();
+    bufferedProgressRef.current?.clear();
     resetProgressiveSourceProbeStability();
     const state = hlsRecoveryStateRef.current;
     state.playbackSessionId += 1;
@@ -4000,7 +4030,8 @@ function usePlayPageSession() {
   };
 
   const reportPlaybackStarvation = (video: HTMLVideoElement) => {
-    if (!consumePlaybackStarvation(video)) {
+    const evidence = consumePlaybackStarvation(video);
+    if (!evidence) {
       return false;
     }
     syncPlaybackSessionSources();
@@ -4021,10 +4052,12 @@ function usePlayPageSession() {
         effect.type === 'switchSource'
     );
     if (!switchEffect) {
+      if (sessionResult.state.deferredSourceRecovery?.probe) return true;
       emitPlaybackDebugLog(
         'starvation-switch-unavailable',
-        '当前线路持续喂不饱，但没有可切换的播放源',
+        '当前线路持续或反复卡顿，但没有可切换的播放源',
         {
+          ...evidence,
           currentTime: Number((video.currentTime || 0).toFixed(2)),
           sourceKey: getCurrentSourceKey(),
         }
@@ -4033,8 +4066,9 @@ function usePlayPageSession() {
     }
     emitPlaybackDebugLog(
       'starvation-switch',
-      '当前线路持续喂不饱，立即切换播放源',
+      '当前线路持续或反复卡顿，立即切换播放源',
       {
+        ...evidence,
         currentTime: Number((video.currentTime || 0).toFixed(2)),
         nextSource: switchEffect.source.source,
         nextId: switchEffect.source.id,
@@ -4977,7 +5011,10 @@ function usePlayPageSession() {
     const requestedUrls = new Map(
       requestSources.map(({ sourceKey, episodeUrl }) => [sourceKey, episodeUrl])
     );
-    let finishExtendedWait: (() => void) | undefined;
+    let confirmStartupBatch: () => void = () => undefined;
+    const confirmedStartupBatch = new Promise<void>((resolve) => {
+      confirmStartupBatch = resolve;
+    });
     const appliedResults = new Set<string>();
 
     const applyPreferenceResults = (
@@ -5080,13 +5117,17 @@ function usePlayPageSession() {
       setPrecomputedVideoInfo(videoInfoMap);
       scoreCurrentSelection();
       if (
-        finishExtendedWait &&
-        sourceEntries.some(({ sourceKey }) => {
-          const kind = statusMap.get(sourceKey)?.kind;
-          return kind === 'direct' || kind === 'playable';
+        !options.background &&
+        preferenceData.results.some((result) => {
+          const kind = statusMap.get(result.sourceKey)?.kind;
+          return (
+            result.kind === 'direct' &&
+            appliedResults.has(result.sourceKey) &&
+            (kind === 'direct' || kind === 'playable')
+          );
         })
       ) {
-        finishExtendedWait();
+        confirmStartupBatch();
       }
     };
 
@@ -5116,6 +5157,7 @@ function usePlayPageSession() {
 
     await Promise.race([
       settledPromise,
+      confirmedStartupBatch,
       new Promise<null>((resolve) =>
         window.setTimeout(resolve, SOURCE_PREFERENCE_FAST_BUDGET_MS, null)
       ),
@@ -5125,9 +5167,7 @@ function usePlayPageSession() {
     if (!preferenceSettled && !confirmed) {
       await Promise.race([
         settledPromise,
-        new Promise<void>((resolve) => {
-          finishExtendedWait = resolve;
-        }),
+        confirmedStartupBatch,
         new Promise<null>((resolve) =>
           window.setTimeout(
             resolve,
@@ -5139,7 +5179,6 @@ function usePlayPageSession() {
           )
         ),
       ]);
-      finishExtendedWait = undefined;
       if (!preferenceStillCurrent()) return null;
       confirmed = pickBestSource(true);
     }
@@ -5252,6 +5291,51 @@ function usePlayPageSession() {
   useEffect(() => {
     updateVideoUrlRef.current = updateVideoUrl;
   });
+
+  const runRecoveryProbe = async (
+    probe: Extract<
+      PlaybackSessionEffect,
+      { type: 'probeRecoverySources' }
+    >['probe']
+  ) => {
+    const controller = new AbortController();
+    recoveryProbeAbortRef.current = controller;
+    const started = performance.now();
+    emitPlaybackDebugLog('recovery-probe-start', '验证剩余线路的续播分片', {
+      candidates: probe.candidates.map((item) => item.sourceKey),
+      position: probe.position,
+    });
+    const winner = await probeRecoverySources(
+      probe,
+      controller.signal,
+      SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS
+    ).catch(() => null);
+    if (controller.signal.aborted) return;
+    syncPlaybackSessionSources();
+    if (
+      controller.signal.aborted ||
+      playbackSessionStateRef.current.deferredSourceRecovery?.probe !== probe
+    )
+      return;
+    emitPlaybackDebugLog('recovery-probe-finish', '续播分片验证结束', {
+      winner,
+      elapsedMs: Math.round(performance.now() - started),
+    });
+    const result = dispatchPlaybackSessionEvent({
+      type: 'recovery.probeFinished',
+      probe,
+      winner,
+      nowMs: Date.now(),
+    });
+    const next = result.effects.find(
+      (
+        effect
+      ): effect is Extract<PlaybackSessionEffect, { type: 'switchSource' }> =>
+        effect.type === 'switchSource'
+    );
+    if (next)
+      void runAutoRecoverySourceSwitch(next, '备用线路验证通过，自动恢复播放');
+  };
 
   /**
    * Carry out an R3 switchSource effect. A target this device recorded as
@@ -5554,44 +5638,13 @@ function usePlayPageSession() {
   };
 
   const removeHlsVideoRecoveryListeners = (video: HTMLVideoElement) => {
-    if (video.recoveryWaitingListener) {
-      video.removeEventListener('waiting', video.recoveryWaitingListener);
-      video.recoveryWaitingListener = undefined;
-    }
-
-    if (video.recoveryPlayingListener) {
-      video.removeEventListener('playing', video.recoveryPlayingListener);
-      video.recoveryPlayingListener = undefined;
-    }
-
-    if (video.recoveryCanplayListener) {
-      video.removeEventListener('canplay', video.recoveryCanplayListener);
-      video.recoveryCanplayListener = undefined;
-    }
-
-    if (video.recoveryErrorListener) {
-      video.removeEventListener('error', video.recoveryErrorListener);
-      video.recoveryErrorListener = undefined;
-    }
-
-    if (video.recoveryTimeupdateListener) {
-      video.removeEventListener('timeupdate', video.recoveryTimeupdateListener);
-      video.recoveryTimeupdateListener = undefined;
-    }
-
-    if (video.recoverySeekingListener) {
-      video.removeEventListener('seeking', video.recoverySeekingListener);
-      video.recoverySeekingListener = undefined;
-    }
-
-    if (video.recoverySeekedListener) {
-      video.removeEventListener('seeked', video.recoverySeekedListener);
-      video.recoverySeekedListener = undefined;
-    }
+    video.cleanupHlsRecoveryListeners?.();
+    video.cleanupHlsRecoveryListeners = undefined;
   };
 
   const disposeCurrentPlayer = () => {
     startHlsPlaybackSession();
+    bufferedProgressRef.current = null;
     systemPausePendingRef.current = false;
     clearTvPlayerControlBindings();
     const player = artPlayerRef.current;
@@ -7639,9 +7692,8 @@ function usePlayPageSession() {
               startupSuccess: true,
               startupTimeMs,
               browserQuality:
-                browserInfo?.quality === '未知'
-                  ? undefined
-                  : browserInfo?.quality,
+                getVideoQualityLabel(canplayVideo?.videoHeight ?? 0) ??
+                undefined,
               browserPingMs: browserInfo?.pingTime || undefined,
               browserSpeedLabel: browserInfo?.loadSpeed,
             });
@@ -7714,6 +7766,10 @@ function usePlayPageSession() {
               if (video.hls) {
                 video.hls.destroy();
               }
+              const bandwidthEstimate = getInitialHlsBandwidthEstimate(
+                url,
+                precomputedVideoInfoRef.current.get(getCurrentSourceKey())
+              );
               const initialResume = initialHlsResumeRef.current;
               initialHlsResumeRef.current = null;
               const startPosition =
@@ -7729,6 +7785,11 @@ function usePlayPageSession() {
                 historyIntentVersionRef.current === resumeIntentVersion &&
                 playbackSessionStateRef.current.startup?.status === 'active' &&
                 isCurrentMedia();
+              const resumeGracePreviewMs =
+                Number.isSafeInteger(HLS_RESUME_GRACE_PREVIEW_MS) &&
+                HLS_RESUME_GRACE_PREVIEW_MS > 0
+                  ? HLS_RESUME_GRACE_PREVIEW_MS
+                  : undefined;
               const resumeFragmentLoader =
                 startPosition !== undefined
                   ? createHlsResumeFragmentLoader(
@@ -7744,6 +7805,9 @@ function usePlayPageSession() {
                                   attemptId: qualityAttemptId,
                                   sourceKey: observedSource,
                                   lastProgressAtMs,
+                                  ...(resumeGracePreviewMs === undefined
+                                    ? {}
+                                    : { extraWaitMs: resumeGracePreviewMs }),
                                 },
                                 isCurrent: isCurrentResumeAttempt,
                               };
@@ -7752,6 +7816,9 @@ function usePlayPageSession() {
                     )
                   : undefined;
               const hls = new Hls({
+                ...(bandwidthEstimate === undefined
+                  ? {}
+                  : { abrEwmaDefaultEstimate: bandwidthEstimate }),
                 ...(startPosition === undefined ? {} : { startPosition }),
                 ...(resumeFragmentLoader
                   ? { fLoader: resumeFragmentLoader }
@@ -7767,9 +7834,10 @@ function usePlayPageSession() {
                 fragLoadingMaxRetry: 1,
 
                 /* 缓冲/内存相关 */
-                maxBufferLength: 60, // 增大前向缓冲，提升波动网络下的连续播放稳定性
+                maxBufferLength: HLS_FORWARD_BUFFER_SECONDS,
+                // 按字节预算换算的时长在低码率下也受此上限约束。
+                maxMaxBufferLength: HLS_FORWARD_BUFFER_SECONDS,
                 backBufferLength: 90, // 适度保留已播放缓冲，降低 seek/恢复时的二次卡顿
-                maxBufferSize: 90 * 1000 * 1000, // 约 90MB，换取更稳的点播缓冲空间
 
                 /* 自定义loader */
                 loader: CustomHlsJsLoader as any,
@@ -7847,7 +7915,10 @@ function usePlayPageSession() {
                   // A matching early canplay may already be latched. Finalize on
                   // a microtask so the initial ArtPlayer assignment can finish.
                   queueMicrotask(() => {
-                    if (finalizeSourceChangeMediaReady('manifest')) {
+                    if (
+                      isCurrentMedia() &&
+                      finalizeSourceChangeMediaReady('manifest')
+                    ) {
                       playbackPreparation.markFrameReady();
                     }
                   });
@@ -7898,6 +7969,11 @@ function usePlayPageSession() {
                   });
                 });
               }
+              const syncBufferedProgress = () => {
+                if (isCurrentMedia()) bufferedProgressRef.current?.sync();
+              };
+              hls.on(Hls.Events.FRAG_BUFFERED, syncBufferedProgress);
+              hls.on(Hls.Events.BUFFER_FLUSHED, syncBufferedProgress);
               const isObserving = () =>
                 document.visibilityState !== 'hidden' &&
                 playbackSessionStateRef.current.playbackIntent !==
@@ -7978,6 +8054,7 @@ function usePlayPageSession() {
                 errorDetails?: string,
                 fatal = false
               ) => {
+                if (!isCurrentMedia()) return;
                 const now = Date.now();
                 const state = hlsRecoveryStateRef.current;
                 const legacyIsUserPaused =
@@ -8230,12 +8307,19 @@ function usePlayPageSession() {
               removeHlsVideoRecoveryListeners(video);
 
               const handleVideoWaiting = () => {
+                if (!isCurrentMedia()) return;
+                // A short wait can end before the watchdog's first tick, with
+                // no timeupdate until the buffer is already full again.
                 if (
-                  verified &&
-                  isCurrentMedia() &&
                   isObserving() &&
-                  qoeWaitingTimer === null
+                  progressMediaEpochRef.current.ready &&
+                  sourceChangeMediaAttemptRef.current === null &&
+                  resumeTimeRef.current == null &&
+                  playbackStarvationRef.current.rebufferStartedAtMs == null
                 ) {
+                  reportPlaybackStarvation(video);
+                }
+                if (verified && isObserving() && qoeWaitingTimer === null) {
                   qoeWaitingTimer = setTimeout(() => {
                     if (
                       isCurrentMedia() &&
@@ -8269,6 +8353,7 @@ function usePlayPageSession() {
                   playbackSessionStateRef.current.recoveryInFlight === 'R3';
                 const watchStall = () => {
                   waitingRecoveryTimerRef.current = window.setTimeout(() => {
+                    if (!isCurrentMedia()) return;
                     waitingRecoveryTimerRef.current = null;
                     const state = hlsRecoveryStateRef.current;
                     const now = Date.now();
@@ -8506,18 +8591,23 @@ function usePlayPageSession() {
                 markHlsUserSeeked(video.currentTime || 0);
               };
 
-              video.recoveryWaitingListener = handleVideoWaiting;
-              video.recoveryPlayingListener = handleVideoPlaying;
-              video.recoveryCanplayListener = handleVideoCanplay;
-              video.recoveryTimeupdateListener = handleVideoTimeupdate;
-              video.recoverySeekingListener = handleVideoSeeking;
-              video.recoverySeekedListener = handleVideoSeeked;
-              video.addEventListener('waiting', handleVideoWaiting);
-              video.addEventListener('playing', handleVideoPlaying);
-              video.addEventListener('canplay', handleVideoCanplay);
-              video.addEventListener('timeupdate', handleVideoTimeupdate);
-              video.addEventListener('seeking', handleVideoSeeking);
-              video.addEventListener('seeked', handleVideoSeeked);
+              const recoveryListeners = Object.entries({
+                waiting: handleVideoWaiting,
+                playing: handleVideoPlaying,
+                canplay: handleVideoCanplay,
+                timeupdate: handleVideoTimeupdate,
+                seeking: handleVideoSeeking,
+                seeked: handleVideoSeeked,
+              }).map(([event, handle]) => {
+                const listener = () => {
+                  if (isCurrentMedia()) handle();
+                };
+                video.addEventListener(event, listener);
+                return () => video.removeEventListener(event, listener);
+              });
+              video.cleanupHlsRecoveryListeners = () => {
+                for (const remove of recoveryListeners) remove();
+              };
 
               hls.on(Hls.Events.ERROR, function (event: any, data: any) {
                 console.error('HLS Error:', event, data);
@@ -8676,6 +8766,15 @@ function usePlayPageSession() {
             },
           ],
         });
+
+        const bufferedProgress = createPlaybackBufferProgress(
+          artPlayerRef.current.template?.$player,
+          artPlayerRef.current.video
+        );
+        bufferedProgressRef.current = bufferedProgress;
+        artPlayerRef.current.on('video:progress', bufferedProgress.sync);
+        artPlayerRef.current.on('video:durationchange', bufferedProgress.sync);
+        artPlayerRef.current.on('video:emptied', bufferedProgress.clear);
 
         // 监听播放器事件
         artPlayerRef.current.on('document:mousemove', () => {

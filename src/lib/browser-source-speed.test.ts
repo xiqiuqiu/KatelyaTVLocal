@@ -39,6 +39,7 @@ jest.mock('hls.js', () => ({
     attachMedia(video: HTMLVideoElement) {
       mockVideo = video;
       Object.defineProperty(video, 'videoWidth', { value: 1920 });
+      Object.defineProperty(video, 'videoHeight', { value: 720 });
     }
   },
 }));
@@ -103,10 +104,11 @@ it('measures two complete network samples using dedicated no-cache requests', as
     priority: 'low',
   });
   await expect(measurement).resolves.toMatchObject({
-    quality: '1080p',
+    quality: '720p',
     loadSpeed: '976.6 KB/s',
     speedSource: 'browser',
     playbackBitrateBps: 4_000_000,
+    browserBandwidthSample: { episodeUrl: stream, bandwidthBps: 8_000_000 },
   });
   expect(mockDestroy).toHaveBeenCalledTimes(1);
 });
@@ -118,7 +120,7 @@ it('returns playable metadata without a speed when there is only one valid sampl
   jest.advanceTimersByTime(1800);
 
   await expect(measurement).resolves.toMatchObject({
-    quality: '1080p',
+    quality: '720p',
     loadSpeed: '速度未测得',
     speedSource: 'none',
     browserSpeedUnmeasured: true,
@@ -152,7 +154,7 @@ it('reports the timeout separately and can show it alongside known backend speed
   await result;
 
   const info = markBrowserSpeedUnmeasured({
-    quality: '1080p',
+    quality: '720p',
     loadSpeed: '291.2 KB/s',
     pingTime: 180,
     speedSource: 'backend',

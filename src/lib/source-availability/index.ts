@@ -432,6 +432,56 @@ function pickUnverifiedStartupFallbackCandidate(
   );
 }
 
+/**
+ * Probe only unknown lines. Deduplicate failed/active URLs and spend the
+ * second slot on a different host when possible, keeping siblings as fallback.
+ */
+export function selectRecoveryProbeCandidates(
+  input: SelectRecoveryCandidateInput
+) {
+  const items = buildSourceAvailabilityList(input);
+  const attempted = input.attemptedSourceKeys ?? new Set<string>();
+  const failedHosts = getFailedHosts(items, attempted);
+  const used = new Set(
+    items
+      .filter(
+        (item) =>
+          item.isCurrent ||
+          attempted.has(item.sourceKey) ||
+          item.availabilityKind === 'probing'
+      )
+      .map((item) => item.episode.url)
+  );
+  const candidates = items
+    .filter((item) => {
+      if (
+        item.availabilityKind !== 'unknown' ||
+        !item.episode.url ||
+        used.has(item.episode.url)
+      )
+        return false;
+      used.add(item.episode.url);
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        failedHostTier(a, failedHosts) - failedHostTier(b, failedHosts) ||
+        a.orderIndex - b.orderIndex
+    );
+  const first = candidates[0];
+  if (!first) return [];
+  const second =
+    candidates.find(
+      (item) =>
+        getEpisodeHost(item) !== getEpisodeHost(first) &&
+        failedHostTier(item, failedHosts) === failedHostTier(first, failedHosts)
+    ) ?? candidates[1];
+  return (second ? [first, second] : [first]).map((item) => ({
+    sourceKey: item.sourceKey,
+    url: item.source.episodes[input.currentEpisodeIndex],
+  }));
+}
+
 export function selectRecoveryCandidate(
   input: SelectRecoveryCandidateInput
 ): SourceAvailabilityItem | null {

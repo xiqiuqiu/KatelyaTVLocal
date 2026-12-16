@@ -4164,6 +4164,12 @@
   background-color: rgb(var(--ui-accent));
 }
 
+.art-video-player .art-progress-loaded[data-buffer-ranges] {
+  /* ArtPlayer writes the last buffered endpoint as an inline width. */
+  width: 100% !important;
+  background: var(--playback-buffer-progress, none);
+}
+
 .art-video-player .art-setting-item.art-current {
   color: rgb(var(--ui-accent));
 }

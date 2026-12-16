@@ -205,6 +205,11 @@ export interface SourceVideoInfo {
   speedUpdatedAt?: number;
   speedPending?: boolean;
   playbackBitrateBps?: number;
+  browserBandwidthSample?: {
+    episodeUrl: string;
+    bandwidthBps: number;
+    measuredAt: number;
+  };
   browserSpeedUnmeasured?: boolean;
   hasError?: boolean;
   errorReason?: string;

@@ -1,4 +1,43 @@
-import type { SourcePlaybackMode } from './types';
+import type { SourcePlaybackMode, SourceVideoInfo } from './types';
+
+const BROWSER_ABR_SAMPLE_TTL_MS = 60_000;
+const MAX_INITIAL_BANDWIDTH_BPS = 5_000_000;
+
+export function getInitialHlsBandwidthEstimate(
+  url: string,
+  info?: SourceVideoInfo,
+  now = Date.now()
+): number | undefined {
+  const sample = info?.browserBandwidthSample;
+  if (
+    info?.speedSource !== 'browser' ||
+    info.hasError ||
+    info.speedPending ||
+    !sample ||
+    sample.episodeUrl !== url ||
+    !(
+      sample.measuredAt <= now &&
+      now - sample.measuredAt <= BROWSER_ABR_SAMPLE_TTL_MS
+    ) ||
+    !Number.isFinite(sample.bandwidthBps) ||
+    sample.bandwidthBps <= 0
+  )
+    return undefined;
+
+  // Source rankings and CDN/server samples have a different network path.
+  // Let hls.js choose the rendition and update the estimate during playback.
+  return Math.min(sample.bandwidthBps, MAX_INITIAL_BANDWIDTH_BPS);
+}
+
+export function getVideoQualityLabel(height: number): string | null {
+  if (!Number.isFinite(height) || height <= 0) return null;
+  if (height >= 2160) return '4K';
+  if (height >= 1440) return '2K';
+  if (height >= 1080) return '1080p';
+  if (height >= 720) return '720p';
+  if (height >= 480) return '480p';
+  return 'SD';
+}
 
 export type HlsPlaybackRuntime = 'hlsjs';
 /**

@@ -394,10 +394,16 @@ jest.mock('artplayer', () => ({
   }),
 }));
 
+const mockProbeLoads = new Map<
+  string,
+  { destroy: jest.Mock; buffered: (start: number) => void }
+>();
 jest.mock('hls.js', () => {
   class MockHls {
     static DefaultConfig = { loader: class TestHlsLoader {} };
     static Events = {
+      FRAG_BUFFERED: 'fragBuffered',
+      FRAG_LOADED: 'fragLoaded',
       ERROR: 'error',
       MANIFEST_PARSED: 'manifestParsed',
       LEVEL_UPDATED: 'levelUpdated',
@@ -405,8 +411,16 @@ jest.mock('hls.js', () => {
     static isSupported = () => mockHlsSupported;
 
     constructor(
-      readonly config: { startPosition?: number; fLoader?: unknown }
+      readonly config: {
+        startPosition?: number;
+        maxMaxBufferLength?: number;
+        fLoader?: unknown;
+      }
     ) {}
+    private buffered?: (
+      event?: unknown,
+      data?: Record<string, unknown>
+    ) => void;
 
     attachMedia = jest.fn((media: HTMLVideoElement) => {
       if (mockUseRealMediaAdapter && 'ManagedMediaSource' in window) {
@@ -419,7 +433,17 @@ jest.mock('hls.js', () => {
       }
     });
     destroy = jest.fn();
-    loadSource = jest.fn();
+    loadSource = jest.fn((url: string) => {
+      if (this.config.maxMaxBufferLength === 1) {
+        mockProbeLoads.set(url, {
+          destroy: this.destroy,
+          buffered: (start) =>
+            this.buffered?.('fragBuffered', {
+              frag: { type: 'main', sn: 1, start, duration: 4 },
+            }),
+        });
+      }
+    });
     startLoad = jest.fn();
     stopLoad = jest.fn();
     once = jest.fn();
@@ -428,6 +452,7 @@ jest.mock('hls.js', () => {
         event: string,
         handler: (event?: unknown, data?: Record<string, unknown>) => void
       ) => {
+        if (event === MockHls.Events.FRAG_BUFFERED) this.buffered = handler;
         if (event === MockHls.Events.MANIFEST_PARSED) {
           if (mockAutoFireManifestParsed) {
             handler();
@@ -575,7 +600,10 @@ describe('PlayPage source initialization', () => {
     function media() {
       return mockArtPlayerInstance?.video.hls as
         | {
-            config: { startPosition?: number; fLoader?: unknown };
+            config: {
+              startPosition?: number;
+              fLoader?: unknown;
+            };
             loadSource: jest.Mock;
             once: jest.Mock;
             startLoad: jest.Mock;
@@ -683,6 +711,75 @@ describe('PlayPage source initialization', () => {
         );
       }
     );
+
+    it('starts on a confirmed first batch without waiting for background rankings', async () => {
+      window.localStorage.setItem('enableOptimization', 'true');
+      const sources = Array.from({ length: 7 }, (_, index) =>
+        createSource({ source: `line-${index}`, id: String(index) })
+      );
+      const preference = deferred<Response>();
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.startsWith('/api/search'))
+          return Promise.resolve(response({ results: sources }));
+        if (url === '/api/source-preference') {
+          return JSON.parse(String(init?.body)).sources.length === 1
+            ? preference.promise
+            : Promise.resolve(
+                response({
+                  results: [{ sourceKey: 'line-1-1', kind: 'direct' }],
+                })
+              );
+        }
+        return originalFetch(input, init);
+      });
+      mockSearchParams = new URLSearchParams({ title: sources[0].title });
+      await act(async () => {
+        render(<PlayPage />);
+      });
+      expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+        'data-source',
+        'line-1'
+      );
+      expect(media()?.loadSource).toHaveBeenCalledWith(sources[1].episodes[0]);
+    });
+
+    it('shows separate buffered ranges on the real ArtPlayer timeline and clears them on episode change', async () => {
+      mockUseRealArtPlayer = true;
+      mockUseRealMediaAdapter = true;
+      mockDefaultPlayerDuration = 100;
+      const source = requested();
+      requests(
+        Promise.resolve(response({ results: [source] })),
+        Promise.resolve(response(source))
+      );
+      await act(async () => render(<PlayPage />));
+      const player = mockArtPlayerInstance;
+      if (!player?.emit) throw new Error('real player was not created');
+      const loaded = player.template.$player.querySelector<HTMLElement>(
+        '.art-progress-loaded'
+      );
+      expect(loaded).not.toBeNull();
+      Object.defineProperties(player.video, {
+        buffered: {
+          configurable: true,
+          value: {
+            length: 2,
+            start: (index: number) => (index === 0 ? 0 : 70),
+            end: (index: number) => (index === 0 ? 20 : 80),
+          },
+        },
+      });
+      act(() => player.emit?.('video:progress'));
+      expect(
+        loaded?.style.getPropertyValue('--playback-buffer-progress')
+      ).toContain('transparent 20% 70%');
+      await act(async () => mockEpisodeChangeHandler?.(2));
+      expect(loaded?.style.getPropertyValue('--playback-buffer-progress')).toBe(
+        'none'
+      );
+    });
 
     describe('30 second startup choices', () => {
       const emitNative = (event: string) => {
@@ -3439,6 +3536,96 @@ describe('PlayPage automatic source-switch resume', () => {
     }
   );
 
+  async function startRecoveryProbes() {
+    const original = global.fetch;
+    global.fetch = jest.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await original(input, init);
+        if (!input.toString().startsWith('/api/search')) return response;
+        const { results } = await response.json();
+        results[1].episodes = ['https://new.example/ep.m3u8'];
+        const extras = ['second', 'third', 'fourth'].map((source, index) =>
+          createSource({
+            source,
+            id: String(index + 3),
+            title: '测试',
+            source_name: source,
+            episodes: ['https://' + source + '.example/ep.m3u8'],
+          })
+        );
+        return {
+          ok: true,
+          json: async () => ({ results: [...results, ...extras] }),
+        } as Response;
+      }
+    );
+    mockProbeLoads.clear();
+    mockHlsSupported = true;
+    await settleWithSources();
+    act(() => mockArtPlayerEventHandlers.get('video:canplay')?.());
+    const player = mockArtPlayerInstance;
+    if (!player) throw new Error('No player');
+    player.video.currentTime = player.currentTime = 45;
+    for (const expected of ['new', 'second', 'second']) {
+      const previousUrl = window.location.href;
+      await act(async () => {
+        mockHlsErrorHandlers.at(-1)?.('error', {
+          fatal: true,
+          type: 'networkError',
+          details: 'fragLoadError',
+        });
+        await Promise.resolve();
+      });
+      // The ArtPlayer mock switches URLs without emitting its system pause.
+      if (window.location.href !== previousUrl) {
+        act(() => mockArtPlayerEventHandlers.get('video:pause')?.());
+      }
+      expect(new URL(window.location.href).searchParams.get('source')).toBe(
+        expected
+      );
+    }
+    expect(Array.from(mockProbeLoads.keys())).toEqual([
+      'https://third.example/ep.m3u8',
+      'https://fourth.example/ep.m3u8',
+    ]);
+    return { player, probes: Array.from(mockProbeLoads.values()) };
+  }
+
+  it('resumes on a verified fourth alternative after two blind failures', async () => {
+    const { probes } = await startRecoveryProbes();
+    await act(async () => {
+      probes[1].buffered(42);
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'fourth'
+    );
+    probes.forEach((probe) => expect(probe.destroy).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(['pause', 'timeout', 'wrong-position'])(
+    'stops both probes on %s and ignores late fragments',
+    async (reason) => {
+      const { player, probes } = await startRecoveryProbes();
+      await act(async () => {
+        if (reason === 'pause') {
+          player.video.paused = true;
+          mockArtPlayerEventHandlers.get('video:pause')?.();
+        } else if (reason === 'timeout') {
+          jest.advanceTimersByTime(1800);
+        } else {
+          probes.forEach((probe) => probe.buffered(0));
+        }
+      });
+      probes.forEach((probe) => expect(probe.destroy).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        probes[1].buffered(42);
+      });
+      expect(new URL(window.location.href).searchParams.get('source')).toBe(
+        'second'
+      );
+    }
+  );
+
   async function setupStarvationPlayback() {
     mockHlsSupported = true;
     await settleWithSources();
@@ -3461,6 +3648,15 @@ describe('PlayPage automatic source-switch resume', () => {
     expect(timeupdate).toBeDefined();
     return {
       player,
+      wait(elapsed: number, position: number) {
+        jest.setSystemTime(startedAt + elapsed);
+        player.currentTime = player.video.currentTime = position;
+        forwardBufferSeconds = 0;
+        const waiting = player.video.addEventListener?.mock.calls
+          .filter(([event]) => event === 'waiting')
+          .at(-1)?.[1];
+        act(() => waiting());
+      },
       sample(elapsed: number, currentTime: number, buffer: number) {
         jest.setSystemTime(startedAt + elapsed);
         player.currentTime = currentTime;
@@ -3509,6 +3705,64 @@ describe('PlayPage automatic source-switch resume', () => {
     );
   });
 
+  it('switches once after four spaced rebuffers despite healthy progress between them', async () => {
+    const playback = await setupStarvationPlayback();
+    for (let index = 0; index < 4; index += 1) {
+      const elapsed = index * 15_000;
+      const position = 30 + index * 13.5;
+      playback.sample(elapsed, position, 0);
+      expect(playback.getSwitches()).toEqual([]);
+      playback.sample(elapsed + 1500, position, 6);
+      if (index < 3) playback.sample(elapsed + 10_000, position + 8.5, 5);
+    }
+    expect(playback.getSwitches()).toEqual([
+      expect.objectContaining({ sourceKey: 'new-2' }),
+    ]);
+  });
+
+  it.each([
+    { interval: 15_000, wait: 800 },
+    { interval: 21_000, wait: 1500 },
+  ])(
+    'keeps the source for four $wait ms waits spaced $interval ms apart',
+    async ({ interval, wait }) => {
+      const playback = await setupStarvationPlayback();
+      for (let i = 0; i < 4; i++) {
+        const position = 30 + (i * (interval - wait)) / 1000;
+        playback.sample(i * interval, position, 0);
+        playback.sample(i * interval + wait, position, 5);
+      }
+      expect(playback.getSwitches()).toEqual([]);
+    }
+  );
+
+  it('counts waiting even when progress events stop until the buffer refills', async () => {
+    const playback = await setupStarvationPlayback();
+    playback.player.video.paused = false;
+    for (let i = 0; i < 3; i++) {
+      playback.sample(i * 5000, 30 + i * 4, 4);
+      playback.wait(i * 5000 + 200, 30.2 + i * 4);
+      playback.sample(i * 5000 + 1000, 30.2 + i * 4, 5);
+    }
+    expect(playback.getSwitches()).toHaveLength(1);
+  });
+
+  it('does not count background time as a playback freeze', async () => {
+    const playback = await setupStarvationPlayback();
+    playback.sample(0, 30, 0);
+    for (const visibilityState of ['hidden', 'visible']) {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: visibilityState,
+      });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+    playback.sample(9000, 30, 0);
+    expect(playback.getSwitches()).toEqual([]);
+  });
+
   it('switches sources when playback freezes and timeupdate stops', async () => {
     const playback = await setupStarvationPlayback();
     playback.player.currentTime = 30;
@@ -3546,54 +3800,65 @@ describe('PlayPage automatic source-switch resume', () => {
     ]);
   });
 
-  it('keeps watching a stall that starts inside the post-switch settle window', async () => {
-    await settleWithSources();
-    await switchToFreshHlsSource();
-    const player = mockArtPlayerInstance;
-    if (!player) throw new Error('player was not created');
-    player.video.paused = false;
-    player.video.seeking = false;
-    player.video.ended = false;
-    player.currentTime = 115;
-    player.video.currentTime = 115;
-    const waiting = player.video.addEventListener?.mock.calls
-      .filter(([event]) => event === 'waiting')
-      .at(-1)?.[1];
-    expect(waiting).toEqual(expect.any(Function));
-    // Manifest finalize is a fake-timer microtask. If it runs after waiting
-    // is armed, it clears the stall watcher before the settle window ends.
-    await act(async () => {
-      jest.runAllTicks();
-      await Promise.resolve();
-    });
-    const reduceMock = jest.mocked(reducePlaybackSession);
-    reduceMock.mockClear();
-    const switches = () =>
-      reduceMock.mock.results.flatMap((result) =>
-        result.type === 'return'
-          ? result.value.effects.filter(
-              (effect) => effect.type === 'switchSource'
-            )
-          : []
-      );
-    act(() => waiting());
-    await act(async () => {
-      jest.advanceTimersByTime(1_000);
-    });
-    expect(switches()).toEqual([]);
-    await act(async () => {
-      for (let elapsed = 2_000; elapsed <= 12_000; elapsed += 1_000) {
+  it.each([false, true])(
+    'keeps watching a post-switch stall with a stale canplay callback: %s',
+    async (staleCanplay) => {
+      await settleWithSources();
+      const previousCanplay =
+        mockArtPlayerInstance?.video.addEventListener?.mock.calls
+          .filter(([event]) => event === 'canplay')
+          .at(-1)?.[1];
+      expect(previousCanplay).toEqual(expect.any(Function));
+      await switchToFreshHlsSource();
+      const player = mockArtPlayerInstance;
+      if (!player) throw new Error('player was not created');
+      player.video.paused = false;
+      player.video.seeking = false;
+      player.video.ended = false;
+      player.currentTime = 115;
+      player.video.currentTime = 115;
+      const waiting = player.video.addEventListener?.mock.calls
+        .filter(([event]) => event === 'waiting')
+        .at(-1)?.[1];
+      expect(waiting).toEqual(expect.any(Function));
+      // Manifest finalize is a fake-timer microtask. If it runs after waiting
+      // is armed, it clears the stall watcher before the settle window ends.
+      await act(async () => {
+        jest.runAllTicks();
+        await Promise.resolve();
+      });
+      const reduceMock = jest.mocked(reducePlaybackSession);
+      reduceMock.mockClear();
+      const switches = () =>
+        reduceMock.mock.results.flatMap((result) =>
+          result.type === 'return'
+            ? result.value.effects.filter(
+                (effect) => effect.type === 'switchSource'
+              )
+            : []
+        );
+      act(() => {
+        waiting();
+        if (staleCanplay) previousCanplay();
+      });
+      await act(async () => {
         jest.advanceTimersByTime(1_000);
-      }
-      await Promise.resolve();
-    });
-    expect(switches()).toEqual([
-      expect.objectContaining({ sourceKey: 'old-1' }),
-    ]);
-    expect(reduceMock.mock.calls.map(([, event]) => event.type)).not.toContain(
-      'timer.sourceChangeTimeout'
-    );
-  });
+      });
+      expect(switches()).toEqual([]);
+      await act(async () => {
+        for (let elapsed = 2_000; elapsed <= 12_000; elapsed += 1_000) {
+          jest.advanceTimersByTime(1_000);
+        }
+        await Promise.resolve();
+      });
+      expect(switches()).toEqual([
+        expect.objectContaining({ sourceKey: 'old-1' }),
+      ]);
+      expect(
+        reduceMock.mock.calls.map(([, event]) => event.type)
+      ).not.toContain('timer.sourceChangeTimeout');
+    }
+  );
 
   it('does not carry waits across a user pause without progress callbacks', async () => {
     const playback = await setupStarvationPlayback();
