@@ -103,7 +103,9 @@ export interface PlaybackSessionState {
   recoveredSourceKeys: Set<string>;
   sourceDiscoveryPending: boolean;
   sourceDiscoveryId: number | null;
+  recoveryProbeSpent: boolean;
   deferredSourceRecovery: {
+    probe?: RecoveryProbe;
     reason: 'auto-recovery' | 'source-timeout';
     evidence: RecoveryRuntimeEvidence | null;
     sourceKey: string | null;
@@ -185,7 +187,18 @@ export interface PlaybackSessionState {
   manualSeekGraceMs: number;
 }
 
+export interface RecoveryProbe {
+  candidates: { sourceKey: string; url: string }[];
+  position: number;
+}
+
 export type PlaybackSessionEvent =
+  | {
+      type: 'recovery.probeFinished';
+      probe: RecoveryProbe;
+      winner: string | null;
+      nowMs: number;
+    }
   | StartupBudgetEvent
   | { type: 'sources.discoveryStarted'; discoveryId: number }
   | {
@@ -316,6 +329,7 @@ export type PlaybackSessionEvent =
     };
 
 export type PlaybackSessionEffect =
+  | { type: 'probeRecoverySources'; probe: RecoveryProbe }
   | {
       type: 'startupBudgetExhausted';
       sourceKey: string | null;

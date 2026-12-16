@@ -142,6 +142,124 @@ describe('starvation switches source immediately', () => {
     ).toEqual(expect.objectContaining({ sourceKey: 'unknown-3' }));
   });
 
+  function afterTwoFailures() {
+    const sources = [
+      current,
+      createSource('first', '1'),
+      createSource('second', '2'),
+      createSource('alias', '1'),
+      createSource('third', '3', ['other.m3u8', 'https://a.test/third.m3u8']),
+      createSource('sibling', '4', ['other.m3u8', 'https://a.test/other.m3u8']),
+      createSource('fourth', '5', ['other.m3u8', 'https://b.test/fourth.m3u8']),
+    ];
+    let state = playingWith(sources, new Map());
+    const fail = () =>
+      reducePlaybackSession(state, {
+        type: 'recovery.runtimeEvidence',
+        nowMs: 20000,
+        snapshot: midPlayback,
+        evidence: {
+          platform: 'hlsjs',
+          hardFailure: true,
+          stallCandidate: true,
+        },
+      });
+    for (const key of ['first-1', 'second-2']) {
+      const result = fail();
+      expect(result.effects).toContainEqual(
+        expect.objectContaining({ type: 'switchSource', sourceKey: key })
+      );
+      state = reducePlaybackSession(result.state, {
+        type: 'sources.loaded',
+        sources,
+        currentEpisodeIndex: 1,
+        currentSourceKey: key,
+      }).state;
+    }
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 2,
+      sourceKey: 'second-2',
+    }).state;
+    const last = reducePlaybackSession(state, {
+      type: 'timer.sourceChangeTimeout',
+      attemptId: 2,
+      sourceKey: 'second-2',
+      snapshot: { currentTime: 0 },
+      nowMs: 30000,
+    });
+    const probe = last.state.deferredSourceRecovery?.probe;
+    if (!probe) throw new Error('Expected last-chance validation');
+    expect(last.effects).toContainEqual({
+      type: 'probeRecoverySources',
+      probe,
+    });
+    expect(last.effects).not.toContainEqual(
+      expect.objectContaining({ type: 'showInPlayerFailure' })
+    );
+    return { state: last.state, probe };
+  }
+
+  it('verifies two distinct hosts after two blind failures and keeps the original resume point', () => {
+    const { state, probe } = afterTwoFailures();
+    expect(probe).toEqual({
+      position: 478.5,
+      candidates: [
+        { sourceKey: 'third-3', url: 'https://a.test/third.m3u8' },
+        { sourceKey: 'fourth-5', url: 'https://b.test/fourth.m3u8' },
+      ],
+    });
+    const resumed = reducePlaybackSession(state, {
+      type: 'recovery.probeFinished',
+      probe,
+      winner: 'fourth-5',
+      nowMs: 30100,
+    });
+    expect(resumed.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'switchSource',
+        sourceKey: 'fourth-5',
+        resumeTime: 478.5,
+      })
+    );
+    expect(resumed.state.unverifiedRecoveryAttempts).toBe(2);
+    expect(resumed.state.sourceStatuses.has('fourth-5')).toBe(false);
+  });
+
+  it('ends recovery when both probes fail without starting another probe', () => {
+    const { state, probe } = afterTwoFailures();
+    const failed = reducePlaybackSession(state, {
+      type: 'recovery.probeFinished',
+      probe,
+      winner: null,
+      nowMs: 31800,
+    });
+    expect(failed.state.recoveryStage).toBe('exhausted');
+    expect(failed.effects).toContainEqual(
+      expect.objectContaining({ type: 'showInPlayerFailure' })
+    );
+    expect(failed.state.deferredSourceRecovery).toBeNull();
+  });
+
+  it.each([
+    { type: 'user.pause' },
+    { type: 'user.switchEpisode', episodeIndex: 0, nowMs: 30010 },
+    { type: 'user.switchSource', sourceKey: 'manual-1', nowMs: 30010 },
+    { type: 'startup.activity', hidden: true, nowMs: 30010 },
+    { type: 'recovery.progressHealthy', snapshot: midPlayback, nowMs: 30010 },
+  ] as const)('ignores probe results after $type', (event) => {
+    const { state, probe } = afterTwoFailures();
+    const changed = reducePlaybackSession(state, event);
+    const late = reducePlaybackSession(changed.state, {
+      type: 'recovery.probeFinished',
+      probe,
+      winner: 'third-3',
+      nowMs: 30100,
+    });
+    expect(late.effects).toEqual([]);
+    expect(late.state.deferredSourceRecovery).toBeNull();
+  });
+
   it('keeps a single soft stall on the same-source ladder', () => {
     const state = playingWith(
       [current, verified],

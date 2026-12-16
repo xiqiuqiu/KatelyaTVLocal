@@ -394,17 +394,29 @@ jest.mock('artplayer', () => ({
   }),
 }));
 
+const mockProbeLoads = new Map<
+  string,
+  { destroy: jest.Mock; buffered: (start: number) => void }
+>();
 jest.mock('hls.js', () => {
   class MockHls {
     static DefaultConfig = { loader: class TestHlsLoader {} };
     static Events = {
+      FRAG_BUFFERED: 'fragBuffered',
+      FRAG_LOADED: 'fragLoaded',
       ERROR: 'error',
       MANIFEST_PARSED: 'manifestParsed',
       LEVEL_UPDATED: 'levelUpdated',
     };
     static isSupported = () => mockHlsSupported;
 
-    constructor(readonly config: { startPosition?: number }) {}
+    constructor(
+      readonly config: { startPosition?: number; maxMaxBufferLength?: number }
+    ) {}
+    private buffered?: (
+      event?: unknown,
+      data?: Record<string, unknown>
+    ) => void;
 
     attachMedia = jest.fn((media: HTMLVideoElement) => {
       if (mockUseRealMediaAdapter && 'ManagedMediaSource' in window) {
@@ -417,7 +429,17 @@ jest.mock('hls.js', () => {
       }
     });
     destroy = jest.fn();
-    loadSource = jest.fn();
+    loadSource = jest.fn((url: string) => {
+      if (this.config.maxMaxBufferLength === 1) {
+        mockProbeLoads.set(url, {
+          destroy: this.destroy,
+          buffered: (start) =>
+            this.buffered?.('fragBuffered', {
+              frag: { type: 'main', sn: 1, start, duration: 4 },
+            }),
+        });
+      }
+    });
     startLoad = jest.fn();
     stopLoad = jest.fn();
     once = jest.fn();
@@ -426,6 +448,7 @@ jest.mock('hls.js', () => {
         event: string,
         handler: (event?: unknown, data?: Record<string, unknown>) => void
       ) => {
+        if (event === MockHls.Events.FRAG_BUFFERED) this.buffered = handler;
         if (event === MockHls.Events.MANIFEST_PARSED) {
           if (mockAutoFireManifestParsed) {
             handler();
@@ -3496,6 +3519,96 @@ describe('PlayPage automatic source-switch resume', () => {
       expect(
         screen.queryByRole('heading', { name: '暂停期间线路已中断' })
       ).toBeNull();
+    }
+  );
+
+  async function startRecoveryProbes() {
+    const original = global.fetch;
+    global.fetch = jest.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await original(input, init);
+        if (!input.toString().startsWith('/api/search')) return response;
+        const { results } = await response.json();
+        results[1].episodes = ['https://new.example/ep.m3u8'];
+        const extras = ['second', 'third', 'fourth'].map((source, index) =>
+          createSource({
+            source,
+            id: String(index + 3),
+            title: '测试',
+            source_name: source,
+            episodes: ['https://' + source + '.example/ep.m3u8'],
+          })
+        );
+        return {
+          ok: true,
+          json: async () => ({ results: [...results, ...extras] }),
+        } as Response;
+      }
+    );
+    mockProbeLoads.clear();
+    mockHlsSupported = true;
+    await settleWithSources();
+    act(() => mockArtPlayerEventHandlers.get('video:canplay')?.());
+    const player = mockArtPlayerInstance;
+    if (!player) throw new Error('No player');
+    player.video.currentTime = player.currentTime = 45;
+    for (const expected of ['new', 'second', 'second']) {
+      const previousUrl = window.location.href;
+      await act(async () => {
+        mockHlsErrorHandlers.at(-1)?.('error', {
+          fatal: true,
+          type: 'networkError',
+          details: 'fragLoadError',
+        });
+        await Promise.resolve();
+      });
+      // The ArtPlayer mock switches URLs without emitting its system pause.
+      if (window.location.href !== previousUrl) {
+        act(() => mockArtPlayerEventHandlers.get('video:pause')?.());
+      }
+      expect(new URL(window.location.href).searchParams.get('source')).toBe(
+        expected
+      );
+    }
+    expect(Array.from(mockProbeLoads.keys())).toEqual([
+      'https://third.example/ep.m3u8',
+      'https://fourth.example/ep.m3u8',
+    ]);
+    return { player, probes: Array.from(mockProbeLoads.values()) };
+  }
+
+  it('resumes on a verified fourth alternative after two blind failures', async () => {
+    const { probes } = await startRecoveryProbes();
+    await act(async () => {
+      probes[1].buffered(42);
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'fourth'
+    );
+    probes.forEach((probe) => expect(probe.destroy).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(['pause', 'timeout', 'wrong-position'])(
+    'stops both probes on %s and ignores late fragments',
+    async (reason) => {
+      const { player, probes } = await startRecoveryProbes();
+      await act(async () => {
+        if (reason === 'pause') {
+          player.video.paused = true;
+          mockArtPlayerEventHandlers.get('video:pause')?.();
+        } else if (reason === 'timeout') {
+          jest.advanceTimersByTime(1800);
+        } else {
+          probes.forEach((probe) => probe.buffered(0));
+        }
+      });
+      probes.forEach((probe) => expect(probe.destroy).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        probes[1].buffered(42);
+      });
+      expect(new URL(window.location.href).searchParams.get('source')).toBe(
+        'second'
+      );
     }
   );
 

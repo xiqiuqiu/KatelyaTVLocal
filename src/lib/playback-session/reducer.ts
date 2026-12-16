@@ -8,7 +8,10 @@ import {
   resolveAutoSourceSwitchSeedTime,
   shouldIgnoreSourceChangeTimeout,
 } from '@/lib/playback-source-switch';
-import { selectRecoveryCandidate } from '@/lib/source-availability/index';
+import {
+  selectRecoveryCandidate,
+  selectRecoveryProbeCandidates,
+} from '@/lib/source-availability/index';
 import type { SourceSelectionScore } from '@/lib/source-selection';
 import type { SearchResult } from '@/lib/types';
 
@@ -40,6 +43,7 @@ import type {
   PlaybackSessionResult,
   PlaybackSessionSourceScore,
   PlaybackSessionState,
+  RecoveryProbe,
   RecoveryRuntimeEvidence,
   VideoSnapshot,
 } from './types';
@@ -87,6 +91,7 @@ export function createInitialPlaybackSessionState(
     sourceDiscoveryId: null,
     deferredSourceRecovery: null,
     unverifiedRecoveryAttempts: 0,
+    recoveryProbeSpent: false,
     badPoints: [],
     badPointsByScope: new Map(),
     adSkipWindows: [],
@@ -178,16 +183,26 @@ function shouldAllowUnverifiedRecoveryFallback(
   return (snapshot.currentTime || 0) < 1;
 }
 
-function createRecoverySwitchEffect(
+function recoveryPosition(
   state: PlaybackSessionState,
-  snapshot: VideoSnapshot,
-  reason: 'auto-recovery' | 'source-timeout',
-  evidence?: RecoveryRuntimeEvidence | null
-): {
-  state: PlaybackSessionState;
-  effect: Extract<PlaybackSessionEffect, { type: 'switchSource' }>;
-} | null {
-  const selected = selectRecoveryCandidate({
+  snapshot: VideoSnapshot
+) {
+  const seedTime = resolveAutoSourceSwitchSeedTime({
+    recoveryResumeTime: state.recoveryResumeTime,
+    snapshotCurrentTime: snapshot.currentTime,
+    badPoints: state.badPoints,
+  });
+  // A failed connection is not a bad content interval. Carry a queued resume
+  // unchanged; only the first switch gets the small continuity rewind.
+  return state.recoveryResumeTime != null &&
+    Number.isFinite(state.recoveryResumeTime) &&
+    state.recoveryResumeTime > 1
+    ? seedTime
+    : getRewoundPlaybackResumeTime(seedTime);
+}
+
+function recoverySelection(state: PlaybackSessionState) {
+  return {
     sources: state.sources,
     currentSourceKey: state.currentSourceKey,
     currentEpisodeIndex: state.currentEpisodeIndex,
@@ -202,6 +217,35 @@ function createRecoverySwitchEffect(
             )
           )
         : state.recoveredSourceKeys,
+  };
+}
+
+function planRecoveryProbe(
+  state: PlaybackSessionState,
+  snapshot: VideoSnapshot
+): RecoveryProbe | null {
+  if (
+    state.recoveryProbeSpent ||
+    state.unverifiedRecoveryAttempts < MAX_UNVERIFIED_RECOVERY_ATTEMPTS
+  )
+    return null;
+  const candidates = selectRecoveryProbeCandidates(recoverySelection(state));
+  return candidates.length
+    ? { candidates, position: recoveryPosition(state, snapshot) ?? 0 }
+    : null;
+}
+
+function createRecoverySwitchEffect(
+  state: PlaybackSessionState,
+  snapshot: VideoSnapshot,
+  reason: 'auto-recovery' | 'source-timeout',
+  evidence?: RecoveryRuntimeEvidence | null
+): {
+  state: PlaybackSessionState;
+  effect: Extract<PlaybackSessionEffect, { type: 'switchSource' }>;
+} | null {
+  const selected = selectRecoveryCandidate({
+    ...recoverySelection(state),
     allowUnverifiedFallback:
       state.unverifiedRecoveryAttempts < MAX_UNVERIFIED_RECOVERY_ATTEMPTS &&
       shouldAllowUnverifiedRecoveryFallback(reason, snapshot, evidence),
@@ -216,19 +260,7 @@ function createRecoverySwitchEffect(
 
   const candidate = selected.source;
   const sourceKey = selected.sourceKey;
-  const seedTime = resolveAutoSourceSwitchSeedTime({
-    recoveryResumeTime: state.recoveryResumeTime,
-    snapshotCurrentTime: snapshot.currentTime,
-    badPoints: state.badPoints,
-  });
-  // A failed connection is not a bad content interval. Carry a queued resume
-  // unchanged; only the first switch gets the small continuity rewind.
-  const resumeTime =
-    state.recoveryResumeTime != null &&
-    Number.isFinite(state.recoveryResumeTime) &&
-    state.recoveryResumeTime > 1
-      ? seedTime
-      : getRewoundPlaybackResumeTime(seedTime);
+  const resumeTime = recoveryPosition(state, snapshot);
   const nextRecoveredSourceKeys = new Set(state.recoveredSourceKeys);
   if (state.currentSourceKey) {
     nextRecoveredSourceKeys.add(state.currentSourceKey);
@@ -271,6 +303,7 @@ function tryEmitR3(
     return { state, effects: [] };
   }
 
+  if (state.deferredSourceRecovery?.probe) return { state, effects: [] };
   state = recordStartupSourceFailure(state, state.currentSourceKey);
 
   const recovery = createRecoverySwitchEffect(
@@ -284,6 +317,20 @@ function tryEmitR3(
       return {
         state: deferSourceRecovery(state, snapshot, reason, evidence),
         effects: [],
+      };
+    }
+    const probe = planRecoveryProbe(state, snapshot);
+    if (probe) {
+      const pending = deferSourceRecovery(
+        state,
+        snapshot,
+        reason,
+        evidence,
+        probe
+      );
+      return {
+        state: { ...pending, recoveryProbeSpent: true },
+        effects: [{ type: 'probeRecoverySources', probe }],
       };
     }
     return {
@@ -380,7 +427,8 @@ function deferSourceRecovery(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
   reason: 'auto-recovery' | 'source-timeout',
-  evidence?: RecoveryRuntimeEvidence | null
+  evidence?: RecoveryRuntimeEvidence | null,
+  probe?: RecoveryProbe
 ): PlaybackSessionState {
   return {
     ...state,
@@ -389,6 +437,7 @@ function deferSourceRecovery(
     recoveryInFlight: null,
     recoverableAutoSourceSwitch: null,
     deferredSourceRecovery: {
+      probe,
       reason,
       evidence: evidence || null,
       sourceKey: state.currentSourceKey,
@@ -723,6 +772,7 @@ function switchEpisodeScope(
     badPoints: nextBadPoints,
     recoveredSourceKeys: new Set(),
     unverifiedRecoveryAttempts: 0,
+    recoveryProbeSpent: false,
     recoveryResumeTime: null,
     pendingResumeTime: null,
   };
@@ -742,6 +792,7 @@ function switchTitleScope(
     badPointsByScope: new Map(),
     recoveredSourceKeys: new Set(),
     unverifiedRecoveryAttempts: 0,
+    recoveryProbeSpent: false,
     recoveryResumeTime: null,
     pendingResumeTime: null,
   };
@@ -776,6 +827,13 @@ export function reducePlaybackSession(
         event.type === 'startup.retry' &&
         interrupted &&
         !state.startup?.failedSourceKeys.has(interrupted);
+      if (
+        event.type === 'startup.activity' &&
+        event.hidden &&
+        state.deferredSourceRecovery?.probe
+      ) {
+        state = { ...state, deferredSourceRecovery: null };
+      }
       const stopped =
         result.effects.some(
           (effect) => effect.type === 'startupBudgetExhausted'
@@ -818,6 +876,7 @@ export function reducePlaybackSession(
               seekSettledAtMs: null,
               sourceSwitchSettledUntilMs: null,
               unverifiedRecoveryAttempts: 0,
+              recoveryProbeSpent: false,
             }
           : {}),
       };
@@ -858,6 +917,49 @@ export function reducePlaybackSession(
       }
       return { state: next, effects: result.effects };
     }
+    case 'recovery.probeFinished': {
+      const pending = state.deferredSourceRecovery;
+      if (pending?.probe !== event.probe) return { state, effects: [] };
+      const finished = { ...state, deferredSourceRecovery: null };
+      if (
+        pending.sourceKey !== state.currentSourceKey ||
+        pending.attemptId !== state.currentSourceChangeAttemptId ||
+        pending.episodeIndex !== state.currentEpisodeIndex ||
+        pending.contentKey !== state.contentKey
+      )
+        return { state: finished, effects: [] };
+      const winner = event.probe.candidates.find(
+        (candidate) => candidate.sourceKey === event.winner
+      );
+      const source = state.sources.find(
+        (item) => getSourceKey(item) === event.winner
+      );
+      // Keep this one-fragment proof local to this decision. It is not a
+      // throughput measurement and must not update persistent source ranking.
+      const statuses = new Map(state.sourceStatuses);
+      if (
+        winner &&
+        source?.episodes?.[pending.episodeIndex] === winner.url &&
+        statuses.get(winner.sourceKey)?.kind !== 'unavailable'
+      ) {
+        statuses.set(winner.sourceKey, {
+          kind: 'direct',
+          reason: '续播位置分片已缓冲',
+        });
+      }
+      const result = tryEmitR3(
+        { ...finished, sourceStatuses: statuses },
+        pending.snapshot,
+        event.nowMs,
+        pending.reason,
+        pending.evidence
+      );
+      return {
+        ...result,
+        state: { ...result.state, sourceStatuses: state.sourceStatuses },
+      };
+    }
+
     case 'sources.discoveryStarted':
       if (
         state.sourceDiscoveryId !== null &&
@@ -1108,6 +1210,7 @@ export function reducePlaybackSession(
           ...clearAdSkipWindows(clearStallEpisode(state)),
           // A user-picked line starts a fresh blind-try budget.
           unverifiedRecoveryAttempts: 0,
+          recoveryProbeSpent: false,
           playbackIntent: 'playing',
           resumeIntentAfterSeek: null,
           currentSourceKey: event.sourceKey,
@@ -1865,6 +1968,7 @@ export function reducePlaybackSession(
         if (timedOut.effects.some((effect) => effect.type === 'switchSource')) {
           return timedOut;
         }
+        if (timedOut.state.deferredSourceRecovery?.probe) return timedOut;
         if (timedOut.state.sourceDiscoveryPending) {
           return {
             state: timedOut.state.deferredSourceRecovery

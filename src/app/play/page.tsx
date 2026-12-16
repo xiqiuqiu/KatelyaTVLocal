@@ -127,6 +127,7 @@ import {
   resolveAutomaticEffectGate,
   STARTUP_BUDGET_MS,
 } from '@/lib/playback-session';
+import { probeRecoverySources } from '@/lib/playback-session/recovery-probe';
 import {
   clampSourceSwitchResumeTime,
   getSourceSwitchResumePlan,
@@ -1584,6 +1585,7 @@ function usePlayPageSession() {
    */
   const sourcePreferenceAbortRef = useRef<AbortController | null>(null);
   const playbackInitCleanupRef = useRef<(() => void) | null>(null);
+  const recoveryProbeAbortRef = useRef<AbortController | null>(null);
   const sourceDiscoveryIdRef = useRef(0);
   const resumeEpisodeIndexRef = useRef<number | null>(null);
   const sourceChangeMediaAttemptRef = useRef<{
@@ -2876,6 +2878,8 @@ function usePlayPageSession() {
       historyIntentVersionRef.current += 1;
       episodeHistoryPendingRef.current = false;
     }
+    const previousProbe =
+      playbackSessionStateRef.current.deferredSourceRecovery?.probe;
     const previousStartup = playbackSessionStateRef.current.startup;
     const previousBadPoints = playbackSessionStateRef.current.badPoints;
     const result = reducePlaybackSession(
@@ -2884,6 +2888,13 @@ function usePlayPageSession() {
       getResumeStartupProgress()
     );
     playbackSessionStateRef.current = result.state;
+    if (
+      previousProbe &&
+      previousProbe !== result.state.deferredSourceRecovery?.probe
+    ) {
+      recoveryProbeAbortRef.current?.abort();
+      recoveryProbeAbortRef.current = null;
+    }
     if (
       event.type === 'startup.started' ||
       event.type === 'startup.retry' ||
@@ -2905,6 +2916,9 @@ function usePlayPageSession() {
     }
 
     executePlaybackSessionEffects(result.effects, {
+      onProbeRecoverySources: ({ probe }) => {
+        void runRecoveryProbe(probe);
+      },
       onStartupBudgetExhausted: () => stopStartupForChoice(),
       onStartupSourceTimeout: (effect) => {
         const pending = sourceTimeoutHandlerRef.current;
@@ -4038,6 +4052,7 @@ function usePlayPageSession() {
         effect.type === 'switchSource'
     );
     if (!switchEffect) {
+      if (sessionResult.state.deferredSourceRecovery?.probe) return true;
       emitPlaybackDebugLog(
         'starvation-switch-unavailable',
         '当前线路持续或反复卡顿，但没有可切换的播放源',
@@ -5276,6 +5291,51 @@ function usePlayPageSession() {
   useEffect(() => {
     updateVideoUrlRef.current = updateVideoUrl;
   });
+
+  const runRecoveryProbe = async (
+    probe: Extract<
+      PlaybackSessionEffect,
+      { type: 'probeRecoverySources' }
+    >['probe']
+  ) => {
+    const controller = new AbortController();
+    recoveryProbeAbortRef.current = controller;
+    const started = performance.now();
+    emitPlaybackDebugLog('recovery-probe-start', '验证剩余线路的续播分片', {
+      candidates: probe.candidates.map((item) => item.sourceKey),
+      position: probe.position,
+    });
+    const winner = await probeRecoverySources(
+      probe,
+      controller.signal,
+      SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS
+    ).catch(() => null);
+    if (controller.signal.aborted) return;
+    syncPlaybackSessionSources();
+    if (
+      controller.signal.aborted ||
+      playbackSessionStateRef.current.deferredSourceRecovery?.probe !== probe
+    )
+      return;
+    emitPlaybackDebugLog('recovery-probe-finish', '续播分片验证结束', {
+      winner,
+      elapsedMs: Math.round(performance.now() - started),
+    });
+    const result = dispatchPlaybackSessionEvent({
+      type: 'recovery.probeFinished',
+      probe,
+      winner,
+      nowMs: Date.now(),
+    });
+    const next = result.effects.find(
+      (
+        effect
+      ): effect is Extract<PlaybackSessionEffect, { type: 'switchSource' }> =>
+        effect.type === 'switchSource'
+    );
+    if (next)
+      void runAutoRecoverySourceSwitch(next, '备用线路验证通过，自动恢复播放');
+  };
 
   /**
    * Carry out an R3 switchSource effect. A target this device recorded as
