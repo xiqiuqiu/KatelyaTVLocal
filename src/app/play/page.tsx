@@ -92,6 +92,15 @@ import {
   sanitizePlaybackEvidenceUrl,
   summarizeUserAgent,
 } from '@/lib/playback-attempt';
+import { selectDistinctHostBoost } from '@/lib/playback-failover/host-diversity';
+import {
+  type SourceExperienceMap,
+  isSourceExperienceCooling,
+  noteSourceExperienceFailure,
+  noteSourceExperienceHealthy,
+  overlayCooledSourceStatus,
+  SOURCE_EXPERIENCE_COOLDOWN_MS,
+} from '@/lib/playback-failover/session-experience';
 import {
   type PlaybackHistoryRecord,
   resolvePlaybackHistoryRecovery,
@@ -200,6 +209,7 @@ import {
 import {
   createPlayableSourceStatus,
   createSourceStatus,
+  extractSourceDomain,
   getRememberedSourceStatusForSource,
   getSourceDomainFromEpisodes,
   getSourceIdentityKey,
@@ -1637,6 +1647,9 @@ function usePlayPageSession() {
   const startupFeedbackSentRef = useRef(false);
   const waitingRecoveryTimerRef = useRef<number | null>(null);
   const playbackStarvationRef = useRef(createPlaybackStarvationState());
+  const sourceExperienceRef = useRef<SourceExperienceMap>(new Map());
+  const sourceExperienceCreditAtRef = useRef<number | null>(null);
+  const lastHostDiversityKeyRef = useRef<string | null>(null);
   const sourceChangeTimeoutTimerRef = useRef<number | null>(null);
   const sourceChangeAttemptIdRef = useRef(0);
   const lastPlaybackFailureFeedbackRef = useRef<{
@@ -2567,6 +2580,104 @@ function usePlayPageSession() {
     return true;
   };
 
+  const applySessionExperienceOverlay = (
+    statuses: Map<string, SourceStatus>
+  ) => {
+    const now = Date.now();
+    let cooled = false;
+    const next = new Map(statuses);
+    next.forEach((status, key) => {
+      if (!isSourceExperienceCooling(sourceExperienceRef.current, key, now)) {
+        return;
+      }
+      const overlay = overlayCooledSourceStatus(status, true);
+      if (overlay) {
+        next.set(key, overlay);
+        cooled = true;
+      }
+    });
+    return cooled ? next : statuses;
+  };
+
+  const rememberSourceExperienceFailure = (sourceKey: string | null) => {
+    if (!sourceKey) return;
+    noteSourceExperienceFailure(
+      sourceExperienceRef.current,
+      sourceKey,
+      Date.now()
+    );
+    sourceExperienceCreditAtRef.current = null;
+    emitPlaybackDebugLog(
+      'source-experience-cool',
+      '本会话暂时降低这条线路的自动优先级',
+      {
+        sourceKey,
+        cooldownMs: SOURCE_EXPERIENCE_COOLDOWN_MS,
+      }
+    );
+  };
+
+  const creditSourceExperienceWhilePlaying = (video: HTMLVideoElement) => {
+    const now = Date.now();
+    const last = sourceExperienceCreditAtRef.current;
+    sourceExperienceCreditAtRef.current = now;
+    if (last == null) return;
+    const delta = now - last;
+    if (delta <= 0 || delta > 2_000) return;
+    if (video.paused || video.seeking || video.ended) return;
+    if (getForwardBufferSecondsFromVideo(video) <= 1) return;
+    noteSourceExperienceHealthy(
+      sourceExperienceRef.current,
+      getCurrentSourceKey(),
+      delta
+    );
+  };
+
+  const applyDistinctHostNudge = (
+    scores: Map<string, SourceSelectionScore>,
+    sources: SearchResult[],
+    episodeIndex: number
+  ) => {
+    const currentSourceKey = getCurrentSourceKey();
+    const attempted = autoRecoveredSourceKeysRef.current;
+    const boost = selectDistinctHostBoost(
+      sources.flatMap((source) => {
+        const key = getSourceIdentityKey(source.source, source.id);
+        if (key === currentSourceKey || attempted.has(key)) return [];
+        const episodeUrl = source.episodes?.[episodeIndex];
+        const existing = scores.get(key);
+        if (!existing) return [];
+        return [
+          {
+            key,
+            host: episodeUrl ? extractSourceDomain(episodeUrl) : null,
+            score: existing.score,
+          },
+        ];
+      })
+    );
+    if (!boost) return;
+    const existing = scores.get(boost.key);
+    if (!existing) return;
+    scores.set(boost.key, {
+      ...existing,
+      score: boost.score,
+      reason: existing.reason
+        ? `${existing.reason}，优先不同播放域名`
+        : '优先不同播放域名',
+    });
+    if (lastHostDiversityKeyRef.current === boost.key) return;
+    lastHostDiversityKeyRef.current = boost.key;
+    emitPlaybackDebugLog(
+      'source-host-diversity',
+      '候选质量接近，优先尝试不同播放域名',
+      {
+        sourceKey: boost.key,
+        score: Number(boost.score.toFixed(2)),
+      }
+    );
+  };
+
   const buildPlaybackSessionSourceStatuses = (
     sources: SearchResult[],
     episodeIndex = currentEpisodeIndexRef.current
@@ -2598,7 +2709,7 @@ function usePlayPageSession() {
         statuses.set(sourceKey, status);
       }
     });
-    return statuses;
+    return applySessionExperienceOverlay(statuses);
   };
 
   const getPlaybackContentKey = () =>
@@ -3315,13 +3426,15 @@ function usePlayPageSession() {
     measured: Map<string, SourceVideoInfo>,
     episodeIndex = currentEpisodeIndexRef.current
   ) => {
+    const visibleStatuses = applySessionExperienceOverlay(statuses);
     const nextScores = buildSourceSelectionScores({
       sources,
-      statuses,
+      statuses: visibleStatuses,
       measured,
       currentEpisodeIndex: episodeIndex,
       getSourceKey: (source) => getSourceIdentityKey(source.source, source.id),
     });
+    applyDistinctHostNudge(nextScores, sources, episodeIndex);
     sourceSelectionScoresRef.current = nextScores;
     setSourceSelectionScores(new Map(nextScores));
     return nextScores;
@@ -4003,6 +4116,7 @@ function usePlayPageSession() {
     if (!consumePlaybackStarvation(video)) {
       return false;
     }
+    rememberSourceExperienceFailure(getCurrentSourceKey());
     syncPlaybackSessionSources();
     const sessionResult = dispatchPlaybackSessionEvent({
       type: 'recovery.runtimeEvidence',
@@ -4164,6 +4278,7 @@ function usePlayPageSession() {
       sessionError,
       reportedAt: now,
     };
+    rememberSourceExperienceFailure(sourceKey);
 
     const startupTimeMs =
       playbackStartupStartedAtRef.current &&
@@ -4941,32 +5056,40 @@ function usePlayPageSession() {
         precomputedVideoInfoRef.current
       );
 
-    const pickBestSource = (onlyConfirmed = false) =>
-      selectInitialSourceCandidate({
-        sources: onlyConfirmed
-          ? sources.filter((source) => {
-              const status = precomputedSourceStatusesRef.current.get(
-                getSourceIdentityKey(source.source, source.id)
-              );
-              return status?.kind === 'direct' || status?.kind === 'playable';
-            })
-          : sources,
-        currentEpisodeIndex: episodeIndex,
-        statuses: precomputedSourceStatusesRef.current,
+    const pickBestSource = (onlyConfirmed = false) => {
+      const visibleStatuses = applySessionExperienceOverlay(
+        precomputedSourceStatusesRef.current
+      );
+      const controlScores = buildSourceSelectionScores({
+        sources,
+        statuses: visibleStatuses,
         measured: precomputedVideoInfoRef.current,
-        sourceSelectionScores:
-          experiment === SOURCE_RANKING_EXPERIMENT_POLICIES.control
-            ? buildSourceSelectionScores({
-                sources,
-                statuses: precomputedSourceStatusesRef.current,
-                measured: precomputedVideoInfoRef.current,
-                currentEpisodeIndex: episodeIndex,
-                includeHistoricalRank: false,
-                getSourceKey: (source) =>
-                  getSourceIdentityKey(source.source, source.id),
+        currentEpisodeIndex: episodeIndex,
+        includeHistoricalRank: false,
+        getSourceKey: (source) =>
+          getSourceIdentityKey(source.source, source.id),
+      });
+      applyDistinctHostNudge(controlScores, sources, episodeIndex);
+      return (
+        selectInitialSourceCandidate({
+          sources: onlyConfirmed
+            ? sources.filter((source) => {
+                const status = visibleStatuses.get(
+                  getSourceIdentityKey(source.source, source.id)
+                );
+                return status?.kind === 'direct' || status?.kind === 'playable';
               })
-            : scoreCurrentSelection(),
-      })?.source || null;
+            : sources,
+          currentEpisodeIndex: episodeIndex,
+          statuses: visibleStatuses,
+          measured: precomputedVideoInfoRef.current,
+          sourceSelectionScores:
+            experiment === SOURCE_RANKING_EXPERIMENT_POLICIES.control
+              ? controlScores
+              : scoreCurrentSelection(),
+        })?.source || null
+      );
+    };
 
     if (sourceEntries.length <= 1) return pickBestSource();
 
@@ -8420,6 +8543,7 @@ function usePlayPageSession() {
               const handleVideoPlaying = () => {
                 clearWaitingRecoveryTimer();
                 markHlsPlaybackProgress(video.currentTime || 0);
+                creditSourceExperienceWhilePlaying(video);
                 reportPlaybackStarvation(video);
                 scheduleProgressiveSourceProbe();
               };
@@ -8460,6 +8584,7 @@ function usePlayPageSession() {
                   return;
                 }
                 markHlsPlaybackProgress(video.currentTime || 0);
+                creditSourceExperienceWhilePlaying(video);
                 reportPlaybackStarvation(video);
                 scheduleProgressiveSourceProbe();
               };
@@ -8737,6 +8862,7 @@ function usePlayPageSession() {
             | HTMLVideoElement
             | undefined;
           if (progressVideo) {
+            creditSourceExperienceWhilePlaying(progressVideo);
             reportPlaybackStarvation(progressVideo);
           }
           scheduleProgressiveSourceProbe();
@@ -8786,6 +8912,7 @@ function usePlayPageSession() {
             | HTMLVideoElement
             | undefined;
           if (playingVideo) {
+            creditSourceExperienceWhilePlaying(playingVideo);
             reportPlaybackStarvation(playingVideo);
           }
           scheduleProgressiveSourceProbe();
