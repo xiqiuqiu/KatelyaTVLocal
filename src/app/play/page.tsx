@@ -6286,7 +6286,8 @@ function usePlayPageSession() {
             const duration = historyRecord?.total_time ?? 0;
             const url = detailData.episodes[restoredEpisodeIndex];
             if (
-              process.env.NEXT_PUBLIC_HLS_RESUME_START_ENABLED === 'true' &&
+              (process.env.NEXT_PUBLIC_HLS_RESUME_START_ENABLED ?? 'true') ===
+                'true' &&
               directEntry &&
               !options.retry &&
               !options.selectedSource &&
@@ -7784,10 +7785,13 @@ function usePlayPageSession() {
                 historyIntentVersionRef.current === resumeIntentVersion &&
                 playbackSessionStateRef.current.startup?.status === 'active' &&
                 isCurrentMedia();
-              const resumeFragmentLoader =
-                startPosition !== undefined &&
+              const resumeGracePreviewMs =
                 Number.isSafeInteger(HLS_RESUME_GRACE_PREVIEW_MS) &&
                 HLS_RESUME_GRACE_PREVIEW_MS > 0
+                  ? HLS_RESUME_GRACE_PREVIEW_MS
+                  : undefined;
+              const resumeFragmentLoader =
+                startPosition !== undefined
                   ? createHlsResumeFragmentLoader(
                       Hls.DefaultConfig.loader,
                       startPosition,
@@ -7801,7 +7805,9 @@ function usePlayPageSession() {
                                   attemptId: qualityAttemptId,
                                   sourceKey: observedSource,
                                   lastProgressAtMs,
-                                  extraWaitMs: HLS_RESUME_GRACE_PREVIEW_MS,
+                                  ...(resumeGracePreviewMs === undefined
+                                    ? {}
+                                    : { extraWaitMs: resumeGracePreviewMs }),
                                 },
                                 isCurrent: isCurrentResumeAttempt,
                               };
