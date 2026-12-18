@@ -125,6 +125,12 @@
     box-shadow: none;
   }
 
+  .art-video-player[data-tv-mode='true'][data-tv-player-viewport='true']:focus {
+    outline: 4px solid rgb(var(--ui-focus));
+    outline-offset: -4px;
+    box-shadow: none;
+  }
+
   .art-video-player[data-tv-mode='true']
     :is(
       [data-tv-player-control='true'],

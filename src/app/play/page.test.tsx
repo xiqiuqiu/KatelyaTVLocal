@@ -2339,6 +2339,13 @@ describe('PlayPage source initialization', () => {
         new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
       );
     });
+    expect(element).toHaveFocus();
+
+    act(() => {
+      element.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+      );
+    });
     expect(home).toHaveFocus();
 
     act(() => {
@@ -2398,6 +2405,13 @@ describe('PlayPage source initialization', () => {
       play.focus();
       player.controls.show = false;
       play.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+      );
+    });
+    expect(player.template.$player).toHaveFocus();
+
+    act(() => {
+      player.template.$player.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
       );
     });
@@ -2465,7 +2479,8 @@ describe('PlayPage source initialization', () => {
   it('unifies TV remote navigation across nav, header actions, player viewport, toolbar, and episode panel', async () => {
     mockSearchParams.set('tv', '1');
     const originalScroll = HTMLElement.prototype.scrollIntoView;
-    HTMLElement.prototype.scrollIntoView = jest.fn();
+    const scrollIntoViewMock = jest.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
     const view = render(<PlayPage />);
     try {
       await settlePlayPage();
@@ -2529,14 +2544,22 @@ describe('PlayPage source initialization', () => {
       });
 
       expect(document.documentElement).toHaveClass('tv-browse-navigation');
+      expect(element).toHaveAttribute('data-tv-player-viewport', 'true');
+      expect(element.tabIndex).toBe(0);
 
-      // Initial focus claims [data-tv-primary] after ready before user interaction.
+      // Initial focus claims the player viewport and centers it on screen.
       act(() => {
         jest.advanceTimersByTime(150);
       });
-      expect(play).toHaveFocus();
+      expect(element).toHaveFocus();
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        block: 'center',
+        inline: 'nearest',
+      });
 
-      // From nav (top-left) down enters the player even when controls are hidden.
+      // From nav (top-left) down focuses the player viewport itself and centers it,
+      // then ArrowDown steps into the progress bar and wakes controls.
+      scrollIntoViewMock.mockClear();
       act(() => {
         home.focus();
         player.controls.show = false;
@@ -2544,13 +2567,31 @@ describe('PlayPage source initialization', () => {
           new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
         );
       });
+      expect(element).toHaveFocus();
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        block: 'center',
+        inline: 'nearest',
+      });
+
+      act(() => {
+        element.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+        );
+      });
       expect(player.controls.show).toBe(true);
       expect(progress).toHaveFocus();
 
-      // Progress -> ArrowUp leaves to the nearest visible control above (header actions),
-      // and ArrowUp again reaches the top nav even across asymmetric horizontal positions.
+      // Progress -> ArrowUp returns to the player viewport first, then ArrowUp
+      // leaves to header actions, and ArrowUp again reaches the top nav.
       act(() => {
         progress.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+        );
+      });
+      expect(element).toHaveFocus();
+
+      act(() => {
+        element.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
         );
       });
@@ -2570,7 +2611,19 @@ describe('PlayPage source initialization', () => {
       });
       expect(home).toHaveFocus();
 
-      // Leaving toolbar downward reaches aligned controls below, and ArrowUp re-enters toolbar.
+      // Pressing ArrowRight on the focused viewport wakes controls and enters the toolbar row.
+      act(() => {
+        element.focus();
+        player.controls.show = false;
+        element.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+        );
+      });
+      expect(player.controls.show).toBe(true);
+      expect(play).toHaveFocus();
+
+      // Leaving toolbar downward reaches aligned controls below, and ArrowUp re-enters toolbar
+      // while centering the player viewport so the video is not cut off at the top.
       act(() => {
         fullscreenWeb.focus();
         fullscreenWeb.dispatchEvent(
@@ -2579,6 +2632,7 @@ describe('PlayPage source initialization', () => {
       });
       expect(hidePanel).toHaveFocus();
 
+      scrollIntoViewMock.mockClear();
       act(() => {
         episodes.focus();
         player.controls.show = false;
@@ -2588,6 +2642,10 @@ describe('PlayPage source initialization', () => {
       });
       expect(player.controls.show).toBe(true);
       expect(fullscreenWeb).toHaveFocus();
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        block: 'center',
+        inline: 'nearest',
+      });
 
       // Tabs move horizontally via unified TV spatial navigation.
       act(() => {

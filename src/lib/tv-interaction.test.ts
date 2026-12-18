@@ -86,6 +86,20 @@ describe('TV interaction baseline', () => {
     ).toBe(focused);
   });
 
+  it('redirects remote virtual confirmation to a focused player viewport', () => {
+    const viewport = document.createElement('div');
+    viewport.dataset.tvPlayerViewport = 'true';
+    const other = document.createElement('button');
+
+    expect(
+      resolveTvRemoteClickTarget({
+        pointerType: '',
+        activeElement: viewport,
+        eventTarget: other,
+      })
+    ).toBe(viewport);
+  });
+
   it('leaves directional keys to television focus navigation', () => {
     expect(isTvDirectionalKey('ArrowLeft')).toBe(true);
     expect(isTvDirectionalKey('Enter')).toBe(false);

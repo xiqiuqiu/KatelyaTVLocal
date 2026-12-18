@@ -9,7 +9,7 @@ export function isTvBrowser(userAgent: string): boolean {
 }
 
 const TV_ACTION_SELECTOR =
-  'button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="slider"]:not([aria-disabled="true"])';
+  'button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="slider"]:not([aria-disabled="true"]), [data-tv-player-viewport="true"]';
 
 const TV_PLAY_PAGE_CONTROL_SELECTOR =
   'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [role="tab"]:not([aria-disabled="true"]):not([tabindex="-1"]), [role="button"]:not([aria-disabled="true"]):not([tabindex="-1"]), input:not([type="hidden"]):not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"])';
@@ -211,6 +211,7 @@ export function resolveTvPlayPageFocusTarget(input: {
   const pageControls = Array.from(
     scope.querySelectorAll<HTMLElement>(TV_PLAY_PAGE_CONTROL_SELECTOR)
   ).filter((element) => {
+    if (player && element === player) return false;
     if (
       player?.contains(element) &&
       element.closest('.art-bottom, .art-settings')
@@ -236,8 +237,9 @@ export function resolveTvPlayPageFocusTarget(input: {
 
   const leavingPlayerToolbar = Boolean(
     player &&
-      player.contains(current) &&
-      current.closest('[data-tv-player-control="true"]')
+      (current === player ||
+        (player.contains(current) &&
+          current.closest('[data-tv-player-control="true"]')))
   );
 
   if (leavingPlayerToolbar) {

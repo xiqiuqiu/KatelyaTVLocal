@@ -1445,6 +1445,15 @@ function usePlayPageSession() {
     }
     const primary = document.querySelector<HTMLElement>('[data-tv-primary]');
     if (!primary) return;
+    if (primary.dataset.tvPlayerViewport === 'true') {
+      const art = artPlayerRef.current;
+      const player = art?.template?.$player as HTMLElement | undefined;
+      if (!art || !player || primary !== player) return;
+      tvPlayInitialFocusClaimedRef.current = true;
+      player.focus();
+      scrollTvPlayerViewportToCenter(player);
+      return;
+    }
     if (primary.dataset.tvPlayerControl === 'true') {
       const art = artPlayerRef.current;
       const player = art?.template?.$player as HTMLElement | undefined;
@@ -1452,7 +1461,7 @@ function usePlayPageSession() {
       tvPlayInitialFocusClaimedRef.current = true;
       art.controls.show = true;
       primary.focus();
-      scrollTvElementIntoViewSafely(primary);
+      scrollTvPlayerViewportToCenter(player);
       return;
     }
     if (isTvFocusableElement(primary, { requireLayoutRect: false })) {
@@ -1480,10 +1489,17 @@ function usePlayPageSession() {
   };
 
   const scrollTvElementIntoViewSafely = (
-    element: HTMLElement | null | undefined
+    element: HTMLElement | null | undefined,
+    block: ScrollLogicalPosition = 'nearest'
   ) => {
     if (!element || typeof element.scrollIntoView !== 'function') return;
-    element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    element.scrollIntoView({ block, inline: 'nearest' });
+  };
+
+  const scrollTvPlayerViewportToCenter = (
+    player: HTMLElement | null | undefined
+  ) => {
+    scrollTvElementIntoViewSafely(player, 'center');
   };
 
   const isVisibleTvPlayerControl = (
@@ -1507,6 +1523,16 @@ function usePlayPageSession() {
     const art = artPlayerRef.current;
     const player = art?.template?.$player as HTMLElement | undefined;
     if (!art || !player) return false;
+    const isFullscreen = Boolean(art.fullscreen || art.fullscreenWeb);
+    if (
+      !isFullscreen &&
+      player.dataset.tvPlayerViewport === 'true' &&
+      (direction === 'from-above' || direction === 'any')
+    ) {
+      player.focus();
+      scrollTvPlayerViewportToCenter(player);
+      return true;
+    }
     const progress = player.querySelector<HTMLElement>(
       '.art-control-progress[data-tv-player-control="true"]'
     );
@@ -1540,7 +1566,11 @@ function usePlayPageSession() {
     if (!target) return false;
     art.controls.show = true;
     target.focus();
-    scrollTvElementIntoViewSafely(target);
+    if (!isFullscreen) {
+      scrollTvPlayerViewportToCenter(player);
+    } else {
+      scrollTvElementIntoViewSafely(target);
+    }
     return true;
   };
 
@@ -1613,6 +1643,20 @@ function usePlayPageSession() {
         pendingRemoteClickTarget = null;
         event.preventDefault();
         event.stopImmediatePropagation();
+        return;
+      }
+      if (pendingRemoteClickTarget.dataset.tvPlayerViewport === 'true') {
+        const target = pendingRemoteClickTarget;
+        pendingRemoteClickTarget = null;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        target.focus();
+        const art = artPlayerRef.current;
+        if (art) {
+          art.controls.show = true;
+          art.toggle?.();
+          tvLastPlayerConfirmRef.current = { target, at: Date.now() };
+        }
         return;
       }
       if (pendingRemoteClickTarget.dataset.tvPlayerControl === 'true') {
@@ -1702,10 +1746,12 @@ function usePlayPageSession() {
       }
       if (
         active &&
-        player?.contains(active) &&
-        active.closest(
-          '[data-tv-player-control="true"], [data-tv-player-setting="true"]'
-        )
+        player &&
+        ((active === player && player.dataset.tvPlayerViewport === 'true') ||
+          (player.contains(active) &&
+            active.closest(
+              '[data-tv-player-control="true"], [data-tv-player-setting="true"]'
+            )))
       ) {
         return;
       }
@@ -1771,6 +1817,19 @@ function usePlayPageSession() {
       if (event.target instanceof HTMLElement) {
         if (event.target !== document.body) {
           tvPlayInteractedRef.current = true;
+        }
+        const art = artPlayerRef.current;
+        const player = art?.template?.$player as HTMLElement | undefined;
+        const isFullscreen = Boolean(art?.fullscreen || art?.fullscreenWeb);
+        if (
+          !isFullscreen &&
+          player &&
+          (event.target === player ||
+            (player.contains(event.target) &&
+              Boolean(event.target.closest('[data-tv-player-control="true"]'))))
+        ) {
+          scrollTvPlayerViewportToCenter(player);
+          return;
         }
         scrollTvElementIntoViewSafely(event.target);
       }
@@ -2203,9 +2262,17 @@ function usePlayPageSession() {
     // ArtPlayer moves the player to body for fullscreenWeb.
     if (tvEnabled) {
       player.dataset.tvMode = 'true';
+      player.dataset.tvPlayerViewport = 'true';
+      player.dataset.tvPrimary = 'true';
+      player.tabIndex = 0;
+      player.setAttribute('aria-label', '播放视口');
       art.controls.isHover = false;
     } else {
       delete player.dataset.tvMode;
+      delete player.dataset.tvPlayerViewport;
+      delete player.dataset.tvPrimary;
+      player.removeAttribute('tabindex');
+      player.removeAttribute('aria-label');
       player
         .querySelectorAll<HTMLElement>('[data-tv-player-setting]')
         .forEach((item) => {
@@ -2260,7 +2327,7 @@ function usePlayPageSession() {
         );
       } else if (control.classList.contains('art-control-playAndPause')) {
         control.setAttribute('aria-label', art.playing ? '暂停' : '播放');
-        control.dataset.tvPrimary = 'true';
+        delete control.dataset.tvPrimary;
       }
     });
 
@@ -2387,6 +2454,70 @@ function usePlayPageSession() {
           return;
         }
 
+        const focusedViewport =
+          document.activeElement === player &&
+          player.dataset.tvPlayerViewport === 'true';
+        if (focusedViewport) {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            event.stopPropagation();
+            art.controls.show = true;
+            art.toggle?.();
+            tvLastPlayerConfirmRef.current = { target: player, at: Date.now() };
+            return;
+          }
+          if (!isTvDirectionalKey(event.key)) return;
+          if (event.key === 'ArrowUp') {
+            if (!art.fullscreen && !art.fullscreenWeb) {
+              const exitTarget = resolveTvPlayerVerticalExitTarget(
+                player,
+                'ArrowUp',
+                player
+              );
+              if (exitTarget) {
+                event.preventDefault();
+                event.stopPropagation();
+                exitTarget.focus();
+                scrollTvElementIntoViewSafely(exitTarget);
+                return;
+              }
+            }
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          art.controls.show = true;
+          const progressControl = player.querySelector<HTMLElement>(
+            '.art-control-progress[data-tv-player-control="true"]'
+          );
+          const playControl = player.querySelector<HTMLElement>(
+            '.art-control-playAndPause[data-tv-player-control="true"]'
+          );
+          const lastButton = isVisibleTvPlayerControl(
+            player,
+            tvLastPlayerButtonRef.current
+          )
+            ? tvLastPlayerButtonRef.current
+            : null;
+          const nextControl =
+            event.key === 'ArrowDown'
+              ? (isVisibleTvPlayerControl(player, progressControl)
+                  ? progressControl
+                  : null) ||
+                lastButton ||
+                playControl
+              : lastButton ||
+                (isVisibleTvPlayerControl(player, playControl)
+                  ? playControl
+                  : null) ||
+                progressControl;
+          nextControl?.focus();
+          if (!art.fullscreen && !art.fullscreenWeb) {
+            scrollTvPlayerViewportToCenter(player);
+          }
+          return;
+        }
+
         const confirmTarget = resolveTvPlayerConfirmTarget({
           key: event.key,
           eventTarget: event.target,
@@ -2416,6 +2547,17 @@ function usePlayPageSession() {
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           if (!progress && !current) return;
           if (!art.fullscreen && !art.fullscreenWeb) {
+            const shouldFocusViewport =
+              event.key === 'ArrowUp' &&
+              player.dataset.tvPlayerViewport === 'true' &&
+              Boolean(progress || (!art.controls.show && current));
+            if (shouldFocusViewport) {
+              event.preventDefault();
+              event.stopPropagation();
+              player.focus();
+              scrollTvPlayerViewportToCenter(player);
+              return;
+            }
             const shouldExitUp =
               event.key === 'ArrowUp' &&
               Boolean(progress || (!art.controls.show && current));
