@@ -15,7 +15,7 @@ import type { SearchResult, SourceStatus } from '@/lib/types';
 function createSource(
   source: string,
   id: string,
-  episodes: string[] = ['ep-1.m3u8', 'ep-2.m3u8', 'ep-3.m3u8']
+  episodes: string[] = [1, 2, 3].map((n) => `${source}-${id}/ep-${n}.m3u8`)
 ): SearchResult {
   return {
     id,

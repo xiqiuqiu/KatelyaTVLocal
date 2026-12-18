@@ -15,7 +15,7 @@ import {
 function createSource(
   source: string,
   id: string,
-  episodes: string[] = ['https://example.com/1.m3u8']
+  episodes: string[] = [`https://example.com/${source}-${id}/1.m3u8`]
 ): SearchResult {
   return {
     id,
@@ -618,3 +618,37 @@ describe('auto-recovery vs probe-scheduling attempted ledgers', () => {
     expect(Array.from(next.probeSchedulingAttempted)).toEqual([]);
   });
 });
+
+it.each([true, false])(
+  'avoids aliases of current and failed media in recovery (verified=%s)',
+  (verified) => {
+    const sources = [
+      createSource('a', '1', ['https://a.test/index.m3u8?id=1&token=old']),
+      createSource('b', '2', ['https://b.test/live.m3u8']),
+      createSource('alias', '3', ['https://a.test/index.m3u8?token=new&id=1']),
+      createSource('alias', '4', ['https://b.test/live.m3u8']),
+      createSource('fresh', '5', ['https://a.test/index.m3u8?id=2']),
+    ];
+    const input = {
+      sources,
+      currentSourceKey: 'b-2',
+      currentEpisodeIndex: 0,
+      attemptedSourceKeys: new Set(['a-1']),
+      allowUnverifiedFallback: true,
+      statuses: new Map(
+        sources.map((s) => [
+          s.source + '-' + s.id,
+          { kind: verified ? 'direct' : 'idle' } as SourceStatus,
+        ])
+      ),
+    };
+    expect(selectRecoveryCandidate(input)?.sourceKey).toBe('fresh-5');
+    expect(
+      selectRecoveryCandidate({ ...input, sources: sources.slice(0, 4) })
+    ).toBeNull();
+    expect(
+      buildSourceAvailabilityList(input).find((i) => i.sourceKey === 'alias-4')
+        ?.manualSwitch.mode
+    ).toBe(verified ? 'switch-now' : 'probe-first');
+  }
+);

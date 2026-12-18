@@ -11,7 +11,9 @@ function createSource(overrides: Partial<SearchResult> = {}): SearchResult {
     title: '测试影片',
     year: '2026',
     poster: '',
-    episodes: ['https://example.com/1.m3u8', 'https://example.com/2.m3u8'],
+    episodes: [1, 2].map(
+      (n) => `https://example.com/${overrides.source || 'source-a'}/${n}.m3u8`
+    ),
     source_name: '测试源',
     ...overrides,
   };

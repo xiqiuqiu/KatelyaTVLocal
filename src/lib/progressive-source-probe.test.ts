@@ -8,7 +8,7 @@ import { SearchResult, SourceStatus } from '@/lib/types';
 function createSource(
   source: string,
   id: string,
-  episodes: string[] = ['https://example.com/1.m3u8']
+  episodes: string[] = [`https://example.com/${source}-${id}/1.m3u8`]
 ): SearchResult {
   return {
     id,
@@ -138,7 +138,7 @@ describe('progressive source probe scheduling', () => {
     ]);
     const same = createSource('same', '2', [
       'https://other.example.com/1',
-      'https://a.example.com/2',
+      'https://a.example.com/backup/2',
     ]);
     const alternate = createSource('alternate', '3', [
       'https://a.example.com/1',
@@ -179,4 +179,23 @@ describe('progressive source probe scheduling', () => {
     );
     expect(status.localConfidence).toBe('low');
   });
+});
+
+it('spends no probe slots on aliases of active, attempted or already selected media', () => {
+  const sources = ['a', 'b', 'a', 'b', 'c', 'c', 'd'].map((path, i) =>
+    createSource('line', String(i), [
+      'https://cdn.test/' + path + '.m3u8?sign=' + i,
+    ])
+  );
+  expect(
+    selectProgressiveSourceProbeCandidates({
+      sources,
+      currentSourceKey: 'line-0',
+      attemptedSourceKeys: new Set(['line-1']),
+      statuses: new Map(),
+      scores: new Map(),
+      currentEpisodeIndex: 0,
+      limit: 3,
+    }).map((s) => s.id)
+  ).toEqual(['4', '6']);
 });

@@ -15,7 +15,7 @@ import type { SearchResult, SourceStatus } from '@/lib/types';
 function createSource(
   source: string,
   id: string,
-  episodes: string[] = ['ep-1.m3u8', 'ep-2.m3u8']
+  episodes: string[] = [1, 2].map((n) => `${source}-${id}/ep-${n}.m3u8`)
 ): SearchResult {
   return {
     id,
@@ -310,7 +310,18 @@ describe('startup hang auto-switch feedback loop', () => {
         (effect) => effect.type === 'switchSource'
       );
       if (!target || target.type !== 'switchSource') {
-        expect(result.state.recoveryStage).toBe('exhausted');
+        const probe = result.state.deferredSourceRecovery?.probe;
+        if (!probe)
+          throw new Error(
+            'Expected validation instead of a third blind switch'
+          );
+        const failed = reducePlaybackSession(result.state, {
+          type: 'recovery.probeFinished',
+          probe,
+          winner: null,
+          nowMs: 71000,
+        });
+        expect(failed.state.recoveryStage).toBe('exhausted');
         break;
       }
       tried.push(target.sourceKey);

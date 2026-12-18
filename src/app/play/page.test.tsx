@@ -3352,70 +3352,82 @@ describe('PlayPage automatic source-switch resume', () => {
     });
   }
 
-  it('clears the background probe status on timeout after a late D1 rank update', async () => {
-    mockHlsSupported = true;
-    const originalFetch = global.fetch;
-    let sendRank: () => void = () => {
-      throw new Error('source preference was not requested');
-    };
-    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (input.toString() === '/api/source-preference') {
-        return new Promise<Response>((resolve) => {
-          sendRank = () =>
-            resolve({
-              ok: true,
-              json: async () => ({
-                results: [
-                  {
-                    sourceKey: 'new-2',
-                    kind: 'unknown',
-                    rankScore: 91,
-                    rankScoreWithoutCron: 42,
-                    rankingSource: 'd1',
-                  },
-                ],
-                rankingSource: 'd1',
-              }),
-            } as Response);
-        });
-      }
-      return originalFetch(input, init);
-    });
-    await settleWithSources();
-    const video = mockArtPlayerInstance?.video;
-    if (!video) throw new Error('player was not created');
-    Object.defineProperties(video, {
-      readyState: { value: 4 },
-      playbackRate: { value: 1 },
-      buffered: { value: { length: 1, start: () => 0, end: () => 60 } },
-    });
-    await act(async () => {
-      mockArtPlayerEventHandlers.get('video:canplay')?.();
-      mockArtPlayerEventHandlers.get('video:playing')?.();
-    });
-    await act(async () => {
-      jest.advanceTimersByTime(10_000);
-    });
-    expect(mockSourceStatuses?.get('new-2')).toMatchObject({ kind: 'probing' });
-    await act(async () => sendRank());
-    expect(mockSourceStatuses?.get('new-2')).toMatchObject({
-      kind: 'probing',
-      rankScore: 91,
-    });
-    await act(async () => {
-      jest.advanceTimersByTime(1800);
-    });
-    expect(mockSourceStatuses?.get('new-2')).toMatchObject({
-      kind: 'idle',
-      rankScore: 91,
-      rankScoreWithoutCron: 42,
-      rankingSource: 'd1',
-    });
-    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
-      'data-source',
-      'old'
-    );
-  });
+  it.each(['timeout', 'metadata'])(
+    'keeps a late D1 rank without promoting a background probe with only %s',
+    async (outcome) => {
+      mockHlsSupported = true;
+      const originalFetch = global.fetch;
+      let sendRank: () => void = () => {
+        throw new Error('source preference was not requested');
+      };
+      global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (input.toString() === '/api/source-preference') {
+          return new Promise<Response>((resolve) => {
+            sendRank = () =>
+              resolve({
+                ok: true,
+                json: async () => ({
+                  results: [
+                    {
+                      sourceKey: 'new-2',
+                      kind: 'unknown',
+                      rankScore: 91,
+                      rankScoreWithoutCron: 42,
+                      rankingSource: 'd1',
+                    },
+                  ],
+                  rankingSource: 'd1',
+                }),
+              } as Response);
+          });
+        }
+        return originalFetch(input, init);
+      });
+      await settleWithSources();
+      const video = mockArtPlayerInstance?.video;
+      if (!video) throw new Error('player was not created');
+      Object.defineProperties(video, {
+        readyState: { value: 4 },
+        playbackRate: { value: 1 },
+        buffered: { value: { length: 1, start: () => 0, end: () => 60 } },
+      });
+      await act(async () => {
+        mockArtPlayerEventHandlers.get('video:canplay')?.();
+        mockArtPlayerEventHandlers.get('video:playing')?.();
+      });
+      const created = jest.spyOn(document, 'createElement');
+      await act(async () => {
+        jest.advanceTimersByTime(10_000);
+      });
+      const probeVideo = created.mock.results
+        .map((r) => r.value)
+        .find((v) => v instanceof HTMLVideoElement);
+      created.mockRestore();
+      expect(mockSourceStatuses?.get('new-2')).toMatchObject({
+        kind: 'probing',
+      });
+      await act(async () => sendRank());
+      expect(mockSourceStatuses?.get('new-2')).toMatchObject({
+        kind: 'probing',
+        rankScore: 91,
+      });
+      await act(async () => {
+        if (outcome === 'metadata')
+          probeVideo.dispatchEvent(new Event('loadedmetadata'));
+        jest.advanceTimersByTime(1800);
+      });
+      expect(mockSourceStatuses?.get('new-2')).toMatchObject({
+        kind: 'idle',
+        rankScore: 91,
+        rankScoreWithoutCron: 42,
+        rankingSource: 'd1',
+      });
+      expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+        'data-source',
+        'old'
+      );
+    }
+  );
 
   async function switchToFreshHlsSource() {
     await act(async () => {

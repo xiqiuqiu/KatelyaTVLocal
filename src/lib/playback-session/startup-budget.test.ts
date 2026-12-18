@@ -18,7 +18,7 @@ const sources: SearchResult[] = ['first', 'second', 'third'].map((key) => ({
   year: '2026',
   poster: '',
   source_name: key,
-  episodes: ['https://example.com/video.m3u8'],
+  episodes: [`https://example.com/${key}/video.m3u8`],
 }));
 
 function load(state: PlaybackSessionState, key = 'first-1') {

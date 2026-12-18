@@ -795,7 +795,9 @@ export function markBrowserSpeedUnmeasured(
   };
 }
 
-const MIN_SPEED_SAMPLE_BYTES = 64 * 1024;
+// Short HLS segments may only contribute a few tens of KiB each.
+const MIN_SPEED_SAMPLE_BYTES = 16 * 1024;
+const MIN_SPEED_TOTAL_BYTES = 64 * 1024;
 const MIN_SPEED_SAMPLE_TIME_MS = 50;
 const REQUIRED_SPEED_SAMPLES = 2;
 const MAX_SPEED_SAMPLE_ATTEMPTS = 3;
@@ -868,11 +870,14 @@ export function getVideoResolutionFromM3u8(
     };
     const onAbort = () => fail(abortError());
     signal?.addEventListener('abort', onAbort, { once: true });
+    const hasEnoughSamples = () =>
+      sampleCount >= REQUIRED_SPEED_SAMPLES &&
+      sampleBytes >= MIN_SPEED_TOTAL_BYTES;
     const finish = () => {
       if (settled) return;
       const quality = getVideoQualityLabel(video.videoHeight) ?? '未知';
       const speedKbps =
-        sampleCount >= REQUIRED_SPEED_SAMPLES &&
+        hasEnoughSamples() &&
         (performance.now() < softDeadline ||
           (extending &&
             performance.now() < hardDeadline &&
@@ -928,8 +933,7 @@ export function getVideoResolutionFromM3u8(
       }
     }, timeoutMs);
     const hasFinishedSampling = () =>
-      sampleCount >= REQUIRED_SPEED_SAMPLES ||
-      sampleAttempts >= MAX_SPEED_SAMPLE_ATTEMPTS;
+      hasEnoughSamples() || sampleAttempts >= MAX_SPEED_SAMPLE_ATTEMPTS;
     video.onerror = () => fail(new Error('Failed to load video metadata'));
     video.onloadedmetadata = () => {
       hasMetadata = true;

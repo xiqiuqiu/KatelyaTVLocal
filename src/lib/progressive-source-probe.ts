@@ -1,3 +1,4 @@
+import { episodeMediaKey } from '@/lib/episode-media-key';
 import { SearchResult, SourceStatus } from '@/lib/types';
 import { extractSourceDomain } from '@/lib/utils';
 
@@ -92,6 +93,13 @@ export function selectProgressiveSourceProbeCandidates({
     return Boolean(currentHost && host && host !== currentHost);
   };
 
+  const used = new Set<string>();
+  for (const source of sources) {
+    const key = getSourceKey(source);
+    const url = source.episodes?.[currentEpisodeIndex];
+    if (url && (key === currentSourceKey || attemptedSourceKeys.has(key)))
+      used.add(episodeMediaKey(url));
+  }
   return [...sources]
     .filter((source) => {
       const sourceKey = getSourceKey(source);
@@ -128,6 +136,12 @@ export function selectProgressiveSourceProbeCandidates({
       }
 
       return sources.indexOf(left) - sources.indexOf(right);
+    })
+    .filter((source) => {
+      const key = episodeMediaKey(source.episodes[currentEpisodeIndex]);
+      if (used.has(key)) return false;
+      used.add(key);
+      return true;
     })
     .slice(0, limit);
 }

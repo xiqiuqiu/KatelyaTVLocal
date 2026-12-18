@@ -7,7 +7,7 @@ import type { SearchResult, SourceStatus } from '@/lib/types';
 function createSource(
   source: string,
   id: string,
-  episodes: string[] = ['ep-1.m3u8', 'ep-2.m3u8']
+  episodes: string[] = [1, 2].map((n) => `${source}-${id}/ep-${n}.m3u8`)
 ): SearchResult {
   return {
     id,
@@ -147,7 +147,7 @@ describe('starvation switches source immediately', () => {
       current,
       createSource('first', '1'),
       createSource('second', '2'),
-      createSource('alias', '1'),
+      createSource('alias', '1', current.episodes),
       createSource('third', '3', ['other.m3u8', 'https://a.test/third.m3u8']),
       createSource('sibling', '4', ['other.m3u8', 'https://a.test/other.m3u8']),
       createSource('fourth', '5', ['other.m3u8', 'https://b.test/fourth.m3u8']),

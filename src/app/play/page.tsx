@@ -4626,7 +4626,10 @@ function usePlayPageSession() {
     const candidates = selectProgressiveSourceProbeCandidates({
       sources: availableSourcesRef.current,
       currentSourceKey: foregroundSourceKey,
-      attemptedSourceKeys: progressiveSourceProbeAttemptedKeysRef.current,
+      attemptedSourceKeys: new Set([
+        ...Array.from(progressiveSourceProbeAttemptedKeysRef.current),
+        ...Array.from(autoRecoveredSourceKeysRef.current),
+      ]),
       statuses: precomputedSourceStatusesRef.current,
       scores: sourceSelectionScoresRef.current,
       currentEpisodeIndex: episodeIndex,
@@ -4694,6 +4697,39 @@ function usePlayPageSession() {
         rankingSource: latestStatus.rankingSource,
       };
     };
+    const retainProbeEvidence = (
+      reason: string,
+      metadata?: SourceVideoInfo
+    ) => {
+      const statuses = new Map(precomputedSourceStatusesRef.current);
+      const latest = statuses.get(sourceKey);
+      const status =
+        restoreProbeStatus(latest) ||
+        latest ||
+        previousStatus ||
+        createSourceStatus('idle', { domain });
+      statuses.set(sourceKey, status);
+      const measured = new Map(precomputedVideoInfoRef.current);
+      const existing = measured.get(sourceKey);
+      measured.set(sourceKey, markBrowserSpeedUnmeasured(existing ?? metadata));
+      setPrecomputedSourceStatuses(statuses);
+      setPrecomputedVideoInfo(measured);
+      updateSourceSelectionScores(
+        availableSourcesRef.current,
+        statuses,
+        measured
+      );
+      emitPlaybackDebugLog(
+        'progressive-source-probe-unmeasured',
+        '候选线路本机速度未测得',
+        {
+          sourceKey,
+          reason,
+          quality: metadata?.quality,
+          pingTime: metadata?.pingTime,
+        }
+      );
+    };
     if (probingStatus) {
       const statuses = new Map(precomputedSourceStatusesRef.current);
       statuses.set(sourceKey, probingStatus);
@@ -4742,14 +4778,12 @@ function usePlayPageSession() {
         precomputedSourceStatusesRef.current.get(sourceKey)?.reason !==
           SOURCE_CORS_BLOCKED_REASON
       ) {
+        if (!isBrowserSourceMeasurement(testResult)) {
+          retainProbeEvidence('metadata-only', testResult);
+          return;
+        }
         const nextVideoInfo = new Map(precomputedVideoInfoRef.current);
-        const previousInfo = nextVideoInfo.get(sourceKey);
-        const browserInfo =
-          testResult.browserSpeedUnmeasured &&
-          previousInfo?.speedSource === 'backend'
-            ? markBrowserSpeedUnmeasured(previousInfo)
-            : testResult;
-        nextVideoInfo.set(sourceKey, browserInfo);
+        nextVideoInfo.set(sourceKey, testResult);
         setPrecomputedVideoInfo(nextVideoInfo);
 
         const nextStatuses = new Map(precomputedSourceStatusesRef.current);
@@ -4759,7 +4793,10 @@ function usePlayPageSession() {
             reason: '本机后台测速通过',
             playbackMode: 'direct',
             domain,
-            measured: browserInfo,
+            measured: testResult,
+            rankScoreWithoutCron:
+              nextStatuses.get(sourceKey)?.rankScoreWithoutCron ??
+              previousStatus?.rankScoreWithoutCron,
             rankScore:
               nextStatuses.get(sourceKey)?.rankScore ??
               previousStatus?.rankScore,
@@ -4779,9 +4816,7 @@ function usePlayPageSession() {
         rememberSourcePlaybackQuality(sourceKey, domain, {
           mode: 'direct',
           episodeUrl,
-          browserSpeedLabel: isBrowserSourceMeasurement(testResult)
-            ? testResult.loadSpeed
-            : undefined,
+          browserSpeedLabel: testResult.loadSpeed,
           confidence: 'medium',
         });
         emitPlaybackDebugLog(
@@ -4806,27 +4841,10 @@ function usePlayPageSession() {
           latestStatus?.kind === 'direct' ||
           latestStatus?.kind === 'playable'
         ) {
-          const status =
-            restoreProbeStatus(latestStatus) ||
-            latestStatus ||
-            getRememberedSourceStatusForSource(
-              sourceKey,
-              candidate.episodes,
-              episodeIndex
-            ) ||
-            createSourceStatus('idle', { domain });
-          const nextVideoInfo = new Map(precomputedVideoInfoRef.current);
-          nextVideoInfo.set(
-            sourceKey,
-            markBrowserSpeedUnmeasured(nextVideoInfo.get(sourceKey))
-          );
-          nextStatuses.set(sourceKey, status);
-          setPrecomputedSourceStatuses(nextStatuses);
-          setPrecomputedVideoInfo(nextVideoInfo);
-          updateSourceSelectionScores(
-            availableSourcesRef.current,
-            nextStatuses,
-            nextVideoInfo
+          retainProbeEvidence(
+            error instanceof SourceSpeedProbeTimeoutError
+              ? 'timeout'
+              : 'probe-error'
           );
           return;
         }

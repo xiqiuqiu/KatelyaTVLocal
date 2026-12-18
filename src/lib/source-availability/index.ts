@@ -1,3 +1,4 @@
+import { episodeMediaKey } from '../episode-media-key';
 import {
   sortSourcesBySelectionScore,
   SourceSelectionScore,
@@ -432,6 +433,18 @@ function pickUnverifiedStartupFallbackCandidate(
   );
 }
 
+function attemptedMedia(
+  items: SourceAvailabilityItem[],
+  attempted: Set<string>
+) {
+  const used = new Set<string>();
+  for (const item of items) {
+    if ((item.isCurrent || attempted.has(item.sourceKey)) && item.episode.url)
+      used.add(episodeMediaKey(item.episode.url));
+  }
+  return used;
+}
+
 /**
  * Probe only unknown lines. Deduplicate failed/active URLs and spend the
  * second slot on a different host when possible, keeping siblings as fallback.
@@ -442,25 +455,18 @@ export function selectRecoveryProbeCandidates(
   const items = buildSourceAvailabilityList(input);
   const attempted = input.attemptedSourceKeys ?? new Set<string>();
   const failedHosts = getFailedHosts(items, attempted);
-  const used = new Set(
-    items
-      .filter(
-        (item) =>
-          item.isCurrent ||
-          attempted.has(item.sourceKey) ||
-          item.availabilityKind === 'probing'
-      )
-      .map((item) => item.episode.url)
-  );
+  const used = attemptedMedia(items, attempted);
+  for (const item of items) {
+    if (item.availabilityKind === 'probing' && item.episode.url)
+      used.add(episodeMediaKey(item.episode.url));
+  }
   const candidates = items
     .filter((item) => {
-      if (
-        item.availabilityKind !== 'unknown' ||
-        !item.episode.url ||
-        used.has(item.episode.url)
-      )
+      if (item.availabilityKind !== 'unknown' || !item.episode.url)
         return false;
-      used.add(item.episode.url);
+      const key = episodeMediaKey(item.episode.url);
+      if (used.has(key)) return false;
+      used.add(key);
       return true;
     })
     .sort(
@@ -487,7 +493,15 @@ export function selectRecoveryCandidate(
 ): SourceAvailabilityItem | null {
   const attempted = input.attemptedSourceKeys || new Set<string>();
   const items = buildSourceAvailabilityList(input);
-  const verified = pickAutoRecoveryCandidate(items, attempted);
+  const used = attemptedMedia(items, attempted);
+  // Keep the failed items for failed-host ranking, exclude only their aliases.
+  const distinct = items.filter(
+    (item) =>
+      item.isCurrent ||
+      attempted.has(item.sourceKey) ||
+      (item.episode.url && !used.has(episodeMediaKey(item.episode.url)))
+  );
+  const verified = pickAutoRecoveryCandidate(distinct, attempted);
   if (verified) {
     return verified;
   }
@@ -496,7 +510,7 @@ export function selectRecoveryCandidate(
     return null;
   }
 
-  return pickUnverifiedStartupFallbackCandidate(items, attempted);
+  return pickUnverifiedStartupFallbackCandidate(distinct, attempted);
 }
 
 export type { SourceAttemptedLedgers } from './attempted-ledgers';

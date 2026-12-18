@@ -19,7 +19,7 @@ function createSource(source: string, id: string): SearchResult {
     title: `${source}-${id}`,
     year: '2026',
     poster: '',
-    episodes: ['ep-1.m3u8', 'ep-2.m3u8', 'ep-3.m3u8'],
+    episodes: [1, 2, 3].map((n) => `${source}-${id}/ep-${n}.m3u8`),
     source_name: source,
   };
 }

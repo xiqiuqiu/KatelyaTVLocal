@@ -412,7 +412,7 @@ describe('getNextRecoverySourceCandidate', () => {
     {
       source: 'direct',
       id: '5',
-      episodes: ['a', 'b', 'c'],
+      episodes: ['direct/a', 'direct/b', 'direct/c'],
       statusKind: 'direct' as const,
     },
   ];

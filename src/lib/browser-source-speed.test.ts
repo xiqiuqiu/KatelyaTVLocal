@@ -228,3 +228,31 @@ describe('conditional background deadline', () => {
     }
   );
 });
+
+it('measures several small complete fragments by their combined bytes and elapsed time', async () => {
+  const measurement = getVideoResolutionFromM3u8(stream, {
+    background: true,
+    timeoutMs: 1800,
+  });
+  loadFragment(0, 32000, 120);
+  mockVideo.dispatchEvent(new Event('loadedmetadata'));
+  loadFragment(1, 31000, 120);
+  expect(mockDestroy).not.toHaveBeenCalled();
+  loadFragment(2, 33000, 144);
+  await expect(measurement).resolves.toMatchObject({
+    speedSource: 'browser',
+    browserBandwidthSample: { bandwidthBps: 2000000 },
+  });
+});
+
+it('keeps the result unmeasured when three fragments total less than 64 KiB', async () => {
+  const measurement = getVideoResolutionFromM3u8(stream, { background: true });
+  loadFragment(0, 20_000, 100);
+  mockVideo.dispatchEvent(new Event('loadedmetadata'));
+  loadFragment(1, 20_000, 100);
+  loadFragment(2, 20_000, 100);
+  await expect(measurement).resolves.toMatchObject({
+    browserSpeedUnmeasured: true,
+    speedSource: 'none',
+  });
+});

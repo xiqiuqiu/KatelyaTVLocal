@@ -98,11 +98,20 @@ function getStatusReason(status?: SourceStatus | null): string {
   }
 }
 
+function isMetadataOnly(info: SourceVideoInfo) {
+  return (
+    info.browserSpeedUnmeasured &&
+    info.speedSource !== 'backend' &&
+    info.speedSource !== 'browser'
+  );
+}
+
 export function calculateMeasuredSourceScore(
   testResult: SourceVideoInfo,
   minPing: number,
   maxPing: number
 ): number {
+  if (isMetadataOnly(testResult)) return 0;
   let score = 0;
 
   score += getQualityScore(testResult.quality) * 0.4;
@@ -139,7 +148,7 @@ function buildMeasuredScoreContext(measured: SourceVideoInfo[]): {
   maxPing: number;
 } {
   const validPings = measured
-    .filter((item) => !item.hasError)
+    .filter((item) => !item.hasError && !isMetadataOnly(item))
     .map((item) => item.pingTime)
     .filter((ping) => ping > 0);
 

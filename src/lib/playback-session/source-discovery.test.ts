@@ -12,7 +12,7 @@ const source = (key: string): SearchResult => ({
   year: '2026',
   poster: '',
   source_name: key,
-  episodes: ['https://example.com/episode.m3u8'],
+  episodes: [`https://example.com/${key}/episode.m3u8`],
 });
 const current = source('current');
 const alternate = source('alternate');

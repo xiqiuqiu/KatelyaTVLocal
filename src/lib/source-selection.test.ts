@@ -3,7 +3,7 @@ import {
   calculateMeasuredSourceScore,
   sortSourcesBySelectionScore,
 } from '@/lib/source-selection';
-import { SearchResult, SourceStatus } from '@/lib/types';
+import { SearchResult, SourceStatus, SourceVideoInfo } from '@/lib/types';
 
 function createSource(
   source: string,
@@ -304,4 +304,36 @@ describe('buildSourceSelectionScores', () => {
       scores.get('short-1')?.score || 0
     );
   });
+});
+
+it('does not reward a metadata-only browser probe or skew other ping scores', () => {
+  const sources = [createSource('a', '1'), createSource('b', '2')];
+  const measured = new Map<string, SourceVideoInfo>([
+    [
+      'a-1',
+      {
+        quality: '720p',
+        pingTime: 250,
+        loadSpeed: '2 MB/s',
+        speedSource: 'browser',
+      },
+    ],
+  ]);
+  const scores = () =>
+    Array.from(
+      buildSourceSelectionScores({
+        sources,
+        measured,
+        currentEpisodeIndex: 0,
+      }).values()
+    ).map((item) => item.score);
+  const before = scores();
+  measured.set('b-2', {
+    quality: '1080p',
+    loadSpeed: '速度未测得',
+    pingTime: 1,
+    speedSource: 'none',
+    browserSpeedUnmeasured: true,
+  });
+  expect(scores()).toEqual(before);
 });

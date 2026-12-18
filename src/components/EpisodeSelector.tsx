@@ -541,6 +541,23 @@ function useEpisodeSelectorState({
             : result;
         setVideoInfoMap((prev) => new Map(prev).set(sourceKey, browserInfo));
 
+        if (result.browserSpeedUnmeasured) {
+          // A manual choice can proceed without creating a high-confidence memory.
+          const retainedStatus = {
+            ...(knownStatus ||
+              createPlayableSourceStatus({
+                reason: '速度未测得，可尝试播放',
+                playbackMode: 'direct',
+                domain: serverProbeResult.domain || null,
+              })),
+            measured: browserInfo,
+          };
+          setSourceStatusMap((prev) =>
+            new Map(prev).set(sourceKey, retainedStatus)
+          );
+          return retainedStatus;
+        }
+
         const directStatus = createSourceStatus('direct', {
           reason: '浏览器可直接播放',
           playbackMode: 'direct',
