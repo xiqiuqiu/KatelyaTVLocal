@@ -247,8 +247,9 @@ const SOURCE_PREFERENCE_FAST_BUDGET_MS = 500;
 // 首源候选不可信（多为冷内容按原始顺序命中未探测源）时，再等待完整优选结果的上限，
 // 用充分的服务端排名/实时探测数据换取“首源不踩不可用源”，避免起播卡死后才慢慢自动切源。
 const SOURCE_PREFERENCE_MAX_BUDGET_MS = 3000;
-const SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS = 1800;
-const PROGRESSIVE_SOURCE_PROBE_MAX_TIMEOUT_MS = 2600;
+const PROGRESSIVE_SOURCE_PROBE_SOFT_TIMEOUT_MS = 3500;
+const PROGRESSIVE_SOURCE_PROBE_MAX_TIMEOUT_MS = 6500;
+const RECOVERY_SOURCE_PROBE_TIMEOUT_MS = 4000;
 const PROGRESSIVE_SOURCE_PROBE_BUFFER_SECONDS = 5;
 const HLS_FORWARD_BUFFER_SECONDS = 60;
 const HLS_RESUME_GRACE_PREVIEW_MS = Number(
@@ -4699,7 +4700,8 @@ function usePlayPageSession() {
     };
     const retainProbeEvidence = (
       reason: string,
-      metadata?: SourceVideoInfo
+      metadata?: SourceVideoInfo,
+      extra?: Record<string, unknown>
     ) => {
       const statuses = new Map(precomputedSourceStatusesRef.current);
       const latest = statuses.get(sourceKey);
@@ -4727,6 +4729,7 @@ function usePlayPageSession() {
           reason,
           quality: metadata?.quality,
           pingTime: metadata?.pingTime,
+          ...extra,
         }
       );
     };
@@ -4747,9 +4750,10 @@ function usePlayPageSession() {
       }
     );
 
+    const probeStartedAt = performance.now();
     try {
       const testResult = await getVideoResolutionFromM3u8(episodeUrl, {
-        timeoutMs: SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS,
+        timeoutMs: PROGRESSIVE_SOURCE_PROBE_SOFT_TIMEOUT_MS,
         background: true,
         signal: controller.signal,
         extension: {
@@ -4779,7 +4783,9 @@ function usePlayPageSession() {
           SOURCE_CORS_BLOCKED_REASON
       ) {
         if (!isBrowserSourceMeasurement(testResult)) {
-          retainProbeEvidence('metadata-only', testResult);
+          retainProbeEvidence('metadata-only', testResult, {
+            elapsedMs: Math.round(performance.now() - probeStartedAt),
+          });
           return;
         }
         const nextVideoInfo = new Map(precomputedVideoInfoRef.current);
@@ -4844,7 +4850,16 @@ function usePlayPageSession() {
           retainProbeEvidence(
             error instanceof SourceSpeedProbeTimeoutError
               ? 'timeout'
-              : 'probe-error'
+              : 'probe-error',
+            undefined,
+            error instanceof SourceSpeedProbeTimeoutError && error.diagnostics
+              ? {
+                  elapsedMs: error.diagnostics.elapsedMs,
+                  pingTime: error.diagnostics.pingTime || undefined,
+                  sampleCount: error.diagnostics.sampleCount,
+                  sampleBytes: error.diagnostics.sampleBytes,
+                }
+              : { elapsedMs: Math.round(performance.now() - probeStartedAt) }
           );
           return;
         }
@@ -5322,11 +5337,12 @@ function usePlayPageSession() {
     emitPlaybackDebugLog('recovery-probe-start', '验证剩余线路的续播分片', {
       candidates: probe.candidates.map((item) => item.sourceKey),
       position: probe.position,
+      timeoutMs: RECOVERY_SOURCE_PROBE_TIMEOUT_MS,
     });
     const winner = await probeRecoverySources(
       probe,
       controller.signal,
-      SOURCE_SELECTION_DEEP_PROBE_TIMEOUT_MS
+      RECOVERY_SOURCE_PROBE_TIMEOUT_MS
     ).catch(() => null);
     if (controller.signal.aborted) return;
     syncPlaybackSessionSources();

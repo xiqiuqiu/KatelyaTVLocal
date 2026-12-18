@@ -2,6 +2,8 @@ import Hls from 'hls.js';
 
 import type { RecoveryProbe } from './types';
 
+const RESUME_POSITION_TOLERANCE_SECONDS = 0.5;
+
 /** One shared deadline, including manifest requests. Never attach to the player. */
 export function probeRecoverySources(
   probe: RecoveryProbe,
@@ -64,8 +66,9 @@ export function probeRecoverySources(
           )
             return;
           if (
-            frag.start <= probe.position &&
-            probe.position < frag.start + frag.duration
+            frag.start <= probe.position + RESUME_POSITION_TOLERANCE_SECONDS &&
+            probe.position <
+              frag.start + frag.duration + RESUME_POSITION_TOLERANCE_SECONDS
           ) {
             finish(sourceKey);
           } else fail();

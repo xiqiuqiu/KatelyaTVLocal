@@ -770,9 +770,20 @@ export function cleanHtmlTags(text: string): string {
     .trim(); // 去掉首尾空格
 }
 
+export interface SourceSpeedProbeTimeoutDiagnostics {
+  elapsedMs: number;
+  pingTime: number;
+  sampleCount: number;
+  sampleBytes: number;
+  hasMetadata: boolean;
+}
+
 export class SourceSpeedProbeTimeoutError extends Error {
-  constructor() {
+  diagnostics?: SourceSpeedProbeTimeoutDiagnostics;
+
+  constructor(diagnostics?: SourceSpeedProbeTimeoutDiagnostics) {
     super('Timeout loading video metadata');
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -852,7 +863,6 @@ export function getVideoResolutionFromM3u8(
     const timeoutMs = options.timeoutMs ?? 8000;
     const extension = options.background ? options.extension : undefined;
     const startedAt = performance.now();
-    const softDeadline = startedAt + timeoutMs;
     const hardDeadline = startedAt + (extension?.maxTimeoutMs ?? timeoutMs);
     let timeout: ReturnType<typeof setTimeout>;
 
@@ -877,11 +887,7 @@ export function getVideoResolutionFromM3u8(
       if (settled) return;
       const quality = getVideoQualityLabel(video.videoHeight) ?? '未知';
       const speedKbps =
-        hasEnoughSamples() &&
-        (performance.now() < softDeadline ||
-          (extending &&
-            performance.now() < hardDeadline &&
-            extension?.canContinue()))
+        hasEnoughSamples() && (!extending || Boolean(extension?.canContinue()))
           ? (sampleBytes * 8) / sampleTimeMs
           : null;
       const speed = formatSourceSpeedKbps(speedKbps);
@@ -909,7 +915,15 @@ export function getVideoResolutionFromM3u8(
       if (hasMetadata) {
         finish();
       } else {
-        fail(new SourceSpeedProbeTimeoutError());
+        fail(
+          new SourceSpeedProbeTimeoutError({
+            elapsedMs: Math.round(performance.now() - startedAt),
+            pingTime: Math.round(pingTime),
+            sampleCount,
+            sampleBytes,
+            hasMetadata,
+          })
+        );
       }
     };
     const checkExtension = () => {

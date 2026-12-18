@@ -103,7 +103,8 @@ export interface PlaybackSessionState {
   recoveredSourceKeys: Set<string>;
   sourceDiscoveryPending: boolean;
   sourceDiscoveryId: number | null;
-  recoveryProbeSpent: boolean;
+  recoveryProbeBatches: number;
+  probedRecoverySourceKeys: Set<string>;
   deferredSourceRecovery: {
     probe?: RecoveryProbe;
     reason: 'auto-recovery' | 'source-timeout';

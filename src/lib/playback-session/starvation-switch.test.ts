@@ -226,13 +226,32 @@ describe('starvation switches source immediately', () => {
     expect(resumed.state.sourceStatuses.has('fourth-5')).toBe(false);
   });
 
-  it('ends recovery when both probes fail without starting another probe', () => {
+  it('probes the remaining distinct-URL sibling in a second batch before exhausting', () => {
     const { state, probe } = afterTwoFailures();
-    const failed = reducePlaybackSession(state, {
+    const secondBatch = reducePlaybackSession(state, {
       type: 'recovery.probeFinished',
       probe,
       winner: null,
-      nowMs: 31800,
+      nowMs: 34000,
+    });
+    const probe2 = secondBatch.state.deferredSourceRecovery?.probe;
+    if (!probe2) throw new Error('Expected second probe batch');
+    expect(probe2).toEqual({
+      position: 478.5,
+      candidates: [
+        { sourceKey: 'sibling-4', url: 'https://a.test/other.m3u8' },
+      ],
+    });
+    expect(secondBatch.effects).toContainEqual({
+      type: 'probeRecoverySources',
+      probe: probe2,
+    });
+
+    const failed = reducePlaybackSession(secondBatch.state, {
+      type: 'recovery.probeFinished',
+      probe: probe2,
+      winner: null,
+      nowMs: 38000,
     });
     expect(failed.state.recoveryStage).toBe('exhausted');
     expect(failed.effects).toContainEqual(
@@ -258,6 +277,155 @@ describe('starvation switches source immediately', () => {
     });
     expect(late.effects).toEqual([]);
     expect(late.state.deferredSourceRecovery).toBeNull();
+  });
+
+  it('advances to a second probe batch when batch 1 fails and unprobed hosts remain, then exhausts at the batch cap', () => {
+    const sources = [
+      current,
+      createSource('first', '1'),
+      createSource('second', '2'),
+      createSource('third', '3', ['other.m3u8', 'https://a.test/third.m3u8']),
+      createSource('fourth', '4', ['other.m3u8', 'https://b.test/fourth.m3u8']),
+      createSource('fifth', '5', ['other.m3u8', 'https://c.test/fifth.m3u8']),
+      createSource('sixth', '6', ['other.m3u8', 'https://d.test/sixth.m3u8']),
+      createSource('seventh', '7', [
+        'other.m3u8',
+        'https://e.test/seventh.m3u8',
+      ]),
+      createSource('eighth', '8', ['other.m3u8', 'https://f.test/eighth.m3u8']),
+      createSource('ninth', '9', ['other.m3u8', 'https://g.test/ninth.m3u8']),
+    ];
+    let state = playingWith(sources, new Map());
+    for (const key of ['first-1', 'second-2']) {
+      const result = reducePlaybackSession(state, {
+        type: 'recovery.runtimeEvidence',
+        nowMs: 20000,
+        snapshot: midPlayback,
+        evidence: {
+          platform: 'hlsjs',
+          hardFailure: true,
+          stallCandidate: true,
+        },
+      });
+      expect(result.effects).toContainEqual(
+        expect.objectContaining({ type: 'switchSource', sourceKey: key })
+      );
+      state = reducePlaybackSession(result.state, {
+        type: 'sources.loaded',
+        sources,
+        currentEpisodeIndex: 1,
+        currentSourceKey: key,
+      }).state;
+    }
+    const batch1 = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 30000,
+      snapshot: midPlayback,
+      evidence: { platform: 'hlsjs', starved: true, stallCandidate: true },
+    });
+    const probe1 = batch1.state.deferredSourceRecovery?.probe;
+    if (!probe1) throw new Error('Expected first probe batch');
+    expect(probe1.candidates.map((c) => c.sourceKey)).toEqual([
+      'third-3',
+      'fourth-4',
+    ]);
+
+    const batch2 = reducePlaybackSession(batch1.state, {
+      type: 'recovery.probeFinished',
+      probe: probe1,
+      winner: null,
+      nowMs: 34000,
+    });
+    const probe2 = batch2.state.deferredSourceRecovery?.probe;
+    if (!probe2) throw new Error('Expected second probe batch');
+    expect(probe2.candidates.map((c) => c.sourceKey)).toEqual([
+      'fifth-5',
+      'sixth-6',
+    ]);
+    expect(batch2.effects).toContainEqual({
+      type: 'probeRecoverySources',
+      probe: probe2,
+    });
+    expect(batch2.effects).not.toContainEqual(
+      expect.objectContaining({ type: 'showInPlayerFailure' })
+    );
+
+    const batch3 = reducePlaybackSession(batch2.state, {
+      type: 'recovery.probeFinished',
+      probe: probe2,
+      winner: null,
+      nowMs: 38000,
+    });
+    const probe3 = batch3.state.deferredSourceRecovery?.probe;
+    if (!probe3) throw new Error('Expected third probe batch');
+    expect(probe3.candidates.map((c) => c.sourceKey)).toEqual([
+      'seventh-7',
+      'eighth-8',
+    ]);
+
+    const exhausted = reducePlaybackSession(batch3.state, {
+      type: 'recovery.probeFinished',
+      probe: probe3,
+      winner: null,
+      nowMs: 42000,
+    });
+    expect(exhausted.state.recoveryStage).toBe('exhausted');
+    expect(exhausted.state.deferredSourceRecovery).toBeNull();
+    expect(exhausted.effects).toContainEqual(
+      expect.objectContaining({ type: 'showInPlayerFailure' })
+    );
+  });
+
+  it('does not burn probe budget when an in-flight probe is cancelled by recovery.progressHealthy', () => {
+    const { state, probe } = afterTwoFailures();
+    const recovered = reducePlaybackSession(state, {
+      type: 'recovery.progressHealthy',
+      snapshot: midPlayback,
+      nowMs: 30500,
+    });
+    expect(recovered.state.deferredSourceRecovery).toBeNull();
+
+    // When playback later starves again, the previously cancelled candidates
+    // are still eligible to be probed instead of immediately exhausting.
+    const nextStarve = reducePlaybackSession(recovered.state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 40000,
+      snapshot: { currentTime: 490 },
+      evidence: { platform: 'hlsjs', starved: true, stallCandidate: true },
+    });
+    expect(nextStarve.state.deferredSourceRecovery?.probe?.candidates).toEqual(
+      probe.candidates
+    );
+    expect(nextStarve.effects).toContainEqual(
+      expect.objectContaining({ type: 'probeRecoverySources' })
+    );
+  });
+
+  it('keeps the cancelled peer candidate available when a batch winner later fails', () => {
+    const { state, probe } = afterTwoFailures();
+    const switched = reducePlaybackSession(state, {
+      type: 'recovery.probeFinished',
+      probe,
+      winner: 'fourth-5',
+      nowMs: 30500,
+    });
+    const loaded = reducePlaybackSession(switched.state, {
+      type: 'sources.loaded',
+      sources: switched.state.sources,
+      currentEpisodeIndex: 1,
+      currentSourceKey: 'fourth-5',
+    }).state;
+    const laterFailure = reducePlaybackSession(loaded, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 50000,
+      snapshot: { currentTime: 500 },
+      evidence: { platform: 'hlsjs', hardFailure: true, stallCandidate: true },
+    });
+    expect(
+      laterFailure.state.deferredSourceRecovery?.probe?.candidates.map(
+        (c) => c.sourceKey
+      )
+    ).toContain('third-3');
   });
 
   it('keeps a single soft stall on the same-source ladder', () => {

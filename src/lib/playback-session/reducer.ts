@@ -56,6 +56,7 @@ const AD_SKIP_UNDO_DISMISS_MS = 5000;
 /** R3 disclosure bar — heavier / longer-lived than Ad Skip undo (ADR 0007). */
 const AUTO_SOURCE_SWITCH_UNDO_DISMISS_MS = 12_000;
 const MAX_UNVERIFIED_RECOVERY_ATTEMPTS = 2;
+const MAX_RECOVERY_PROBE_BATCHES = 3;
 const STARTUP_MEDIA_EVENTS = new Set<PlaybackSessionEvent['type']>([
   'sourceChange.started',
   'sourceChange.completed',
@@ -91,7 +92,8 @@ export function createInitialPlaybackSessionState(
     sourceDiscoveryId: null,
     deferredSourceRecovery: null,
     unverifiedRecoveryAttempts: 0,
-    recoveryProbeSpent: false,
+    recoveryProbeBatches: 0,
+    probedRecoverySourceKeys: new Set(),
     badPoints: [],
     badPointsByScope: new Map(),
     adSkipWindows: [],
@@ -225,11 +227,17 @@ function planRecoveryProbe(
   snapshot: VideoSnapshot
 ): RecoveryProbe | null {
   if (
-    state.recoveryProbeSpent ||
+    state.recoveryProbeBatches >= MAX_RECOVERY_PROBE_BATCHES ||
     state.unverifiedRecoveryAttempts < MAX_UNVERIFIED_RECOVERY_ATTEMPTS
   )
     return null;
-  const candidates = selectRecoveryProbeCandidates(recoverySelection(state));
+  const selection = recoverySelection(state);
+  const attemptedSourceKeys = new Set(selection.attemptedSourceKeys);
+  state.probedRecoverySourceKeys.forEach((key) => attemptedSourceKeys.add(key));
+  const candidates = selectRecoveryProbeCandidates({
+    ...selection,
+    attemptedSourceKeys,
+  });
   return candidates.length
     ? { candidates, position: recoveryPosition(state, snapshot) ?? 0 }
     : null;
@@ -329,7 +337,7 @@ function tryEmitR3(
         probe
       );
       return {
-        state: { ...pending, recoveryProbeSpent: true },
+        state: pending,
         effects: [{ type: 'probeRecoverySources', probe }],
       };
     }
@@ -772,7 +780,8 @@ function switchEpisodeScope(
     badPoints: nextBadPoints,
     recoveredSourceKeys: new Set(),
     unverifiedRecoveryAttempts: 0,
-    recoveryProbeSpent: false,
+    recoveryProbeBatches: 0,
+    probedRecoverySourceKeys: new Set(),
     recoveryResumeTime: null,
     pendingResumeTime: null,
   };
@@ -792,7 +801,8 @@ function switchTitleScope(
     badPointsByScope: new Map(),
     recoveredSourceKeys: new Set(),
     unverifiedRecoveryAttempts: 0,
-    recoveryProbeSpent: false,
+    recoveryProbeBatches: 0,
+    probedRecoverySourceKeys: new Set(),
     recoveryResumeTime: null,
     pendingResumeTime: null,
   };
@@ -876,7 +886,8 @@ export function reducePlaybackSession(
               seekSettledAtMs: null,
               sourceSwitchSettledUntilMs: null,
               unverifiedRecoveryAttempts: 0,
-              recoveryProbeSpent: false,
+              recoveryProbeBatches: 0,
+              probedRecoverySourceKeys: new Set(),
             }
           : {}),
       };
@@ -934,21 +945,35 @@ export function reducePlaybackSession(
       const source = state.sources.find(
         (item) => getSourceKey(item) === event.winner
       );
+      const validWinner =
+        winner &&
+        source?.episodes?.[pending.episodeIndex] === winner.url &&
+        state.sourceStatuses.get(winner.sourceKey)?.kind !== 'unavailable'
+          ? winner
+          : null;
       // Keep this one-fragment proof local to this decision. It is not a
       // throughput measurement and must not update persistent source ranking.
       const statuses = new Map(state.sourceStatuses);
-      if (
-        winner &&
-        source?.episodes?.[pending.episodeIndex] === winner.url &&
-        statuses.get(winner.sourceKey)?.kind !== 'unavailable'
-      ) {
-        statuses.set(winner.sourceKey, {
+      const probedRecoverySourceKeys = new Set(state.probedRecoverySourceKeys);
+      if (validWinner) {
+        statuses.set(validWinner.sourceKey, {
           kind: 'direct',
           reason: '续播位置分片已缓冲',
         });
+      } else {
+        // Every candidate in a failed batch missed the deadline or failed;
+        // exclude them and their aliases from later batches in this episode.
+        event.probe.candidates.forEach((candidate) =>
+          probedRecoverySourceKeys.add(candidate.sourceKey)
+        );
       }
       const result = tryEmitR3(
-        { ...finished, sourceStatuses: statuses },
+        {
+          ...finished,
+          recoveryProbeBatches: state.recoveryProbeBatches + 1,
+          probedRecoverySourceKeys,
+          sourceStatuses: statuses,
+        },
         pending.snapshot,
         event.nowMs,
         pending.reason,
@@ -1210,7 +1235,8 @@ export function reducePlaybackSession(
           ...clearAdSkipWindows(clearStallEpisode(state)),
           // A user-picked line starts a fresh blind-try budget.
           unverifiedRecoveryAttempts: 0,
-          recoveryProbeSpent: false,
+          recoveryProbeBatches: 0,
+          probedRecoverySourceKeys: new Set(),
           playbackIntent: 'playing',
           resumeIntentAfterSeek: null,
           currentSourceKey: event.sourceKey,

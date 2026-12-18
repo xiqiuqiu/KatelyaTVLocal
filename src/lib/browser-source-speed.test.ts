@@ -256,3 +256,59 @@ it('keeps the result unmeasured when three fragments total less than 64 KiB', as
     speedSource: 'none',
   });
 });
+
+it('keeps a completed two-segment sample even if mobile timer jitter lands slightly past the hard deadline', async () => {
+  const measurement = getVideoResolutionFromM3u8(stream, {
+    timeoutMs: 3500,
+    background: true,
+    extension: { maxTimeoutMs: 6500, canContinue: () => true },
+  });
+  const first = startFragment(0);
+  first.stats.loaded = 80_000;
+  jest.advanceTimersByTime(3500);
+
+  first.stats.loaded = 100_000;
+  first.stats.loading.end = 400;
+  mockHandlers.get('fragLoaded')?.('fragLoaded', { frag: first });
+  mockVideo.dispatchEvent(new Event('loadedmetadata'));
+
+  // Simulate main-thread jitter where performance.now() passes hardDeadline
+  // right before the second fragment callback finishes before expiry fires.
+  const nowSpy = jest
+    .spyOn(performance, 'now')
+    .mockReturnValue(performance.now() + 7000);
+  try {
+    loadFragment(1, 100_000, 400);
+    await expect(measurement).resolves.toMatchObject({
+      speedSource: 'browser',
+      quality: '720p',
+    });
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('attaches lightweight diagnostics to timeout errors for mobile probe triage', async () => {
+  const measurement = getVideoResolutionFromM3u8(stream, {
+    timeoutMs: 3500,
+    background: true,
+  });
+  mockFetchSetup?.({ url: stream, responseType: 'text' }, {});
+  mockHandlers.get('manifestLoaded')?.('manifestLoaded', {
+    url: stream,
+    stats: { loading: { start: 10, first: 135 } },
+  });
+  const rejected = measurement.catch((error) => error);
+  jest.advanceTimersByTime(3500);
+  const error = await rejected;
+  expect(error).toBeInstanceOf(SourceSpeedProbeTimeoutError);
+  expect(error).toMatchObject({
+    diagnostics: {
+      pingTime: 125,
+      sampleCount: 0,
+      sampleBytes: 0,
+      hasMetadata: false,
+    },
+  });
+  expect(error.diagnostics.elapsedMs).toBeGreaterThanOrEqual(3500);
+});

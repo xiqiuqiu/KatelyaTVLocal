@@ -3416,6 +3416,16 @@ describe('PlayPage automatic source-switch resume', () => {
           probeVideo.dispatchEvent(new Event('loadedmetadata'));
         jest.advanceTimersByTime(1800);
       });
+      if (outcome === 'timeout') {
+        // Mobile background probes stay alive past the old 1.8s cutoff.
+        expect(mockSourceStatuses?.get('new-2')).toMatchObject({
+          kind: 'probing',
+          rankScore: 91,
+        });
+      }
+      await act(async () => {
+        jest.advanceTimersByTime(1700);
+      });
       expect(mockSourceStatuses?.get('new-2')).toMatchObject({
         kind: 'idle',
         rankScore: 91,
@@ -3548,7 +3558,9 @@ describe('PlayPage automatic source-switch resume', () => {
     }
   );
 
-  async function startRecoveryProbes() {
+  async function startRecoveryProbes(
+    extraNames = ['second', 'third', 'fourth']
+  ) {
     const original = global.fetch;
     global.fetch = jest.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -3556,7 +3568,7 @@ describe('PlayPage automatic source-switch resume', () => {
         if (!input.toString().startsWith('/api/search')) return response;
         const { results } = await response.json();
         results[1].episodes = ['https://new.example/ep.m3u8'];
-        const extras = ['second', 'third', 'fourth'].map((source, index) =>
+        const extras = extraNames.map((source, index) =>
           createSource({
             source,
             id: String(index + 3),
@@ -3603,15 +3615,46 @@ describe('PlayPage automatic source-switch resume', () => {
     return { player, probes: Array.from(mockProbeLoads.values()) };
   }
 
-  it('resumes on a verified fourth alternative after two blind failures', async () => {
+  it('resumes on a verified fourth alternative that buffers after 2.5s (past old 1.8s cutoff)', async () => {
     const { probes } = await startRecoveryProbes();
     await act(async () => {
+      jest.advanceTimersByTime(2500);
       probes[1].buffered(42);
     });
     expect(new URL(window.location.href).searchParams.get('source')).toBe(
       'fourth'
     );
     probes.forEach((probe) => expect(probe.destroy).toHaveBeenCalledTimes(1));
+  });
+
+  it('advances to a second recovery probe batch on timeout and switches to a verified fifth/sixth source', async () => {
+    const { probes } = await startRecoveryProbes([
+      'second',
+      'third',
+      'fourth',
+      'fifth',
+      'sixth',
+    ]);
+    await act(async () => {
+      jest.advanceTimersByTime(4000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    probes.forEach((probe) => expect(probe.destroy).toHaveBeenCalledTimes(1));
+    expect(Array.from(mockProbeLoads.keys())).toEqual([
+      'https://third.example/ep.m3u8',
+      'https://fourth.example/ep.m3u8',
+      'https://fifth.example/ep.m3u8',
+      'https://sixth.example/ep.m3u8',
+    ]);
+    const sixthProbe = mockProbeLoads.get('https://sixth.example/ep.m3u8');
+    await act(async () => {
+      sixthProbe?.buffered(42);
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'sixth'
+    );
   });
 
   it.each(['pause', 'timeout', 'wrong-position'])(
@@ -3623,7 +3666,7 @@ describe('PlayPage automatic source-switch resume', () => {
           player.video.paused = true;
           mockArtPlayerEventHandlers.get('video:pause')?.();
         } else if (reason === 'timeout') {
-          jest.advanceTimersByTime(1800);
+          jest.advanceTimersByTime(4000);
         } else {
           probes.forEach((probe) => probe.buffered(0));
         }
