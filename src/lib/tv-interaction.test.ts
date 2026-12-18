@@ -3,7 +3,9 @@ import {
   getTvSeekTime,
   isTvBrowser,
   isTvDirectionalKey,
+  isTvFocusableElement,
   isTvMode,
+  resolveTvBrowseFocusTarget,
   resolveTvPlayerActivationTarget,
   resolveTvPlayerConfirmTarget,
   resolveTvPlayerHorizontalControlTarget,
@@ -123,6 +125,126 @@ describe('TV interaction baseline', () => {
         hasFocusedControl: false,
       })
     ).toBe(false);
+    expect(
+      shouldWakeTvPlayerControls({
+        key: 'ArrowRight',
+        isTvMode: true,
+        isFullscreen: false,
+        controlsVisible: false,
+        hasFocusedControl: true,
+      })
+    ).toBe(true);
+    expect(
+      shouldWakeTvPlayerControls({
+        key: 'ArrowLeft',
+        isTvMode: true,
+        isFullscreen: false,
+        controlsVisible: false,
+        hasFocusedControl: true,
+      })
+    ).toBe(true);
+    expect(
+      shouldWakeTvPlayerControls({
+        key: 'ArrowUp',
+        isTvMode: true,
+        isFullscreen: false,
+        controlsVisible: false,
+        hasFocusedControl: true,
+      })
+    ).toBe(false);
+  });
+
+  it('falls back to the nearest vertical row when asymmetric controls do not overlap horizontally', () => {
+    const makeButton = (
+      label: string,
+      rect: { left: number; top: number; width: number; height: number }
+    ) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      btn.getBoundingClientRect = () =>
+        ({
+          x: rect.left,
+          y: rect.top,
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          right: rect.left + rect.width,
+          bottom: rect.top + rect.height,
+          toJSON: () => ({}),
+        } as DOMRect);
+      return btn;
+    };
+
+    const navHome = makeButton('首页', {
+      left: 160,
+      top: 20,
+      width: 100,
+      height: 60,
+    });
+    const navHistory = makeButton('播放历史', {
+      left: 720,
+      top: 20,
+      width: 140,
+      height: 60,
+    });
+    const favorite = makeButton('收藏', {
+      left: 1120,
+      top: 100,
+      width: 100,
+      height: 50,
+    });
+
+    expect(
+      resolveTvBrowseFocusTarget({
+        current: favorite,
+        candidates: [navHome, navHistory, favorite],
+        key: 'ArrowUp',
+      })
+    ).toBe(navHistory);
+  });
+
+  it('rejects hidden, inert, disabled, and negative-tabindex elements as TV focus candidates', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    try {
+      const visible = document.createElement('button');
+      const hiddenOpacity = document.createElement('div');
+      hiddenOpacity.style.opacity = '0';
+      const opacityButton = document.createElement('button');
+      hiddenOpacity.appendChild(opacityButton);
+
+      const ariaHidden = document.createElement('div');
+      ariaHidden.setAttribute('aria-hidden', 'true');
+      const ariaHiddenButton = document.createElement('button');
+      ariaHidden.appendChild(ariaHiddenButton);
+
+      const negTab = document.createElement('button');
+      negTab.tabIndex = -1;
+
+      const disabled = document.createElement('button');
+      disabled.disabled = true;
+
+      container.append(visible, hiddenOpacity, ariaHidden, negTab, disabled);
+
+      expect(isTvFocusableElement(visible, { requireLayoutRect: false })).toBe(
+        true
+      );
+      expect(
+        isTvFocusableElement(opacityButton, { requireLayoutRect: false })
+      ).toBe(false);
+      expect(
+        isTvFocusableElement(ariaHiddenButton, { requireLayoutRect: false })
+      ).toBe(false);
+      expect(isTvFocusableElement(negTab, { requireLayoutRect: false })).toBe(
+        false
+      );
+      expect(isTvFocusableElement(disabled, { requireLayoutRect: false })).toBe(
+        false
+      );
+    } finally {
+      container.remove();
+    }
   });
 
   it('moves horizontally across ArtPlayer left and right control groups', () => {

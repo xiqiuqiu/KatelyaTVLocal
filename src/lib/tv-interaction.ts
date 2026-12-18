@@ -11,6 +11,57 @@ export function isTvBrowser(userAgent: string): boolean {
 const TV_ACTION_SELECTOR =
   'button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="slider"]:not([aria-disabled="true"])';
 
+const TV_PLAY_PAGE_CONTROL_SELECTOR =
+  'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [role="tab"]:not([aria-disabled="true"]):not([tabindex="-1"]), [role="button"]:not([aria-disabled="true"]):not([tabindex="-1"]), input:not([type="hidden"]):not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"])';
+
+export interface TvRectLike {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function isTvFocusableElement(
+  element: HTMLElement,
+  options?: { requireLayoutRect?: boolean }
+): boolean {
+  if (
+    !element.isConnected ||
+    element.tabIndex < 0 ||
+    (element as HTMLButtonElement).disabled ||
+    element.getAttribute('aria-disabled') === 'true' ||
+    element.closest('[hidden], [inert], [aria-hidden="true"]')
+  ) {
+    return false;
+  }
+  for (
+    let parent: HTMLElement | null = element;
+    parent;
+    parent = parent.parentElement
+  ) {
+    if (
+      'inert' in parent &&
+      (parent as HTMLElement & { inert?: boolean }).inert
+    )
+      return false;
+    const style = getComputedStyle(parent);
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.opacity === '0'
+    ) {
+      return false;
+    }
+  }
+  if (options?.requireLayoutRect ?? true) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+  }
+  return true;
+}
+
 export function isTvMode(searchParams: URLSearchParams): boolean {
   return searchParams.get(TV_MODE_QUERY_PARAM) === '1';
 }
@@ -27,15 +78,19 @@ export function resolveTvBrowseFocusTarget(input: {
   current: HTMLElement;
   candidates: HTMLElement[];
   key: string;
+  originRect?: TvRectLike;
+  getCandidateRect?: (element: HTMLElement) => TvRectLike;
 }): HTMLElement | null {
   if (!isTvDirectionalKey(input.key)) return null;
   const horizontal = input.key === 'ArrowLeft' || input.key === 'ArrowRight';
   const sign = input.key === 'ArrowLeft' || input.key === 'ArrowUp' ? -1 : 1;
-  const rect = input.current.getBoundingClientRect();
+  const rect = input.originRect ?? input.current.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
   const y = rect.top + rect.height / 2;
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
+  let verticalFallback: HTMLElement | null = null;
+  let verticalFallbackScore = Infinity;
 
   for (const candidate of input.candidates) {
     if (candidate === input.current) continue;
@@ -45,7 +100,10 @@ export function resolveTvBrowseFocusTarget(input: {
       candidate.closest('article') === input.current.closest('article')
     )
       continue;
-    const next = candidate.getBoundingClientRect();
+    const next = input.getCandidateRect
+      ? input.getCandidateRect(candidate)
+      : candidate.getBoundingClientRect();
+    if (next.width <= 0 && next.height <= 0) continue;
     const dx = next.left + next.width / 2 - x;
     const dy = next.top + next.height / 2 - y;
     const forward = (horizontal ? dx : dy) * sign;
@@ -54,18 +112,46 @@ export function resolveTvBrowseFocusTarget(input: {
     const overlaps = horizontal
       ? next.top < rect.bottom && next.bottom > rect.top
       : next.left < rect.right && next.right > rect.left;
-    if (!overlaps && cross > forward) continue;
     // Measure alignment to the target's span so wide inputs aren't skipped.
     const crossGap = horizontal
       ? Math.max(next.top - y, y - next.bottom, 0)
       : Math.max(next.left - x, x - next.right, 0);
-    const score = forward + crossGap * 3 + (overlaps ? 0 : 10000);
+
+    if (!overlaps && cross > forward) {
+      if (!horizontal) {
+        const edgeGap =
+          input.key === 'ArrowUp'
+            ? rect.top - next.bottom
+            : next.top - rect.bottom;
+        if (edgeGap >= -2) {
+          const fallbackScore = Math.max(0, edgeGap) * 4 + crossGap;
+          if (fallbackScore < verticalFallbackScore) {
+            verticalFallback = candidate;
+            verticalFallbackScore = fallbackScore;
+          }
+        }
+      }
+      continue;
+    }
+
+    const edgeGap = horizontal
+      ? input.key === 'ArrowLeft'
+        ? rect.left - next.right
+        : next.left - rect.right
+      : input.key === 'ArrowUp'
+      ? rect.top - next.bottom
+      : next.top - rect.bottom;
+    const preferAdjacentRow =
+      !horizontal && overlaps && edgeGap >= -2 && rect.width > next.width * 2;
+    const score = preferAdjacentRow
+      ? Math.max(0, edgeGap) * 4 + crossGap
+      : forward + crossGap * 3 + (overlaps ? 0 : 10000);
     if (score < bestScore) {
       best = candidate;
       bestScore = score;
     }
   }
-  return best;
+  return best || verticalFallback;
 }
 
 export function resolveTvRemoteClickTarget(input: {
@@ -95,12 +181,115 @@ export function shouldWakeTvPlayerControls(input: {
   controlsVisible: boolean;
   hasFocusedControl: boolean;
 }): boolean {
+  if (!input.isTvMode || !isTvDirectionalKey(input.key)) {
+    return false;
+  }
+  if (input.isFullscreen) {
+    return !input.controlsVisible || !input.hasFocusedControl;
+  }
   return (
-    input.isTvMode &&
-    input.isFullscreen &&
-    isTvDirectionalKey(input.key) &&
-    (!input.controlsVisible || !input.hasFocusedControl)
+    input.hasFocusedControl &&
+    !input.controlsVisible &&
+    (input.key === 'ArrowLeft' || input.key === 'ArrowRight')
   );
+}
+
+export type TvPlayPageFocusResult =
+  | { kind: 'control'; element: HTMLElement }
+  | { kind: 'player' };
+
+export function resolveTvPlayPageFocusTarget(input: {
+  current: HTMLElement | null;
+  key: string;
+  scope: HTMLElement;
+  player: HTMLElement | null;
+  playerBlocked?: boolean;
+}): TvPlayPageFocusResult | null {
+  if (!isTvDirectionalKey(input.key)) return null;
+
+  const { current, key, scope, player, playerBlocked = false } = input;
+  const pageControls = Array.from(
+    scope.querySelectorAll<HTMLElement>(TV_PLAY_PAGE_CONTROL_SELECTOR)
+  ).filter((element) => {
+    if (
+      player?.contains(element) &&
+      element.closest('.art-bottom, .art-settings')
+    )
+      return false;
+    return isTvFocusableElement(element, { requireLayoutRect: true });
+  });
+
+  const playerRect =
+    player && !playerBlocked && scope.contains(player)
+      ? player.getBoundingClientRect()
+      : null;
+  const canEnterPlayer = Boolean(
+    player && playerRect && playerRect.width > 0 && playerRect.height > 0
+  );
+
+  if (!current || current === document.body || !scope.contains(current)) {
+    if (canEnterPlayer) return { kind: 'player' };
+    return pageControls[0]
+      ? { kind: 'control', element: pageControls[0] }
+      : null;
+  }
+
+  const leavingPlayerToolbar = Boolean(
+    player &&
+      player.contains(current) &&
+      current.closest('[data-tv-player-control="true"]')
+  );
+
+  if (leavingPlayerToolbar) {
+    if (!playerRect || playerRect.width <= 0 || playerRect.height <= 0) {
+      return null;
+    }
+    const currentRect = current.getBoundingClientRect();
+    const hasCurrentHorizontal = currentRect.width > 0;
+    const left = hasCurrentHorizontal ? currentRect.left : playerRect.left;
+    const right = hasCurrentHorizontal ? currentRect.right : playerRect.right;
+    const originRect: TvRectLike =
+      key === 'ArrowUp'
+        ? {
+            left,
+            right,
+            top: playerRect.top,
+            bottom: playerRect.top + 1,
+            width: Math.max(1, right - left),
+            height: 1,
+          }
+        : key === 'ArrowDown'
+        ? {
+            left,
+            right,
+            top: playerRect.bottom - 1,
+            bottom: playerRect.bottom,
+            width: Math.max(1, right - left),
+            height: 1,
+          }
+        : currentRect;
+    const outsideControls = pageControls.filter(
+      (element) => !player?.contains(element)
+    );
+    const target = resolveTvBrowseFocusTarget({
+      current,
+      originRect,
+      candidates: outsideControls,
+      key,
+    });
+    return target ? { kind: 'control', element: target } : null;
+  }
+
+  const candidates =
+    canEnterPlayer && player ? [...pageControls, player] : pageControls;
+  const target = resolveTvBrowseFocusTarget({
+    current,
+    candidates,
+    key,
+  });
+  if (!target) return null;
+  if (player && target === player) return { kind: 'player' };
+  return { kind: 'control', element: target };
 }
 
 export function resolveTvPlayerConfirmTarget(input: {

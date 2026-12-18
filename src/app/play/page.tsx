@@ -182,10 +182,13 @@ import {
   buildTvModeHref,
   getTvSeekTime,
   isTvDirectionalKey,
+  isTvFocusableElement,
   isTvMode as resolveIsTvMode,
+  resolveTvBrowseFocusTarget,
   resolveTvPlayerActivationTarget,
   resolveTvPlayerConfirmTarget,
   resolveTvPlayerHorizontalControlTarget,
+  resolveTvPlayPageFocusTarget,
   resolveTvRemoteClickTarget,
   shouldWakeTvPlayerControls,
 } from '@/lib/tv-interaction';
@@ -848,7 +851,10 @@ function PlayVideoSurface({
           </div>
         )}
         {session.inPlayerFailure && !session.inPlayerFailure.deferred && (
-          <div className='absolute inset-0 z-[80] flex items-center justify-center bg-black/85 px-4'>
+          <div
+            data-tv-player-blocking-overlay='true'
+            className='absolute inset-0 z-[80] flex items-center justify-center bg-black/85 px-4'
+          >
             <div className='w-full max-w-sm rounded-ui-md border border-white/15 bg-black/90 p-5 text-center text-white shadow-ui-strong'>
               <p className='text-xs font-semibold uppercase tracking-[0.22em] text-amber-200/90'>
                 播放中断
@@ -904,7 +910,10 @@ function PlayVideoSurface({
         )}
 
         {session.startupPresentation && (
-          <div className='absolute inset-0 z-[90] flex items-center justify-center bg-black/85 p-4'>
+          <div
+            data-tv-player-blocking-overlay='true'
+            className='absolute inset-0 z-[90] flex items-center justify-center bg-black/85 p-4'
+          >
             <StartupBudgetPanel {...session.startupPanelProps} />
           </div>
         )}
@@ -1414,11 +1423,169 @@ function usePlayPageSession() {
       );
   }, [isTvMode]);
 
+  const tvPlayInteractedRef = useRef(false);
+  const tvPlayInitialFocusClaimedRef = useRef(false);
+  const tvPlayInitialFocusTimerRef = useRef<number | null>(null);
+
+  const claimTvPlayInitialFocus = () => {
+    if (
+      !isTvModeRef.current ||
+      tvPlayInteractedRef.current ||
+      tvPlayInitialFocusClaimedRef.current
+    ) {
+      return;
+    }
+    const active = document.activeElement;
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      return;
+    }
+    const primary = document.querySelector<HTMLElement>('[data-tv-primary]');
+    if (!primary) return;
+    if (primary.dataset.tvPlayerControl === 'true') {
+      const art = artPlayerRef.current;
+      const player = art?.template?.$player as HTMLElement | undefined;
+      if (!art || !player || !isVisibleTvPlayerControl(player, primary)) return;
+      tvPlayInitialFocusClaimedRef.current = true;
+      art.controls.show = true;
+      primary.focus();
+      scrollTvElementIntoViewSafely(primary);
+      return;
+    }
+    if (isTvFocusableElement(primary, { requireLayoutRect: false })) {
+      tvPlayInitialFocusClaimedRef.current = true;
+      primary.focus();
+      scrollTvElementIntoViewSafely(primary);
+    }
+  };
+
+  const scheduleTvPlayInitialFocus = (delayMs = 16) => {
+    if (
+      !isTvModeRef.current ||
+      tvPlayInteractedRef.current ||
+      tvPlayInitialFocusClaimedRef.current
+    ) {
+      return;
+    }
+    if (tvPlayInitialFocusTimerRef.current !== null) {
+      window.clearTimeout(tvPlayInitialFocusTimerRef.current);
+    }
+    tvPlayInitialFocusTimerRef.current = window.setTimeout(() => {
+      tvPlayInitialFocusTimerRef.current = null;
+      claimTvPlayInitialFocus();
+    }, delayMs);
+  };
+
+  const scrollTvElementIntoViewSafely = (
+    element: HTMLElement | null | undefined
+  ) => {
+    if (!element || typeof element.scrollIntoView !== 'function') return;
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+
+  const isVisibleTvPlayerControl = (
+    player: HTMLElement,
+    control: HTMLElement | null | undefined
+  ): control is HTMLElement =>
+    Boolean(
+      control &&
+        control.isConnected &&
+        player.contains(control) &&
+        control.dataset.tvPlayerControl === 'true' &&
+        !control.hidden &&
+        control.style.display !== 'none' &&
+        control.getAttribute('aria-hidden') !== 'true' &&
+        control.getAttribute('aria-disabled') !== 'true'
+    );
+
+  const focusTvPlayerEntry = (
+    direction: 'from-above' | 'from-below' | 'any'
+  ) => {
+    const art = artPlayerRef.current;
+    const player = art?.template?.$player as HTMLElement | undefined;
+    if (!art || !player) return false;
+    const progress = player.querySelector<HTMLElement>(
+      '.art-control-progress[data-tv-player-control="true"]'
+    );
+    const play = player.querySelector<HTMLElement>(
+      '.art-control-playAndPause[data-tv-player-control="true"]'
+    );
+    const lastButton = isVisibleTvPlayerControl(
+      player,
+      tvLastPlayerButtonRef.current
+    )
+      ? tvLastPlayerButtonRef.current
+      : null;
+    const lastControl = isVisibleTvPlayerControl(
+      player,
+      tvLastPlayerControlRef.current
+    )
+      ? tvLastPlayerControlRef.current
+      : null;
+    const target =
+      direction === 'from-above'
+        ? (isVisibleTvPlayerControl(player, progress) ? progress : null) ||
+          lastButton ||
+          play
+        : direction === 'from-below'
+        ? lastButton ||
+          (isVisibleTvPlayerControl(player, play) ? play : null) ||
+          progress
+        : lastControl ||
+          (isVisibleTvPlayerControl(player, play) ? play : null) ||
+          progress;
+    if (!target) return false;
+    art.controls.show = true;
+    target.focus();
+    scrollTvElementIntoViewSafely(target);
+    return true;
+  };
+
+  const resolveTvPlayerVerticalExitTarget = (
+    current: HTMLElement,
+    key: 'ArrowUp' | 'ArrowDown',
+    player: HTMLElement
+  ): HTMLElement | null => {
+    const spatial = resolveTvPlayPageFocusTarget({
+      current,
+      key,
+      scope: document.body,
+      player,
+      playerBlocked: false,
+    });
+    if (spatial?.kind === 'control') {
+      return spatial.element;
+    }
+    if (key === 'ArrowUp') {
+      return document.querySelector<HTMLElement>(
+        '.ui-tv-nav [data-tv-focus-key]'
+      );
+    }
+    return (
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '.ui-player-selector [role="tab"][aria-selected="true"], .ui-player-sidebar button[title="显示选集面板"]'
+        )
+      ).find(
+        (candidate) =>
+          !candidate.closest('.hidden') && !candidate.hasAttribute('disabled')
+      ) || null
+    );
+  };
+
   useEffect(() => {
     if (!isTvMode) return;
 
+    document.documentElement.classList.add('tv-browse-navigation');
+    tvPlayInteractedRef.current = false;
+    tvPlayInitialFocusClaimedRef.current = false;
+
     let pendingRemoteClickTarget: HTMLElement | null = null;
     const onPointerDown = (event: PointerEvent) => {
+      tvPlayInteractedRef.current = true;
       pendingRemoteClickTarget = resolveTvRemoteClickTarget({
         pointerType: event.pointerType,
         activeElement: document.activeElement,
@@ -1476,17 +1643,151 @@ function usePlayPageSession() {
       target.focus();
       target.click();
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      tvPlayInteractedRef.current = true;
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        !isTvDirectionalKey(event.key)
+      ) {
+        return;
+      }
+
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+
+      const modal =
+        document.querySelector<HTMLElement>('.swal2-popup[role="dialog"]') ||
+        document.querySelector<HTMLElement>(
+          '[role="dialog"][aria-modal="true"]'
+        );
+      if (modal) {
+        const modalControls = Array.from(
+          modal.querySelectorAll<HTMLElement>(
+            'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [role="button"]:not([aria-disabled="true"]):not([tabindex="-1"]), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled)'
+          )
+        ).filter((el) => isTvFocusableElement(el, { requireLayoutRect: true }));
+        const current =
+          active && modalControls.includes(active) ? active : null;
+        const target = current
+          ? resolveTvBrowseFocusTarget({
+              current,
+              candidates: modalControls,
+              key: event.key,
+            })
+          : modalControls[0] || null;
+        if (target || current) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          target?.focus();
+          scrollTvElementIntoViewSafely(target || current);
+        }
+        return;
+      }
+
+      const art = artPlayerRef.current;
+      const player = art?.template?.$player as HTMLElement | undefined;
+      if (art?.setting?.show || art?.fullscreen || art?.fullscreenWeb) {
+        return;
+      }
+      if (
+        active &&
+        player?.contains(active) &&
+        active.closest(
+          '[data-tv-player-control="true"], [data-tv-player-setting="true"]'
+        )
+      ) {
+        return;
+      }
+
+      if (active?.closest('.player-undo-bar[data-open="true"]') && player) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          focusTvPlayerEntry('from-above');
+          return;
+        }
+        if (event.key === 'ArrowUp') {
+          const exitTarget = resolveTvPlayerVerticalExitTarget(
+            active,
+            'ArrowUp',
+            player
+          );
+          if (exitTarget) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            exitTarget.focus();
+            scrollTvElementIntoViewSafely(exitTarget);
+            return;
+          }
+        }
+      }
+
+      const playerBlocked = Boolean(
+        document.querySelector('[data-tv-player-blocking-overlay="true"]')
+      );
+      const next = resolveTvPlayPageFocusTarget({
+        current: active,
+        key: event.key,
+        scope: document.body,
+        player: player || null,
+        playerBlocked,
+      });
+      if (!next) {
+        if (active && active !== document.body) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          scrollTvElementIntoViewSafely(active);
+        }
+        return;
+      }
+
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (next.kind === 'player') {
+        const direction =
+          event.key === 'ArrowDown'
+            ? 'from-above'
+            : event.key === 'ArrowUp'
+            ? 'from-below'
+            : 'any';
+        focusTvPlayerEntry(direction);
+      } else {
+        next.element.focus();
+        scrollTvElementIntoViewSafely(next.element);
+      }
+    };
     const onFocusIn = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement) {
-        event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        if (event.target !== document.body) {
+          tvPlayInteractedRef.current = true;
+        }
+        scrollTvElementIntoViewSafely(event.target);
       }
     };
 
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('click', onClick, true);
     window.addEventListener('focusin', onFocusIn, true);
     return () => {
+      document.documentElement.classList.remove('tv-browse-navigation');
+      if (tvPlayInitialFocusTimerRef.current !== null) {
+        window.clearTimeout(tvPlayInitialFocusTimerRef.current);
+        tvPlayInitialFocusTimerRef.current = null;
+      }
       tvLastPlayerConfirmRef.current = null;
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('click', onClick, true);
       window.removeEventListener('focusin', onFocusIn, true);
@@ -1496,12 +1797,24 @@ function usePlayPageSession() {
   useEffect(() => {
     if (!isTvMode || loading) return;
 
-    const frame = window.requestAnimationFrame(() => {
-      if (document.activeElement === document.body) {
-        document.querySelector<HTMLElement>('[data-tv-primary]')?.focus();
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
+    const frame = window.requestAnimationFrame(claimTvPlayInitialFocus);
+    const timers = [120, 320, 700].map((delay) =>
+      window.setTimeout(claimTvPlayInitialFocus, delay)
+    );
+    const claimOnShow = () => {
+      if (document.visibilityState === 'visible') claimTvPlayInitialFocus();
+    };
+    document.addEventListener('visibilitychange', claimOnShow);
+    window.addEventListener('pageshow', claimOnShow);
+    window.addEventListener('focus', claimOnShow);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      timers.forEach((timer) => window.clearTimeout(timer));
+      document.removeEventListener('visibilitychange', claimOnShow);
+      window.removeEventListener('pageshow', claimOnShow);
+      window.removeEventListener('focus', claimOnShow);
+    };
   }, [isTvMode, loading]);
 
   const isVideoLoadingRef = useRef(true);
@@ -1799,6 +2112,20 @@ function usePlayPageSession() {
     el.classList.add('player-undo-bar');
     el.dataset.open = open ? 'true' : 'false';
     el.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if ('inert' in el) {
+      (el as HTMLElement & { inert: boolean }).inert = !open;
+    }
+    const hadFocus =
+      !open &&
+      document.activeElement instanceof Node &&
+      el.contains(document.activeElement);
+    el.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
+      button.tabIndex = open ? 0 : -1;
+      button.disabled = !open;
+    });
+    if (hadFocus && isTvModeRef.current) {
+      focusTvPlayerEntry('any');
+    }
   }
 
   /** Sync mark control + undo/feedback layers inside ArtPlayer (fullscreen-safe). */
@@ -1812,7 +2139,14 @@ function usePlayPageSession() {
     const showMark = shouldShowMarkAdControl({ undoToastVisible });
     const markEl = art.controls?.markAdSkip as HTMLElement | undefined;
     if (markEl) {
+      const hadFocus =
+        !showMark &&
+        document.activeElement instanceof Node &&
+        markEl.contains(document.activeElement);
       markEl.style.display = showMark ? '' : 'none';
+      if (hadFocus && isTvModeRef.current) {
+        focusTvPlayerEntry('from-below');
+      }
     }
     const undoEl = art.layers?.adSkipUndo as HTMLElement | undefined;
     setPlayerUndoBarOpen(undoEl, undoToastVisible);
@@ -2082,28 +2416,26 @@ function usePlayPageSession() {
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           if (!progress && !current) return;
           if (!art.fullscreen && !art.fullscreenWeb) {
-            const boundaryTarget =
+            const shouldExitUp =
               event.key === 'ArrowUp' &&
-              (progress || (!art.controls.show && current))
-                ? document.querySelector<HTMLElement>(
-                    '.ui-tv-nav [data-tv-focus-key]'
-                  )
-                : event.key === 'ArrowDown' &&
-                  (current || (!art.controls.show && progress))
-                ? Array.from(
-                    document.querySelectorAll<HTMLElement>(
-                      '.ui-player-selector [role="tab"][aria-selected="true"], .ui-player-sidebar button[title="显示选集面板"]'
-                    )
-                  ).find(
-                    (candidate) =>
-                      !candidate.closest('.hidden') &&
-                      !candidate.hasAttribute('disabled')
+              Boolean(progress || (!art.controls.show && current));
+            const shouldExitDown =
+              event.key === 'ArrowDown' &&
+              Boolean(current || (!art.controls.show && progress));
+            const exitOrigin = progress || current;
+            const boundaryTarget =
+              exitOrigin && (shouldExitUp || shouldExitDown)
+                ? resolveTvPlayerVerticalExitTarget(
+                    exitOrigin,
+                    event.key,
+                    player
                   )
                 : null;
             if (boundaryTarget) {
               event.preventDefault();
               event.stopPropagation();
               boundaryTarget.focus();
+              scrollTvElementIntoViewSafely(boundaryTarget);
               return;
             }
           }
@@ -2132,7 +2464,17 @@ function usePlayPageSession() {
           target?.focus();
           return;
         }
-        if (!art.controls.show) return;
+        if (!art.controls.show) {
+          if (!art.fullscreen && !art.fullscreenWeb && (progress || current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            art.controls.show = true;
+            const wakeTarget = progress || current;
+            wakeTarget?.focus();
+            scrollTvElementIntoViewSafely(wakeTarget);
+          }
+          return;
+        }
         if (progress) {
           event.preventDefault();
           event.stopPropagation();
@@ -8748,9 +9090,7 @@ function usePlayPageSession() {
                 zIndex: '50',
               },
               mounted: function (element: HTMLElement) {
-                element.classList.add('player-undo-bar');
-                element.dataset.open = 'false';
-                element.setAttribute('aria-hidden', 'true');
+                setPlayerUndoBarOpen(element, false);
                 const button = element.querySelector('button');
                 button?.addEventListener('click', (event) => {
                   event.stopPropagation();
@@ -8773,9 +9113,7 @@ function usePlayPageSession() {
                 zIndex: '55',
               },
               mounted: function (element: HTMLElement) {
-                element.classList.add('player-undo-bar');
-                element.dataset.open = 'false';
-                element.setAttribute('aria-hidden', 'true');
+                setPlayerUndoBarOpen(element, false);
                 const button = element.querySelector('button');
                 button?.addEventListener('click', (event) => {
                   event.stopPropagation();
@@ -8825,6 +9163,7 @@ function usePlayPageSession() {
           setVideoDuration(duration);
           syncAdSkipPlayerChrome();
           syncTvPlayerControls();
+          scheduleTvPlayInitialFocus();
         });
 
         artPlayerRef.current.on('control', () => {

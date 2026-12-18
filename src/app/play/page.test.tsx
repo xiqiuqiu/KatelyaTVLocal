@@ -169,7 +169,14 @@ jest.mock('@/components/player/InitialLoadingOverlay', () => ({
 
 jest.mock('@/components/player/PlayerHeader', () => ({
   __esModule: true,
-  default: ({ title }: { title: string }) => <div>{title}</div>,
+  default: ({ title, actions }: { title: string; actions?: ReactNode }) => (
+    <div className='ui-player-header'>
+      {title}
+      {actions ? (
+        <div className='ui-player-header-actions'>{actions}</div>
+      ) : null}
+    </div>
+  ),
 }));
 
 jest.mock('@/components/player/PlayerLoadingOverlay', () => ({
@@ -242,9 +249,14 @@ jest.mock('@/components/EpisodeSelector', () => ({
         data-episode={value}
       >
         {tvMode && (
-          <button type='button' role='tab' aria-selected='true'>
-            选集
-          </button>
+          <>
+            <button type='button' role='tab' aria-selected='true'>
+              选集
+            </button>
+            <button type='button' role='tab' aria-selected='false'>
+              线路
+            </button>
+          </>
         )}
         {availableSources.map((source) => source.source_name).join(',')}
       </div>
@@ -2398,6 +2410,199 @@ describe('PlayPage source initialization', () => {
       );
     });
     expect(episodes).toHaveFocus();
+  });
+
+  it('wakes hidden non-fullscreen player controls on horizontal remote keys', async () => {
+    mockSearchParams.set('tv', '1');
+    render(<PlayPage />);
+    await settlePlayPage();
+
+    const player = mockArtPlayerInstance;
+    const play = player?.template.$player.querySelector<HTMLElement>(
+      '.art-control-playAndPause'
+    );
+    if (!player || !play) throw new Error('play control was not created');
+    play.scrollIntoView = jest.fn();
+
+    act(() => {
+      mockArtPlayerEventHandlers.get('ready')?.();
+      play.focus();
+      player.controls.show = false;
+      play.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      );
+      jest.advanceTimersByTime(20);
+    });
+
+    expect(player.controls.show).toBe(true);
+    expect(play).toHaveFocus();
+  });
+
+  it('keeps hidden player undo bars out of TV focus navigation', async () => {
+    mockUseRealArtPlayer = true;
+    mockSearchParams.set('tv', '1');
+    render(<PlayPage />);
+    await settlePlayPage();
+
+    const player = mockArtPlayerInstance;
+    if (!player) throw new Error('real player was not created');
+    const undoButtons = Array.from(
+      player.template.$player.querySelectorAll<HTMLButtonElement>(
+        '.player-undo-bar button'
+      )
+    );
+    expect(undoButtons.length).toBeGreaterThanOrEqual(2);
+    undoButtons.forEach((button) => {
+      expect(button.tabIndex).toBe(-1);
+      expect(button.disabled).toBe(true);
+      expect(button.closest('.player-undo-bar')).toHaveAttribute(
+        'aria-hidden',
+        'true'
+      );
+    });
+  });
+
+  it('unifies TV remote navigation across nav, header actions, player viewport, toolbar, and episode panel', async () => {
+    mockSearchParams.set('tv', '1');
+    const originalScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = jest.fn();
+    const view = render(<PlayPage />);
+    try {
+      await settlePlayPage();
+
+      const player = mockArtPlayerInstance;
+      if (!player) throw new Error('player was not created');
+      const element = player.template.$player;
+      const progress = element.querySelector<HTMLElement>(
+        '.art-control-progress'
+      );
+      const play = element.querySelector<HTMLElement>(
+        '.art-control-playAndPause'
+      );
+      const fullscreenWeb = element.querySelector<HTMLElement>(
+        '.art-control-fullscreenWeb'
+      );
+      if (!progress || !play || !fullscreenWeb)
+        throw new Error('player controls were not created');
+
+      const home = screen.getByRole('link', { name: '首页' });
+      const exitTv = screen.getByRole('button', { name: '退出电视模式' });
+      const favorite = screen.getByRole('button', { name: /收藏/ });
+      const hidePanel = screen.getByTitle('隐藏选集面板');
+      const episodes = screen.getByRole('tab', { name: '选集' });
+      const sources = screen.getByRole('tab', { name: '线路' });
+
+      const setRect = (
+        el: HTMLElement,
+        left: number,
+        top: number,
+        width: number,
+        height: number
+      ) => {
+        el.getBoundingClientRect = () =>
+          ({
+            x: left,
+            y: top,
+            left,
+            top,
+            width,
+            height,
+            right: left + width,
+            bottom: top + height,
+            toJSON: () => ({}),
+          } as DOMRect);
+      };
+
+      setRect(home, 120, 20, 120, 60);
+      setRect(exitTv, 920, 100, 150, 50);
+      setRect(favorite, 1090, 100, 130, 50);
+      setRect(element, 40, 180, 1200, 540);
+      setRect(progress, 40, 640, 1200, 24);
+      setRect(play, 60, 670, 50, 40);
+      setRect(fullscreenWeb, 1170, 670, 50, 40);
+      setRect(hidePanel, 1140, 750, 100, 44);
+      setRect(episodes, 40, 810, 580, 48);
+      setRect(sources, 640, 810, 580, 48);
+
+      act(() => {
+        mockArtPlayerEventHandlers.get('ready')?.();
+      });
+
+      expect(document.documentElement).toHaveClass('tv-browse-navigation');
+
+      // Initial focus claims [data-tv-primary] after ready before user interaction.
+      act(() => {
+        jest.advanceTimersByTime(150);
+      });
+      expect(play).toHaveFocus();
+
+      // From nav (top-left) down enters the player even when controls are hidden.
+      act(() => {
+        home.focus();
+        player.controls.show = false;
+        home.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+        );
+      });
+      expect(player.controls.show).toBe(true);
+      expect(progress).toHaveFocus();
+
+      // Progress -> ArrowUp leaves to the nearest visible control above (header actions),
+      // and ArrowUp again reaches the top nav even across asymmetric horizontal positions.
+      act(() => {
+        progress.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+        );
+      });
+      expect(exitTv).toHaveFocus();
+
+      act(() => {
+        exitTv.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+        );
+      });
+      expect(favorite).toHaveFocus();
+
+      act(() => {
+        favorite.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+        );
+      });
+      expect(home).toHaveFocus();
+
+      // Leaving toolbar downward reaches aligned controls below, and ArrowUp re-enters toolbar.
+      act(() => {
+        fullscreenWeb.focus();
+        fullscreenWeb.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+        );
+      });
+      expect(hidePanel).toHaveFocus();
+
+      act(() => {
+        episodes.focus();
+        player.controls.show = false;
+        episodes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
+        );
+      });
+      expect(player.controls.show).toBe(true);
+      expect(fullscreenWeb).toHaveFocus();
+
+      // Tabs move horizontally via unified TV spatial navigation.
+      act(() => {
+        episodes.focus();
+        episodes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+        );
+      });
+      expect(sources).toHaveFocus();
+
+      view.unmount();
+      expect(document.documentElement).not.toHaveClass('tv-browse-navigation');
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScroll;
+    }
   });
 
   it.each([true, false])(

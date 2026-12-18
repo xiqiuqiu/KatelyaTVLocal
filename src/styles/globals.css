@@ -138,6 +138,12 @@
     opacity: 1;
   }
 
+  .art-video-player[data-tv-mode='true'] .art-bottom,
+  .art-video-player[data-tv-mode='true'] .art-bottom .art-controls,
+  .art-video-player[data-tv-mode='true'] .art-bottom .art-progress {
+    transition: none;
+  }
+
   .art-video-player[data-tv-mode='true']
     .art-control-progress[data-tv-player-control='true'] {
     min-height: 24px;
