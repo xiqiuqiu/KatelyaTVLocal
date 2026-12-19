@@ -2148,6 +2148,7 @@ function usePlayPageSession() {
   const handleMarkAdSkipRef = useRef<(() => void) | null>(null);
   const handleUndoAdSkipRef = useRef<(() => void) | null>(null);
   const handleUndoAutoSourceSwitchRef = useRef<(() => void) | null>(null);
+  const syncingAdSkipPlayerChromeRef = useRef(false);
 
   const clearAdSkipUndoDismissTimer = () => {
     if (adSkipUndoDismissTimerRef.current) {
@@ -2165,64 +2166,98 @@ function usePlayPageSession() {
 
   function setPlayerUndoBarOpen(
     el: HTMLElement | undefined,
-    open: boolean
-  ): void {
-    if (!el) return;
+    open: boolean,
+    options?: { restoreFocus?: boolean }
+  ): boolean {
+    if (!el) return false;
     el.classList.add('player-undo-bar');
     el.dataset.open = open ? 'true' : 'false';
     el.setAttribute('aria-hidden', open ? 'false' : 'true');
     if ('inert' in el) {
       (el as HTMLElement & { inert: boolean }).inert = !open;
     }
-    const hadFocus =
-      !open &&
-      document.activeElement instanceof Node &&
-      el.contains(document.activeElement);
+    const active = document.activeElement;
+    const hadFocus = !open && active instanceof Node && el.contains(active);
     el.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
       button.tabIndex = open ? 0 : -1;
       button.disabled = !open;
     });
-    if (hadFocus && isTvModeRef.current) {
+    if (hadFocus && active instanceof HTMLElement) {
+      active.blur();
+    }
+    if (
+      options?.restoreFocus !== false &&
+      hadFocus &&
+      isTvModeRef.current &&
+      !syncingAdSkipPlayerChromeRef.current
+    ) {
       focusTvPlayerEntry('any');
     }
+    return hadFocus;
   }
 
   /** Sync mark control + undo/feedback layers inside ArtPlayer (fullscreen-safe). */
   const syncAdSkipPlayerChrome = () => {
+    if (syncingAdSkipPlayerChromeRef.current) {
+      return;
+    }
     const art = artPlayerRef.current;
     if (!art) {
       return;
     }
-    const undoToastVisible = Boolean(adSkipUndoToastRef.current);
-    const autoSwitchUndoVisible = Boolean(autoSourceSwitchUndoToastRef.current);
-    const showMark = shouldShowMarkAdControl({ undoToastVisible });
-    const markEl = art.controls?.markAdSkip as HTMLElement | undefined;
-    if (markEl) {
-      const hadFocus =
-        !showMark &&
-        document.activeElement instanceof Node &&
-        markEl.contains(document.activeElement);
-      markEl.style.display = showMark ? '' : 'none';
-      if (hadFocus && isTvModeRef.current) {
-        focusTvPlayerEntry('from-below');
+    syncingAdSkipPlayerChromeRef.current = true;
+    try {
+      const undoToastVisible = Boolean(adSkipUndoToastRef.current);
+      const autoSwitchUndoVisible = Boolean(
+        autoSourceSwitchUndoToastRef.current
+      );
+      const showMark = shouldShowMarkAdControl({ undoToastVisible });
+      const markEl = art.controls?.markAdSkip as HTMLElement | undefined;
+      let restoreTvFocusDirection: 'from-below' | 'any' | null = null;
+      if (markEl) {
+        const active = document.activeElement;
+        const hadFocus =
+          !showMark && active instanceof Node && markEl.contains(active);
+        markEl.style.display = showMark ? '' : 'none';
+        if (hadFocus) {
+          if (active instanceof HTMLElement) {
+            active.blur();
+          }
+          restoreTvFocusDirection = 'from-below';
+        }
       }
-    }
-    const undoEl = art.layers?.adSkipUndo as HTMLElement | undefined;
-    setPlayerUndoBarOpen(undoEl, undoToastVisible);
-    const autoSwitchUndoEl = art.layers?.autoSourceSwitchUndo as
-      | HTMLElement
-      | undefined;
-    setPlayerUndoBarOpen(autoSwitchUndoEl, autoSwitchUndoVisible);
-    const feedbackEl = art.layers?.adSkipMarkFeedback as
-      | HTMLElement
-      | undefined;
-    if (feedbackEl) {
-      const message = adSkipMarkFeedbackRef.current;
-      const label = feedbackEl.querySelector('[data-ad-skip-feedback]');
-      if (label) {
-        label.textContent = message || '';
+      const undoEl = art.layers?.adSkipUndo as HTMLElement | undefined;
+      if (
+        setPlayerUndoBarOpen(undoEl, undoToastVisible, { restoreFocus: false })
+      ) {
+        restoreTvFocusDirection = restoreTvFocusDirection || 'any';
       }
-      feedbackEl.style.display = message ? 'flex' : 'none';
+      const autoSwitchUndoEl = art.layers?.autoSourceSwitchUndo as
+        | HTMLElement
+        | undefined;
+      if (
+        setPlayerUndoBarOpen(autoSwitchUndoEl, autoSwitchUndoVisible, {
+          restoreFocus: false,
+        })
+      ) {
+        restoreTvFocusDirection = restoreTvFocusDirection || 'any';
+      }
+      const feedbackEl = art.layers?.adSkipMarkFeedback as
+        | HTMLElement
+        | undefined;
+      if (feedbackEl) {
+        const message = adSkipMarkFeedbackRef.current;
+        const label = feedbackEl.querySelector('[data-ad-skip-feedback]');
+        if (label) {
+          label.textContent = message || '';
+        }
+        feedbackEl.style.display = message ? 'flex' : 'none';
+      }
+      if (restoreTvFocusDirection && isTvModeRef.current) {
+        focusTvPlayerEntry(restoreTvFocusDirection);
+      }
+    } finally {
+      syncingAdSkipPlayerChromeRef.current = false;
     }
   };
 

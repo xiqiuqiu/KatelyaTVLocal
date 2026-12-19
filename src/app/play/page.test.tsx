@@ -99,10 +99,12 @@ jest.mock('@/lib/db.client', () => ({
   deleteFavorite: jest.fn(),
   deletePlayRecordByKey: jest.fn(),
   generateStorageKey: (source: string, id: string) => `${source}+${id}`,
+  getAdSkipConfig: jest.fn().mockResolvedValue(null),
   getAllPlayRecords: jest.fn().mockResolvedValue({}),
   getPlayRecordsForContent: jest.fn(),
   requestPlayRecordsForContent: jest.fn().mockResolvedValue({}),
   isFavorited: jest.fn().mockResolvedValue(false),
+  recordAdSkipWindowConfirmation: jest.fn().mockResolvedValue(null),
   saveFavorite: jest.fn(),
   savePlayRecord: jest.fn(),
   savePlayRecordKeys: jest.fn(),
@@ -412,7 +414,23 @@ const mockProbeLoads = new Map<
 >();
 jest.mock('hls.js', () => {
   class MockHls {
-    static DefaultConfig = { loader: class TestHlsLoader {} };
+    static DefaultConfig = {
+      loader: class TestHlsLoader {
+        load(
+          _context: unknown,
+          _config: unknown,
+          _callbacks: {
+            onSuccess?: (
+              response: { data: string; url: string },
+              stats: Record<string, unknown>,
+              context: Record<string, unknown>
+            ) => void;
+          }
+        ) {
+          // overridden by CustomHlsJsLoader
+        }
+      },
+    };
     static Events = {
       FRAG_BUFFERED: 'fragBuffered',
       FRAG_LOADED: 'fragLoaded',
@@ -2829,6 +2847,142 @@ describe('PlayPage source initialization', () => {
     view.unmount();
     expect(element.isConnected).toBe(false);
   });
+
+  it.each([
+    [true, 'Enter', false],
+    [true, 'click', false],
+    [true, 'Enter', true],
+    [false, 'click', false],
+  ] as const)(
+    'marks ad skip and dismisses undo bar without re-entering syncAdSkipPlayerChrome (tvMode=%s, trigger=%s, fullscreen=%s)',
+    async (tvMode, trigger, fullscreen) => {
+      mockUseRealArtPlayer = true;
+      mockUseRealMediaAdapter = true;
+      mockHlsSupported = true;
+      if (tvMode) mockSearchParams.set('tv', '1');
+      const view = render(<PlayPage />);
+      await settlePlayPage();
+      await act(async () => {
+        jest.advanceTimersByTime(0);
+      });
+      const player = mockArtPlayerInstance;
+      if (!player?.emit) throw new Error('real player was not created');
+      const element = player.template.$player;
+      const markAdSkip = element.querySelector<HTMLElement>(
+        '.art-control-markAdSkip'
+      );
+      if (!markAdSkip) throw new Error('markAdSkip control was not created');
+      const hls = player.video.hls as
+        | {
+            config?: {
+              loader?: new (cfg: Record<string, unknown>) => {
+                load: (
+                  context: Record<string, unknown>,
+                  config: Record<string, unknown>,
+                  callbacks: {
+                    onSuccess: (
+                      response: { data: string; url: string },
+                      stats: Record<string, unknown>,
+                      context: Record<string, unknown>
+                    ) => void;
+                  }
+                ) => void;
+              };
+            };
+          }
+        | undefined;
+      const LoaderClass = hls?.config?.loader;
+      if (!LoaderClass) throw new Error('CustomHlsJsLoader was not configured');
+      const playlist = [
+        '#EXTM3U',
+        '#EXT-X-TARGETDURATION:10',
+        '#EXTINF:10,',
+        'main-1.ts',
+        '#EXT-X-DISCONTINUITY',
+        '#EXTINF:4,',
+        'short-1.ts',
+        '#EXT-X-DISCONTINUITY',
+        '#EXTINF:10,',
+        'main-2.ts',
+        '#EXT-X-ENDLIST',
+      ].join('\n');
+      const loader = new LoaderClass({});
+      const callbacks = { onSuccess: jest.fn() };
+      loader.load(
+        { type: 'level', url: 'https://example.com/detail.m3u8' },
+        {},
+        callbacks
+      );
+      HTMLElement.prototype.scrollIntoView = jest.fn();
+      try {
+        await act(async () => {
+          callbacks.onSuccess(
+            { data: playlist, url: 'https://example.com/detail.m3u8' },
+            {},
+            { type: 'level', url: 'https://example.com/detail.m3u8' }
+          );
+          await Promise.resolve();
+          player.emit?.('ready');
+          if (fullscreen) player.fullscreenWeb = true;
+          player.video.currentTime = 12;
+          jest.advanceTimersByTime(20);
+        });
+        await act(async () => {
+          markAdSkip.focus();
+          if (trigger === 'click') {
+            markAdSkip.dispatchEvent(
+              new MouseEvent('click', { bubbles: true, detail: 1 })
+            );
+          } else {
+            markAdSkip.dispatchEvent(
+              new KeyboardEvent('keydown', {
+                key: 'Enter',
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+          }
+          await Promise.resolve();
+          jest.advanceTimersByTime(50);
+        });
+
+        expect(markAdSkip.style.display).toBe('none');
+        const undoButton = element.querySelector<HTMLButtonElement>(
+          '.player-undo-bar[data-open="true"] button[aria-label="撤销广告跳过并恢复播放位置"]'
+        );
+        expect(undoButton).not.toBeNull();
+        if (tvMode) {
+          expect(document.activeElement).not.toBe(markAdSkip);
+          expect(
+            element.querySelector('.art-control-playAndPause')
+          ).toHaveFocus();
+        }
+
+        if (tvMode && fullscreen && undoButton) {
+          await act(async () => {
+            undoButton.focus();
+            undoButton.click();
+            await Promise.resolve();
+            jest.advanceTimersByTime(50);
+          });
+          expect(undoButton.closest('.player-undo-bar')).toHaveAttribute(
+            'data-open',
+            'false'
+          );
+          expect(markAdSkip.style.display).toBe('');
+          expect(document.activeElement).not.toBe(undoButton);
+          expect(
+            element.querySelector('.art-control-playAndPause')
+          ).toHaveFocus();
+        }
+      } finally {
+        act(() => {
+          player.fullscreenWeb = false;
+        });
+        view.unmount();
+      }
+    }
+  );
 
   it.each(
     [
