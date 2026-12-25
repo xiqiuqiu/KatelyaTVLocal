@@ -354,6 +354,7 @@ function DoubanPageClient() {
                 }
               }}
               className='flex justify-center mt-12 py-8'
+              data-tv-focus-band='true'
             >
               {tvMode ? (
                 <button

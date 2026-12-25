@@ -553,7 +553,7 @@ function DiscoverPageClient() {
         )}
 
         {tvMode && hasMore && !loading && !disabled ? (
-          <div className='ui-discovery-more'>
+          <div className='ui-discovery-more' data-tv-focus-band='true'>
             <button
               className='ui-secondary-button'
               disabled={loadingMore}

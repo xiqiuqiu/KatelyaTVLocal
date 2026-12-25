@@ -314,7 +314,7 @@ function HomeFavorites({
               )}
           </PosterGrid>
           {!favoritesLoading && hasMoreFavorites ? (
-            <div className='flex justify-center pt-2'>
+            <div className='flex justify-center pt-2' data-tv-focus-band='true'>
               <button
                 type='button'
                 className='ui-secondary-button'

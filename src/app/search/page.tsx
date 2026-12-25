@@ -301,7 +301,7 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
             })}
       </PosterGrid>
       {hasMoreResults ? (
-        <div className='flex justify-center'>
+        <div className='flex justify-center' data-tv-focus-band='true'>
           <button
             type='button'
             onClick={() =>

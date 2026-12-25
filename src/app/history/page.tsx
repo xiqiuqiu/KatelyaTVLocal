@@ -327,7 +327,7 @@ function HistoryEntries({
             </section>
           ))}
           {hasMore ? (
-            <div className='flex justify-center pt-2'>
+            <div className='flex justify-center pt-2' data-tv-focus-band='true'>
               <button
                 className='ui-secondary-button'
                 onClick={onLoadMore}

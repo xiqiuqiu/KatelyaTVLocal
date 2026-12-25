@@ -71,6 +71,7 @@ export default function HomeHero({
   testSession = false,
 }: HomeHeroProps) {
   const surfaceRef = useRef<HTMLElement>(null);
+  const playLinkRef = useRef<HTMLAnchorElement>(null);
   const playbackPreparation = usePlaybackPreparation();
   const tmdb = useTmdbHero(recommendations);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -241,6 +242,12 @@ export default function HomeHero({
     });
   };
 
+  const handleStageClick = (event: MouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest('a, button')) return;
+    playLinkRef.current?.focus();
+    playLinkRef.current?.click();
+  };
+
   return (
     <section
       aria-label='为你推荐'
@@ -253,7 +260,11 @@ export default function HomeHero({
       onMouseLeave={() => setPaused(false)}
       ref={surfaceRef}
     >
-      <div className='ui-home-feature-stage'>
+      <div
+        className='ui-home-feature-stage'
+        data-tv-focus-band='true'
+        onClick={handleStageClick}
+      >
         <div className='ui-home-feature-art' aria-hidden>
           {slideImages.map(({ backdrop, poster }, index) => {
             const src = backdrop || poster;
@@ -313,6 +324,7 @@ export default function HomeHero({
                 data-tv-primary={tvMode || undefined}
                 href={playHref}
                 onClick={handlePlay}
+                ref={playLinkRef}
                 className='ui-home-feature-cta'
               >
                 <Play aria-hidden className='h-4 w-4 fill-current' />

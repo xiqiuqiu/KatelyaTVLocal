@@ -218,6 +218,81 @@ describe('TV interaction baseline', () => {
     ).toBe(navHistory);
   });
 
+  it('never skips a full-width TV focus band such as HomeHero when moving vertically from any column', () => {
+    const makeEl = <T extends HTMLElement>(
+      tag: string,
+      rect: { left: number; top: number; width: number; height: number }
+    ) => {
+      const el = document.createElement(tag) as T;
+      el.getBoundingClientRect = () =>
+        ({
+          x: rect.left,
+          y: rect.top,
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          right: rect.left + rect.width,
+          bottom: rect.top + rect.height,
+          toJSON: () => ({}),
+        } as DOMRect);
+      return el;
+    };
+
+    const navSearch = makeEl<HTMLAnchorElement>('a', {
+      left: 760,
+      top: 40,
+      width: 120,
+      height: 64,
+    });
+    const heroBand = makeEl<HTMLDivElement>('div', {
+      left: 64,
+      top: 136,
+      width: 1280,
+      height: 296,
+    });
+    heroBand.dataset.tvFocusBand = 'true';
+    const heroPlay = makeEl<HTMLAnchorElement>('a', {
+      left: 96,
+      top: 344,
+      width: 160,
+      height: 64,
+    });
+    heroPlay.dataset.tvPrimary = 'true';
+    const heroNext = makeEl<HTMLButtonElement>('button', {
+      left: 360,
+      top: 344,
+      width: 64,
+      height: 64,
+    });
+    heroBand.append(heroPlay, heroNext);
+
+    const lowerCardRight = makeEl<HTMLButtonElement>('button', {
+      left: 720,
+      top: 520,
+      width: 240,
+      height: 160,
+    });
+
+    const candidates = [navSearch, heroPlay, heroNext, lowerCardRight];
+
+    expect(
+      resolveTvBrowseFocusTarget({
+        current: navSearch,
+        candidates,
+        key: 'ArrowDown',
+      })
+    ).toBe(heroPlay);
+
+    expect(
+      resolveTvBrowseFocusTarget({
+        current: lowerCardRight,
+        candidates,
+        key: 'ArrowUp',
+      })
+    ).toBe(heroPlay);
+  });
+
   it('rejects hidden, inert, disabled, and negative-tabindex elements as TV focus candidates', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

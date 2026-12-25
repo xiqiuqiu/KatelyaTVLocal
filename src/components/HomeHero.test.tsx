@@ -227,6 +227,21 @@ describe('HomeHero TMDB layout', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '立即播放' })).toBeInTheDocument();
   });
+
+  it('marks the hero stage as a TV focus band and opens playback when clicking the banner surface', async () => {
+    mockStartPlaybackPreparation.mockReset();
+    const { container } = render(
+      <HomeHero recommendations={[recommendation]} tvMode />
+    );
+    await screen.findByRole('heading', { name: recommendation.item.title });
+
+    const stage = container.querySelector('.ui-home-feature-stage');
+    expect(stage).toHaveAttribute('data-tv-focus-band', 'true');
+
+    fireEvent.click(stage as HTMLElement);
+    expect(mockStartPlaybackPreparation).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('link', { name: '立即播放' })).toHaveFocus();
+  });
 });
 
 describe('HomeHero playback preparation', () => {
