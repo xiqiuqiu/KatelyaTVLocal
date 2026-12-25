@@ -1,14 +1,12 @@
 'use client';
 
-import { Menu, MessageSquareText, Search, Tv, User } from 'lucide-react';
+import { Menu, MessageSquareText, Search, User } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { getRuntimeCurrentUser } from '@/lib/auth';
-import { buildTvModeHref } from '@/lib/tv-interaction';
-import { isTvModeSupportedRoute } from '@/lib/ui/settings';
 
 import { useSite } from './SiteProvider';
 import { ThemeToggle } from './ThemeToggle';
@@ -18,7 +16,6 @@ interface TopSearchBarProps {
   onToggleSidebar?: () => void;
   onOpenMenu?: () => void;
   menuOpen?: boolean;
-  modeHref?: string;
 }
 
 const TopSearchBar = ({
@@ -26,16 +23,12 @@ const TopSearchBar = ({
   onToggleSidebar,
   onOpenMenu,
   menuOpen = false,
-  modeHref,
 }: TopSearchBarProps) => {
   const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
   const { siteName } = useSite();
   const [query, setQuery] = useState('');
   const [username, setUsername] = useState<string | null>(null);
-  const currentHref = modeHref || `${pathname}?${searchParams.toString()}`;
-  const canEnterTvMode = isTvModeSupportedRoute(pathname);
 
   useEffect(() => {
     setQuery(searchParams.get('q') ?? '');
@@ -117,17 +110,6 @@ const TopSearchBar = ({
           </button>
         </form>
         <div className='flex shrink-0 items-center gap-1'>
-          {canEnterTvMode && (
-            <Link
-              href={buildTvModeHref(currentHref, true)}
-              className='ui-topbar-pill'
-              aria-label='进入电视模式'
-              title='进入电视模式'
-            >
-              <Tv aria-hidden className='h-4 w-4 shrink-0' />
-              <span className='hidden lg:inline'>电视模式</span>
-            </Link>
-          )}
           <ThemeToggle />
           <button
             type='button'

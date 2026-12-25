@@ -294,37 +294,6 @@ export class DbManager {
     }
   }
 
-  // ---------- 跳过配置 ----------
-  async getSkipConfig(userName: string, key: string): Promise<any> {
-    if (typeof (this.storage as any).getSkipConfig === 'function') {
-      return (this.storage as any).getSkipConfig(userName, key);
-    }
-    return null;
-  }
-
-  async saveSkipConfig(
-    userName: string,
-    key: string,
-    config: any
-  ): Promise<void> {
-    if (typeof (this.storage as any).setSkipConfig === 'function') {
-      await (this.storage as any).setSkipConfig(userName, key, config);
-    }
-  }
-
-  async getAllSkipConfigs(userName: string): Promise<{ [key: string]: any }> {
-    if (typeof (this.storage as any).getAllSkipConfigs === 'function') {
-      return (this.storage as any).getAllSkipConfigs(userName);
-    }
-    return {};
-  }
-
-  async deleteSkipConfig(userName: string, key: string): Promise<void> {
-    if (typeof (this.storage as any).deleteSkipConfig === 'function') {
-      await (this.storage as any).deleteSkipConfig(userName, key);
-    }
-  }
-
   // ---------- Ad Skip Window ----------
   async getAdSkipConfig(key: string): Promise<any> {
     if (typeof (this.storage as any).getAdSkipConfig === 'function') {

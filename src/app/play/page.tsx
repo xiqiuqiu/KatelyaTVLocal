@@ -186,7 +186,6 @@ import {
   SourceSelectionScore,
 } from '@/lib/source-selection';
 import {
-  buildTvModeHref,
   getTvSeekTime,
   isTvDirectionalKey,
   isTvFocusableElement,
@@ -248,7 +247,6 @@ import PlayFavoriteButton from '@/components/player/PlayFavoriteButton';
 import { usePlayFavorite } from '@/components/player/usePlayFavorite';
 import { usePlayProgressPersistOnUnload } from '@/components/player/usePlayProgressPersistOnUnload';
 import PlayRecommendations from '@/components/PlayRecommendations';
-import SkipController from '@/components/SkipController';
 import Surface from '@/components/ui/Surface';
 
 export const runtime = 'edge';
@@ -747,12 +745,16 @@ function PlayPageHeading({
 }: {
   session: Extract<ReturnType<typeof usePlayPageSession>, { phase: 'ready' }>;
 }) {
+  const resolvedYear = session.detail?.year || session.videoYear || null;
+  const categoryLabel =
+    session.detail?.type_name?.trim() || session.detail?.class?.trim() || null;
   const subtitleItems = [
     session.totalEpisodes > 1
       ? `第 ${session.currentEpisodeIndex + 1} 集`
       : null,
     session.detail?.source_name || null,
-    session.detail?.year || session.videoYear || null,
+    resolvedYear && resolvedYear !== 'unknown' ? resolvedYear : null,
+    categoryLabel,
   ].filter((item): item is string => Boolean(item));
 
   return (
@@ -761,23 +763,21 @@ function PlayPageHeading({
       subtitleItems={subtitleItems}
       actions={
         <>
-          <button
-            type='button'
-            aria-pressed={session.isTvMode}
-            onClick={() => {
-              session.router.replace(
-                buildTvModeHref(window.location.href, !session.isTvMode),
-                { scroll: false }
-              );
-            }}
-            className='ui-secondary-button'
-          >
-            {session.isTvMode ? '退出电视模式' : '电视模式'}
-          </button>
           <PlayFavoriteButton
             favorited={session.favorited}
             onToggle={session.handleToggleFavorite}
           />
+          {session.isEpisodeSelectorCollapsed && (
+            <button
+              data-episode-sidebar-expand='true'
+              onClick={() => session.setIsEpisodeSelectorCollapsed(false)}
+              className='ui-secondary-button'
+              title={session.totalEpisodes > 1 ? '展开面板' : '展开线路'}
+              type='button'
+            >
+              {session.totalEpisodes > 1 ? '展开面板' : '展开线路'}
+            </button>
+          )}
         </>
       }
     />
@@ -797,32 +797,24 @@ function PlayVideoSurface({
           source.id === session.currentId) ||
         !source.episodes[session.currentEpisodeIndex]
     );
+  const showPlayerLoadingOverlay =
+    session.isVideoLoading &&
+    !session.inPlayerFailure &&
+    !session.startupPresentation;
   return (
     <Surface
       variant='plain'
       className='min-w-0 self-start overflow-hidden bg-black'
     >
-      <div className='relative aspect-video w-full overflow-hidden'>
+      <div
+        className='relative aspect-video w-full overflow-hidden'
+        data-player-loading-overlay={showPlayerLoadingOverlay || undefined}
+      >
         <div
           data-playback-preparation-target
           ref={session.artRef}
           className='play-page-player h-full w-full overflow-hidden rounded-ui-md bg-black'
         ></div>
-
-        {/* 跳过片头片尾控制器 */}
-        {session.currentSource && session.currentId && session.videoTitle && (
-          <SkipController
-            source={session.currentSource}
-            id={session.currentId}
-            title={session.videoTitle}
-            artPlayerRef={session.artPlayerRef}
-            playerBindingKey={session.videoUrl}
-            duration={session.videoDuration}
-            isSettingMode={session.isSkipSettingMode}
-            onSettingModeChange={session.setIsSkipSettingMode}
-            onNextEpisode={session.handleNextEpisode}
-          />
-        )}
 
         {session.adSkipMarkFeedback && (
           <div className='pointer-events-none absolute inset-x-0 bottom-14 z-40 flex justify-center px-3 md:bottom-16'>
@@ -912,14 +904,12 @@ function PlayVideoSurface({
         )}
 
         {/* 换源加载蒙层 */}
-        {session.isVideoLoading &&
-          !session.inPlayerFailure &&
-          !session.startupPresentation && (
-            <PlayerLoadingOverlay
-              stage={session.videoLoadingStage}
-              sourceSwitchProgress={session.sourceSwitchProgress}
-            />
-          )}
+        {showPlayerLoadingOverlay && (
+          <PlayerLoadingOverlay
+            stage={session.videoLoadingStage}
+            sourceSwitchProgress={session.sourceSwitchProgress}
+          />
+        )}
 
         {session.playbackDebugEnabled && (
           <div className='absolute bottom-3 right-3 z-30 text-xs text-amber-50'>
@@ -1002,97 +992,43 @@ function PlayEpisodeColumn({
   session: Extract<ReturnType<typeof usePlayPageSession>, { phase: 'ready' }>;
 }) {
   return (
-    <PlayerSidebar
-      className={`min-w-0 ${
-        session.isTvMode ? 'w-full' : 'xl:sticky xl:top-24 xl:self-start'
-      }`}
-    >
+    <PlayerSidebar className='min-w-0 w-full'>
       <div className='mb-4 flex items-center justify-between gap-3'>
         <div>
           <h2 className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
             {session.totalEpisodes > 1 ? '选集与线路' : '播放线路'}
           </h2>
         </div>
-        {!session.isEpisodeSelectorCollapsed && (
-          <button
-            onClick={() =>
-              session.setIsEpisodeSelectorCollapsed(
-                !session.isEpisodeSelectorCollapsed
-              )
-            }
-            className='ui-secondary-button'
-            title='收起面板'
-            type='button'
-          >
-            收起面板
-          </button>
-        )}
-      </div>
-
-      <div
-        className={`${session.isEpisodeSelectorCollapsed ? 'hidden' : 'block'}`}
-      >
-        <EpisodeSelector
-          activeTab={session.episodeSelectorTab}
-          onTabChange={session.setEpisodeSelectorTab}
-          tvMode={session.isTvMode}
-          totalEpisodes={session.totalEpisodes}
-          value={session.currentEpisodeIndex + 1}
-          onChange={session.handleEpisodeChange}
-          onSourceChange={session.handleStartupManualSource}
-          currentSource={
-            session.startupPresentation ? '' : session.currentSource
-          }
-          currentId={session.startupPresentation ? '' : session.currentId}
-          currentPlaybackVerified={session.currentPlaybackVerified}
-          videoTitle={session.searchTitle || session.videoTitle}
-          availableSources={session.availableSources}
-          sourceSearchLoading={session.sourceSearchLoading}
-          sourceSearchError={session.sourceSearchError}
-          precomputedVideoInfo={session.precomputedVideoInfo}
-          precomputedSourceStatuses={session.precomputedSourceStatuses}
-          sourceSelectionScores={session.sourceSelectionScores}
-        />
-      </div>
-
-      {session.isEpisodeSelectorCollapsed && (
         <button
-          data-episode-sidebar-expand='true'
-          onClick={() => session.setIsEpisodeSelectorCollapsed(false)}
-          className='ui-secondary-button w-full'
-          title={session.totalEpisodes > 1 ? '展开面板' : '展开线路'}
+          onClick={() => session.setIsEpisodeSelectorCollapsed(true)}
+          className='ui-secondary-button'
+          title='收起面板'
           type='button'
         >
-          {session.totalEpisodes > 1 ? '展开面板' : '展开线路'}
+          收起面板
         </button>
-      )}
-    </PlayerSidebar>
-  );
-}
+      </div>
 
-function PlayPageExtras({
-  session,
-}: {
-  session: Extract<ReturnType<typeof usePlayPageSession>, { phase: 'ready' }>;
-}) {
-  if (session.isTvMode) return null;
-  return (
-    <>
-      <PlayDetailSection
-        cover={session.videoCover || session.detail?.poster}
-        detail={session.detail}
-        title={session.videoTitle}
-        year={session.videoYear}
+      <EpisodeSelector
+        activeTab={session.episodeSelectorTab}
+        onTabChange={session.setEpisodeSelectorTab}
+        tvMode={session.isTvMode}
+        totalEpisodes={session.totalEpisodes}
+        value={session.currentEpisodeIndex + 1}
+        onChange={session.handleEpisodeChange}
+        onSourceChange={session.handleStartupManualSource}
+        currentSource={session.startupPresentation ? '' : session.currentSource}
+        currentId={session.startupPresentation ? '' : session.currentId}
+        currentPlaybackVerified={session.currentPlaybackVerified}
+        videoTitle={session.searchTitle || session.videoTitle}
+        availableSources={session.availableSources}
+        sourceSearchLoading={session.sourceSearchLoading}
+        sourceSearchError={session.sourceSearchError}
+        precomputedVideoInfo={session.precomputedVideoInfo}
+        precomputedSourceStatuses={session.precomputedSourceStatuses}
+        sourceSelectionScores={session.sourceSelectionScores}
       />
-      <PlayRecommendations
-        doubanId={session.detail?.douban_id}
-        excludeTitle={session.videoTitle}
-        preferCategory={
-          session.detail ? classifySearchResult(session.detail) : 'movie'
-        }
-        vodClass={session.detail?.class}
-      />
-    </>
+    </PlayerSidebar>
   );
 }
 
@@ -1101,21 +1037,57 @@ function PlayReadyView({
 }: {
   session: Extract<ReturnType<typeof usePlayPageSession>, { phase: 'ready' }>;
 }) {
+  const showDetailSection =
+    !session.isTvMode && Boolean(session.detail?.desc?.trim());
+  const isTwoColumn = !session.isTvMode && !session.isEpisodeSelectorCollapsed;
+
   return (
     <PageLayout activePath='/play' tvMode={session.isTvMode}>
       <div className={session.isTvMode ? 'space-y-4' : 'space-y-6'}>
-        <PlayPageHeading session={session} />
         <div
           className={`grid gap-6 ${
-            session.isTvMode
-              ? 'grid-cols-1'
-              : 'xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_360px]'
+            isTwoColumn
+              ? 'xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start 2xl:grid-cols-[minmax(0,1fr)_360px]'
+              : 'grid-cols-1'
           }`}
         >
-          <PlayVideoSurface session={session} />
-          <PlayEpisodeColumn session={session} />
+          <div className='min-w-0 space-y-5 xl:col-start-1 xl:row-start-1'>
+            <PlayVideoSurface session={session} />
+            <PlayPageHeading session={session} />
+          </div>
+          <div
+            className={
+              session.isEpisodeSelectorCollapsed
+                ? 'hidden'
+                : session.isTvMode
+                ? 'min-w-0'
+                : 'min-w-0 xl:sticky xl:top-20 xl:col-start-2 xl:row-span-2 xl:row-start-1'
+            }
+          >
+            <PlayEpisodeColumn session={session} />
+          </div>
+          {showDetailSection && (
+            <div className='min-w-0 xl:col-start-1 xl:row-start-2'>
+              <PlayDetailSection
+                cover={session.videoCover || session.detail?.poster}
+                detail={session.detail}
+                title={session.videoTitle}
+                year={session.videoYear}
+                hideHeader
+              />
+            </div>
+          )}
         </div>
-        <PlayPageExtras session={session} />
+        {!session.isTvMode && (
+          <PlayRecommendations
+            doubanId={session.detail?.douban_id}
+            excludeTitle={session.videoTitle}
+            preferCategory={
+              session.detail ? classifySearchResult(session.detail) : 'movie'
+            }
+            vodClass={session.detail?.class}
+          />
+        )}
       </div>
     </PageLayout>
   );
@@ -1591,7 +1563,7 @@ function usePlayPageSession() {
     return (
       Array.from(
         document.querySelectorAll<HTMLElement>(
-          '.ui-player-selector [role="tab"][aria-selected="true"], .ui-player-selector .ui-player-source-grid button, .ui-player-sidebar button[data-episode-sidebar-expand="true"]'
+          '.ui-player-selector [role="tab"][aria-selected="true"], .ui-player-selector .ui-player-source-grid button, button[data-episode-sidebar-expand="true"]'
         )
       ).find(
         (candidate) =>
@@ -2115,8 +2087,6 @@ function usePlayPageSession() {
     currentPlayTimeRef.current = 0;
   };
 
-  // 跳过设置状态
-  const [isSkipSettingMode, setIsSkipSettingMode] = useState<boolean>(false);
   const castStatusRef = useRef<CastStatus>('idle');
   // 可撤销自动跳过提示（#36）：短时展示，一键恢复到窗口起点
   const [adSkipUndoToast, setAdSkipUndoToast] = useState<{
@@ -9745,7 +9715,6 @@ function usePlayPageSession() {
     setEpisodeSelectorTab,
     handleOpenRecoveryPanel,
     handleRetryPlayback,
-    isSkipSettingMode,
     isTvMode,
     isVideoLoading,
     playbackDebugCollapsed,
@@ -9759,7 +9728,6 @@ function usePlayPageSession() {
     searchTitle,
     setInPlayerFailure,
     setIsEpisodeSelectorCollapsed,
-    setIsSkipSettingMode,
     setPlaybackDebugCollapsed,
     sourceSelectionScores,
     totalEpisodes,

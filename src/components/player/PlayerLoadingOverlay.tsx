@@ -18,23 +18,16 @@ export default function PlayerLoadingOverlay({
   return (
     <div
       role='status'
-      className='absolute inset-0 z-[500] flex items-center justify-center rounded-ui-md bg-[rgb(var(--ui-bg)/0.78)] px-4'
+      className='absolute inset-0 z-[500] flex flex-col items-center justify-center gap-3 rounded-ui-md bg-black/75 px-4 text-center text-white'
     >
-      <div className='w-full max-w-sm rounded-ui-md bg-[rgb(var(--ui-surface))] px-6 py-5 text-center'>
-        <div className='mx-auto flex h-16 w-16 items-center justify-center rounded-ui-md bg-[rgb(var(--ui-surface-strong))]'>
-          <LoadingRing className='h-9 w-9' />
-        </div>
-
-        <div className='mt-4 space-y-1.5'>
-          <p className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
-            {title}
+      <LoadingRing className='h-8 w-8' />
+      <div className='space-y-1'>
+        <p className='text-base font-medium text-white'>{title}</p>
+        {sourceSwitchProgress ? (
+          <p className='text-sm text-white/70'>
+            {`当前线路：${sourceSwitchProgress.sourceName}`}
           </p>
-          {sourceSwitchProgress ? (
-            <p className='text-sm text-[rgb(var(--ui-text-muted))]'>
-              {`当前线路：${sourceSwitchProgress.sourceName}`}
-            </p>
-          ) : null}
-        </div>
+        ) : null}
       </div>
     </div>
   );

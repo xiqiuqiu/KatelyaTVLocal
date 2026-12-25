@@ -26,24 +26,6 @@ export interface PlayRecord {
   route_id?: string;
 }
 
-// 片头片尾数据结构
-export interface SkipSegment {
-  id?: string; // 稳定标识，旧数据迁移后补齐
-  start: number; // 开始时间（秒）
-  end: number; // 结束时间（秒）
-  type: 'opening' | 'ending'; // 片头或片尾
-  title?: string; // 可选的描述
-}
-
-// 剧集跳过配置
-export interface EpisodeSkipConfig {
-  source: string; // 资源站标识
-  id: string; // 剧集ID
-  title: string; // 剧集标题
-  segments: SkipSegment[]; // 跳过片段列表
-  updated_time: number; // 最后更新时间
-}
-
 // 收藏数据结构
 export interface Favorite {
   source_name: string;
@@ -141,21 +123,6 @@ export interface IStorage {
   touchAiFindSavedRecord(userName: string, id: string): Promise<void>;
   deleteAiFindSavedRecord(userName: string, id: string): Promise<void>;
   clearAiFindSavedRecords(userName: string): Promise<void>;
-
-  // 片头片尾跳过配置相关
-  getSkipConfig(
-    userName: string,
-    key: string
-  ): Promise<EpisodeSkipConfig | null>;
-  setSkipConfig(
-    userName: string,
-    key: string,
-    config: EpisodeSkipConfig
-  ): Promise<void>;
-  getAllSkipConfigs(
-    userName: string
-  ): Promise<{ [key: string]: EpisodeSkipConfig }>;
-  deleteSkipConfig(userName: string, key: string): Promise<void>;
 
   // Ad Skip Window（同部署共享；localstorage 模式在客户端降级为自用）
   getAdSkipConfig(key: string): Promise<EpisodeAdSkipConfig | null>;

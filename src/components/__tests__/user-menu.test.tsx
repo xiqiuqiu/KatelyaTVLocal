@@ -239,9 +239,10 @@ describe('UserMenu', () => {
       within(dialog).getByRole('link', { name: '播放历史' })
     ).toHaveAttribute('href', '/history?tv=1');
     fireEvent.click(within(dialog).getByRole('button', { name: '外观与设备' }));
-    expect(
-      within(dialog).getByRole('link', { name: '退出电视模式' })
-    ).toHaveAttribute('href', '/search?q=test&tv=0');
+    const tvToggleLink = within(dialog).getByRole('link', {
+      name: '退出电视模式',
+    });
+    expect(tvToggleLink).toHaveAttribute('href', '/search?q=test&tv=0');
     expect(within(dialog).queryByText('管理面板')).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: '账号与安全' }));
     const last = within(dialog).getByRole('button', { name: '退出登录' });

@@ -312,6 +312,10 @@
   padding: 24px 16px calc(88px + env(safe-area-inset-bottom));
 }
 
+.ui-shell-content[data-play='true'] {
+  padding-top: 12px;
+}
+
 .ui-home-content {
   display: grid;
   min-width: 0;
@@ -494,6 +498,10 @@
 
   .ui-shell-content {
     padding: 32px 32px 48px;
+  }
+
+  .ui-shell-content[data-play='true'] {
+    padding-top: 16px;
   }
 
   .ui-home-catalog {
@@ -1119,13 +1127,19 @@
 
 .ui-player-header,
 .ui-play-loading-header {
-  padding-block: 8px 24px;
+  padding-block: 4px 16px;
   border-bottom: 1px solid rgb(var(--ui-border));
 }
 
 /* ArtPlayer 内联设置主题色；展示层覆盖以沿用站点强调色。 */
 .play-page-player .art-video-player {
   --art-theme: rgb(var(--ui-accent)) !important;
+}
+
+/* 统一加载态：PlayerLoadingOverlay 展示期间隐藏 ArtPlayer 内置转圈，避免双圈重叠。 */
+[data-player-loading-overlay='true'] .play-page-player .art-loading {
+  opacity: 0 !important;
+  visibility: hidden !important;
 }
 
 .ui-player-sidebar h2 {

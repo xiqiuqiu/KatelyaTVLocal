@@ -18,7 +18,6 @@ import {
   AiFindSavedRecord,
   AiFindSavedRecordSummary,
   EpisodeAdSkipConfig,
-  EpisodeSkipConfig,
   Favorite,
   IStorage,
   PlayRecord,
@@ -379,57 +378,6 @@ export class KvrocksStorage implements IStorage {
     await withRetry(() =>
       this.client.del(this.aiFindSavedRecordsKey(userName))
     );
-  }
-
-  // ---------- 片头片尾跳过配置 ----------
-  private skipConfigKey(userName: string, key: string) {
-    return `u:${userName}:skip_config:${key}`;
-  }
-
-  async getSkipConfig(
-    userName: string,
-    key: string
-  ): Promise<EpisodeSkipConfig | null> {
-    const val = await withRetry(() =>
-      this.client.get(this.skipConfigKey(userName, key))
-    );
-    return val ? (JSON.parse(val) as EpisodeSkipConfig) : null;
-  }
-
-  async setSkipConfig(
-    userName: string,
-    key: string,
-    config: EpisodeSkipConfig
-  ): Promise<void> {
-    await withRetry(() =>
-      this.client.set(this.skipConfigKey(userName, key), JSON.stringify(config))
-    );
-  }
-
-  async deleteSkipConfig(userName: string, key: string): Promise<void> {
-    await withRetry(() => this.client.del(this.skipConfigKey(userName, key)));
-  }
-
-  async getAllSkipConfigs(
-    userName: string
-  ): Promise<Record<string, EpisodeSkipConfig>> {
-    const pattern = `u:${userName}:skip_config:*`;
-    const keys = await withRetry(() => this.client.keys(pattern));
-    const result: Record<string, EpisodeSkipConfig> = {};
-
-    if (keys.length === 0) return result;
-
-    const values = await withRetry(() => this.client.mGet(keys));
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      const value = values[i];
-      if (value) {
-        const configKey = key.replace(`u:${userName}:skip_config:`, '');
-        result[configKey] = JSON.parse(value) as EpisodeSkipConfig;
-      }
-    }
-
-    return result;
   }
 
   // ---------- Ad Skip Window（同部署共享） ----------

@@ -15,7 +15,6 @@ import {
   AiFindSavedRecord,
   AiFindSavedRecordSummary,
   EpisodeAdSkipConfig,
-  EpisodeSkipConfig,
   Favorite,
   IStorage,
   PlayRecord,
@@ -363,76 +362,6 @@ export class LocalStorage implements IStorage {
   async clearAiFindSavedRecords(userName: string): Promise<void> {
     if (typeof window === 'undefined') return;
     localStorage.removeItem(this.getAiFindSavedRecordsKey(userName));
-  }
-
-  // ---------- 跳过配置 ----------
-  async getSkipConfig(
-    userName: string,
-    key: string
-  ): Promise<EpisodeSkipConfig | null> {
-    if (typeof window === 'undefined') return null;
-
-    try {
-      const storageKey = this.getStorageKey('skipconfig', userName, key);
-      const data = localStorage.getItem(storageKey);
-      return data ? JSON.parse(data) : null;
-    } catch (error) {
-      console.error('Error getting skip config:', error);
-      return null;
-    }
-  }
-
-  async setSkipConfig(
-    userName: string,
-    key: string,
-    config: EpisodeSkipConfig
-  ): Promise<void> {
-    if (typeof window === 'undefined') return;
-
-    try {
-      const storageKey = this.getStorageKey('skipconfig', userName, key);
-      localStorage.setItem(storageKey, JSON.stringify(config));
-    } catch (error) {
-      console.error('Error setting skip config:', error);
-    }
-  }
-
-  async getAllSkipConfigs(
-    userName: string
-  ): Promise<{ [key: string]: EpisodeSkipConfig }> {
-    if (typeof window === 'undefined') return {};
-
-    try {
-      const prefix = this.getStorageKey('skipconfig', userName);
-      const configs: { [key: string]: EpisodeSkipConfig } = {};
-
-      for (let i = 0; i < localStorage.length; i++) {
-        const storageKey = localStorage.key(i);
-        if (storageKey && storageKey.startsWith(prefix + '_')) {
-          const key = storageKey.replace(prefix + '_', '');
-          const data = localStorage.getItem(storageKey);
-          if (data) {
-            configs[key] = JSON.parse(data);
-          }
-        }
-      }
-
-      return configs;
-    } catch (error) {
-      console.error('Error getting all skip configs:', error);
-      return {};
-    }
-  }
-
-  async deleteSkipConfig(userName: string, key: string): Promise<void> {
-    if (typeof window === 'undefined') return;
-
-    try {
-      const storageKey = this.getStorageKey('skipconfig', userName, key);
-      localStorage.removeItem(storageKey);
-    } catch (error) {
-      console.error('Error deleting skip config:', error);
-    }
   }
 
   // ---------- Ad Skip Window（浏览器自用；与 db.client 共用同一 bag key） ----------

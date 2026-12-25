@@ -453,10 +453,10 @@ describe('TV browse interaction', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(screen.getByRole('button', { name: '搜索' })).toHaveFocus();
     expect(input).toHaveAttribute('readonly');
-    expect(screen.getByRole('link', { name: '退出电视模式' })).toHaveAttribute(
-      'href',
-      '/search?q=test&tv=0'
-    );
+    expect(
+      screen.queryByRole('link', { name: '退出电视模式' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '搜索' })).toHaveAttribute(
       'href',
       '/search?tv=1'

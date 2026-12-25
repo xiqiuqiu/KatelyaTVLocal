@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { isTvBrowser, TV_MODE_PREFERENCE_COOKIE } from '@/lib/tv-interaction';
+import { isTvModeSupportedRoute } from '@/lib/ui/settings';
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -37,14 +38,29 @@ export async function middleware(request: NextRequest) {
 
 function handleTvMode(request: NextRequest): NextResponse {
   const { pathname, searchParams } = request.nextUrl;
-  if (
-    !['/', '/search', '/history', '/play'].includes(pathname) ||
-    (pathname === '/' && searchParams.get('tab') === 'favorites') ||
-    searchParams.has('tv') ||
-    request.cookies.get(TV_MODE_PREFERENCE_COOKIE)?.value === 'web' ||
-    !isTvBrowser(request.headers.get('user-agent') || '')
-  )
+  if (searchParams.has('tv')) {
     return NextResponse.next();
+  }
+
+  const preference = request.cookies.get(TV_MODE_PREFERENCE_COOKIE)?.value;
+  if (preference === 'web') {
+    return NextResponse.next();
+  }
+
+  const shouldEnterByPreference =
+    preference === 'tv' &&
+    isTvModeSupportedRoute(pathname) &&
+    pathname !== '/admin';
+
+  const shouldEnterByDevice =
+    !preference &&
+    ['/', '/search', '/history', '/play'].includes(pathname) &&
+    !(pathname === '/' && searchParams.get('tab') === 'favorites') &&
+    isTvBrowser(request.headers.get('user-agent') || '');
+
+  if (!shouldEnterByPreference && !shouldEnterByDevice) {
+    return NextResponse.next();
+  }
 
   const target = request.nextUrl.clone();
   target.searchParams.set('tv', '1');
