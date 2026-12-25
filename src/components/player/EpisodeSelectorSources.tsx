@@ -9,6 +9,7 @@ import { getSourceStatusDescription, getSourceStatusLabel } from '@/lib/utils';
 interface EpisodeSelectorSourcesProps {
   tvMode?: boolean;
   totalEpisodes?: number;
+  currentEpisodeNumber?: number;
   sourceSearchLoading: boolean;
   sourceSearchError: string | null;
   sourceAvailabilityList: SourceAvailabilityItem[];
@@ -31,10 +32,15 @@ const currentChipClass =
 
 function getStatusClassName(
   effectiveSourceStatus: SourceAvailabilityItem['effectiveStatus'],
-  missingEpisode: boolean
+  missingEpisode: boolean,
+  sessionFailed = false
 ): string {
   if (missingEpisode || effectiveSourceStatus?.kind === 'unavailable') {
     return 'rounded bg-[rgb(var(--ui-critical)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-critical))] ring-1 ring-[rgb(var(--ui-critical)/0.38)]';
+  }
+
+  if (sessionFailed) {
+    return 'rounded bg-[rgb(var(--ui-accent-warm)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgb(var(--ui-accent-warm)/0.38)]';
   }
 
   if (effectiveSourceStatus?.kind === 'probing') {
@@ -55,6 +61,7 @@ function getStatusClassName(
 const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
   tvMode = false,
   totalEpisodes,
+  currentEpisodeNumber,
   sourceSearchLoading,
   sourceSearchError,
   sourceAvailabilityList,
@@ -142,6 +149,13 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
               const playbackVerified =
                 isCurrentSource && currentPlaybackVerified;
               const missingEpisode = !availability.episode.exists;
+              const sessionFailed = Boolean(
+                availability.sessionFailed &&
+                  !playbackVerified &&
+                  !missingEpisode &&
+                  availability.effectiveStatus?.kind !== 'unavailable' &&
+                  availability.effectiveStatus?.kind !== 'probing'
+              );
               const effectiveSourceStatus = playbackVerified
                 ? { kind: 'playable' as const }
                 : availability.effectiveStatus;
@@ -149,7 +163,11 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
               const statusLabel = playbackVerified
                 ? '已验证可播'
                 : missingEpisode
-                ? '缺少当前集'
+                ? currentEpisodeNumber && currentEpisodeNumber > 0
+                  ? `缺第 ${currentEpisodeNumber} 集`
+                  : '缺少当前集'
+                : sessionFailed
+                ? '本集失败（可重试）'
                 : effectiveSourceStatus
                 ? getSourceStatusLabel(effectiveSourceStatus)
                 : '待检测';
@@ -171,7 +189,8 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
 
               const statusClassName = getStatusClassName(
                 playbackVerified ? { kind: 'direct' } : effectiveSourceStatus,
-                !playbackVerified && missingEpisode
+                !playbackVerified && missingEpisode,
+                sessionFailed
               );
 
               const sourceStatusText =

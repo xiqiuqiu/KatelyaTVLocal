@@ -11,6 +11,7 @@ import React, {
   useState,
 } from 'react';
 
+import type { PlaybackProbeCoordinator } from '@/lib/playback-probe-coordinator';
 import { buildSourceAvailabilityList } from '@/lib/source-availability/index';
 import { fetchSourcePreferencesInBatches } from '@/lib/source-preference-client';
 import {
@@ -170,6 +171,15 @@ interface EpisodeSelectorProps {
   precomputedSourceStatuses?: Map<string, SourceStatus>;
   /** 预计算的播放源评分，用于线路面板排序 */
   sourceSelectionScores?: Map<string, SourceSelectionScore>;
+  /** 统一临界窗口探测调度器（Exp 2A Arm C） */
+  probeCoordinator?: PlaybackProbeCoordinator;
+  /** 本会话中当前集播放失败过的线路（Decision 5A） */
+  sessionFailedSourceKeys?: Set<string>;
+  /** 将面板探测结果回传给播放页与 PlaybackSession */
+  onProbeOutcome?: (update: {
+    statuses?: Map<string, SourceStatus>;
+    videoInfo?: Map<string, SourceVideoInfo>;
+  }) => void;
 }
 
 /**
@@ -193,6 +203,9 @@ function useEpisodeSelectorState({
   precomputedVideoInfo,
   precomputedSourceStatuses,
   sourceSelectionScores,
+  probeCoordinator,
+  sessionFailedSourceKeys,
+  onProbeOutcome,
 }: EpisodeSelectorProps) {
   const router = useRouter();
   const pageCount = Math.ceil(totalEpisodes / episodesPerPage);
@@ -223,6 +236,11 @@ function useEpisodeSelectorState({
   const sourceStatusMapRef = useRef<Map<string, SourceStatus>>(new Map());
   const sourcePreferenceProbeKeyRef = useRef<string>('');
   const sourcePreferenceFreshProbeKeyRef = useRef<string>('');
+  const manualProbeAbortRef = useRef<AbortController | null>(null);
+  const onProbeOutcomeRef = useRef(onProbeOutcome);
+  useEffect(() => {
+    onProbeOutcomeRef.current = onProbeOutcome;
+  }, [onProbeOutcome]);
   const episodeGenerationRef = useRef(0);
   const episodeScope = JSON.stringify(
     availableSources.map(({ source, id, episodes }) => [
@@ -235,11 +253,15 @@ function useEpisodeSelectorState({
   useLayoutEffect(() => {
     sourcePreferenceProbeKeyRef.current = '';
     sourcePreferenceFreshProbeKeyRef.current = '';
+    manualProbeAbortRef.current?.abort();
+    manualProbeAbortRef.current = null;
     setVideoInfoMap(new Map());
     setSourceStatusMap(new Map());
     setAttemptedSources(new Set());
     return () => {
       episodeGenerationRef.current += 1;
+      manualProbeAbortRef.current?.abort();
+      manualProbeAbortRef.current = null;
     };
   }, [episodeScope, value]);
 
@@ -469,17 +491,56 @@ function useEpisodeSelectorState({
         return getBackendRescuedStatus(sourceKey, knownStatus) || knownStatus;
       }
 
-      const serverProbeResult =
-        knownStatus?.kind === 'direct'
-          ? {
-              kind: 'direct' as const,
-              reason: knownStatus.reason || '初始化检测通过',
-              domain: knownStatus.domain || rememberedStatus?.domain || null,
-            }
-          : await probeSourcePlayback(episodeUrl);
+      manualProbeAbortRef.current?.abort();
+      const manualController = new AbortController();
+      manualProbeAbortRef.current = manualController;
 
-      if (generation !== episodeGenerationRef.current)
-        return createSourceStatus('idle');
+      const runManualProbeTask = <T,>(
+        task: (signal: AbortSignal) => Promise<T>,
+        idSuffix: string
+      ): Promise<T> => {
+        if (probeCoordinator) {
+          return probeCoordinator.scheduleUrgent(({ signal }) => task(signal), {
+            id: `selector-manual-${idSuffix}-${sourceKey}`,
+            signal: manualController.signal,
+          });
+        }
+        return task(manualController.signal);
+      };
+
+      const isManualProbeStale = () =>
+        manualController.signal.aborted ||
+        generation !== episodeGenerationRef.current;
+
+      let serverProbeResult: Awaited<ReturnType<typeof probeSourcePlayback>>;
+      if (knownStatus?.kind === 'direct') {
+        serverProbeResult = {
+          kind: 'direct' as const,
+          reason: knownStatus.reason || '初始化检测通过',
+          domain: knownStatus.domain || rememberedStatus?.domain || null,
+        };
+      } else {
+        try {
+          serverProbeResult = await runManualProbeTask(
+            (signal) => probeSourcePlayback(episodeUrl, { signal }),
+            'server'
+          );
+        } catch (error) {
+          if (
+            isManualProbeStale() ||
+            (error instanceof Error && error.name === 'AbortError')
+          ) {
+            return createSourceStatus('idle');
+          }
+          serverProbeResult = {
+            kind: 'unavailable',
+            reason: error instanceof Error ? error.message : '服务端探测失败',
+            domain: rememberedStatus?.domain || null,
+          };
+        }
+      }
+
+      if (isManualProbeStale()) return createSourceStatus('idle');
 
       if (serverProbeResult.kind === 'unavailable') {
         const unavailableInfo: SourceVideoInfo = {
@@ -501,6 +562,10 @@ function useEpisodeSelectorState({
         setSourceStatusMap((prev) =>
           new Map(prev).set(sourceKey, unavailableStatus)
         );
+        onProbeOutcomeRef.current?.({
+          statuses: new Map([[sourceKey, unavailableStatus]]),
+          videoInfo: new Map([[sourceKey, unavailableInfo]]),
+        });
         rememberSourcePlaybackQuality(
           sourceKey,
           unavailableStatus.domain || null,
@@ -530,9 +595,11 @@ function useEpisodeSelectorState({
       });
 
       try {
-        const result = await getVideoResolutionFromM3u8(episodeUrl);
-        if (generation !== episodeGenerationRef.current)
-          return createSourceStatus('idle');
+        const result = await runManualProbeTask(
+          (signal) => getVideoResolutionFromM3u8(episodeUrl, { signal }),
+          'm3u8'
+        );
+        if (isManualProbeStale()) return createSourceStatus('idle');
         const existing = videoInfoMapRef.current.get(sourceKey);
         const browserInfo =
           result.browserSpeedUnmeasured && existing?.speedSource === 'backend'
@@ -554,6 +621,10 @@ function useEpisodeSelectorState({
           setSourceStatusMap((prev) =>
             new Map(prev).set(sourceKey, retainedStatus)
           );
+          onProbeOutcomeRef.current?.({
+            statuses: new Map([[sourceKey, retainedStatus]]),
+            videoInfo: new Map([[sourceKey, browserInfo]]),
+          });
           return retainedStatus;
         }
 
@@ -566,6 +637,10 @@ function useEpisodeSelectorState({
         setSourceStatusMap((prev) =>
           new Map(prev).set(sourceKey, directStatus)
         );
+        onProbeOutcomeRef.current?.({
+          statuses: new Map([[sourceKey, directStatus]]),
+          videoInfo: new Map([[sourceKey, browserInfo]]),
+        });
         rememberSourcePlaybackQuality(sourceKey, directStatus.domain || null, {
           mode: 'direct',
           episodeUrl,
@@ -576,8 +651,12 @@ function useEpisodeSelectorState({
         });
         return directStatus;
       } catch (error) {
-        if (generation !== episodeGenerationRef.current)
+        if (
+          isManualProbeStale() ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
           return createSourceStatus('idle');
+        }
         if (error instanceof SourceSpeedProbeTimeoutError) {
           const latestStatus = sourceStatusMapRef.current.get(sourceKey);
           const status =
@@ -597,6 +676,10 @@ function useEpisodeSelectorState({
             new Map(prev).set(sourceKey, retainedStatus)
           );
           setVideoInfoMap((prev) => new Map(prev).set(sourceKey, info));
+          onProbeOutcomeRef.current?.({
+            statuses: new Map([[sourceKey, retainedStatus]]),
+            videoInfo: new Map([[sourceKey, info]]),
+          });
           return retainedStatus;
         }
         const failureReason =
@@ -625,6 +708,10 @@ function useEpisodeSelectorState({
         setSourceStatusMap((prev) =>
           new Map(prev).set(sourceKey, playableStatus)
         );
+        onProbeOutcomeRef.current?.({
+          statuses: new Map([[sourceKey, playableStatus]]),
+          videoInfo: new Map([[sourceKey, unavailableInfo]]),
+        });
         rememberSourcePlaybackQuality(
           sourceKey,
           playableStatus.domain || null,
@@ -638,7 +725,7 @@ function useEpisodeSelectorState({
         return playableStatus;
       }
     },
-    [getBackendRescuedStatus, value]
+    [getBackendRescuedStatus, probeCoordinator, value]
   );
 
   const handleSourceCardClick = useCallback(
@@ -653,6 +740,7 @@ function useEpisodeSelectorState({
         currentEpisodeIndex,
         statuses: sourceStatusMapRef.current,
         measured: videoInfoMapRef.current,
+        sessionFailedSourceKeys,
       })[0];
 
       if (availability.manualSwitch.mode === 'probe-first') {
@@ -664,6 +752,7 @@ function useEpisodeSelectorState({
           currentEpisodeIndex,
           statuses: new Map(sourceStatusMapRef.current).set(sourceKey, status),
           measured: videoInfoMapRef.current,
+          sessionFailedSourceKeys,
         })[0];
       }
 
@@ -673,7 +762,13 @@ function useEpisodeSelectorState({
 
       onSourceChange?.(source.source, source.id, source.title);
     },
-    [currentSourceKey, onSourceChange, probeSourceDirectPlayback, value]
+    [
+      currentSourceKey,
+      onSourceChange,
+      probeSourceDirectPlayback,
+      sessionFailedSourceKeys,
+      value,
+    ]
   );
 
   useEffect(() => {
@@ -759,9 +854,29 @@ function useEpisodeSelectorState({
     sourcePreferenceProbeKeyRef.current = requestKey;
 
     let cancelled = false;
+    const effectController = new AbortController();
     const generation = episodeGenerationRef.current;
     const stillCurrent = () =>
-      !cancelled && generation === episodeGenerationRef.current;
+      !cancelled &&
+      !effectController.signal.aborted &&
+      generation === episodeGenerationRef.current;
+
+    const runCoordinatedBackground = <T,>(
+      task: (signal: AbortSignal) => Promise<T>,
+      id: string
+    ): Promise<T> => {
+      if (probeCoordinator) {
+        return probeCoordinator.scheduleBackground(
+          ({ signal }) => task(signal),
+          {
+            id,
+            signal: effectController.signal,
+            requeueOnPreempt: true,
+          }
+        );
+      }
+      return task(effectController.signal);
+    };
 
     const probeFallbackSources = async (targetSourceKeys?: Set<string>) => {
       const fallbackSources = targetSourceKeys
@@ -769,70 +884,74 @@ function useEpisodeSelectorState({
             targetSourceKeys.has(getSourceIdentityKey(source.source, source.id))
           )
         : uncoveredSources;
-      const concurrency = 6;
-      let currentIndex = 0;
 
-      const runWorker = async () => {
-        while (stillCurrent() && currentIndex < fallbackSources.length) {
-          const source = fallbackSources[currentIndex];
-          currentIndex += 1;
-          const sourceKey = getSourceIdentityKey(source.source, source.id);
-          const knownStatus = getKnownSourceStatus(sourceKey);
-          if (!canReplaceSourceStatus(knownStatus)) {
-            continue;
-          }
+      for (const source of fallbackSources) {
+        if (!stillCurrent()) {
+          return;
+        }
+        const sourceKey = getSourceIdentityKey(source.source, source.id);
+        const knownStatus = getKnownSourceStatus(sourceKey);
+        if (!canReplaceSourceStatus(knownStatus)) {
+          continue;
+        }
 
-          const episodeUrl = source.episodes?.[value - 1];
+        const episodeUrl = source.episodes?.[value - 1];
 
-          if (!episodeUrl) {
-            setSourceStatusMap((prev) => {
-              const previousStatus = prev.get(sourceKey);
-              if (!canReplaceSourceStatus(previousStatus)) {
-                return prev;
-              }
-
-              return new Map(prev).set(
-                sourceKey,
-                createSourceStatus('unavailable', {
-                  reason: '该播放源没有可用剧集',
-                })
-              );
-            });
-            continue;
-          }
-
-          const probeResult = await probeSourcePlayback(episodeUrl);
-          if (!stillCurrent()) {
-            return;
-          }
-
+        if (!episodeUrl) {
+          const missingStatus = createSourceStatus('unavailable', {
+            reason: '该播放源没有可用剧集',
+          });
           setSourceStatusMap((prev) => {
             const previousStatus = prev.get(sourceKey);
             if (!canReplaceSourceStatus(previousStatus)) {
               return prev;
             }
 
-            return new Map(prev).set(
-              sourceKey,
-              createSourceStatus(probeResult.kind, {
-                reason: probeResult.reason,
-                playbackMode:
-                  probeResult.kind === 'unavailable'
-                    ? undefined
-                    : probeResult.kind,
-                domain: probeResult.domain || null,
-              })
-            );
+            return new Map(prev).set(sourceKey, missingStatus);
           });
+          onProbeOutcomeRef.current?.({
+            statuses: new Map([[sourceKey, missingStatus]]),
+          });
+          continue;
         }
-      };
 
-      await Promise.all(
-        Array.from(
-          { length: Math.min(concurrency, fallbackSources.length) },
-          () => runWorker()
-        )
-      );
+        let probeResult: Awaited<ReturnType<typeof probeSourcePlayback>>;
+        try {
+          probeResult = await runCoordinatedBackground(
+            (signal) => probeSourcePlayback(episodeUrl, { signal }),
+            `selector-fallback-${sourceKey}`
+          );
+        } catch (error) {
+          if (
+            !stillCurrent() ||
+            (error instanceof Error && error.name === 'AbortError')
+          ) {
+            return;
+          }
+          continue;
+        }
+        if (!stillCurrent()) {
+          return;
+        }
+
+        const nextStatus = createSourceStatus(probeResult.kind, {
+          reason: probeResult.reason,
+          playbackMode:
+            probeResult.kind === 'unavailable' ? undefined : probeResult.kind,
+          domain: probeResult.domain || null,
+        });
+        setSourceStatusMap((prev) => {
+          const previousStatus = prev.get(sourceKey);
+          if (!canReplaceSourceStatus(previousStatus)) {
+            return prev;
+          }
+
+          return new Map(prev).set(sourceKey, nextStatus);
+        });
+        onProbeOutcomeRef.current?.({
+          statuses: new Map([[sourceKey, nextStatus]]),
+        });
+      }
     };
 
     const mergePreferenceResults = (
@@ -840,6 +959,9 @@ function useEpisodeSelectorState({
         ReturnType<typeof fetchSourcePreferencesInBatches>
       >['results']
     ) => {
+      const outcomeStatuses = new Map<string, SourceStatus>();
+      const outcomeVideoInfo = new Map<string, SourceVideoInfo>();
+
       setVideoInfoMap((prev) => {
         const next = new Map(prev);
 
@@ -854,12 +976,11 @@ function useEpisodeSelectorState({
             return;
           }
 
-          next.set(
-            result.sourceKey,
-            previous?.browserSpeedUnmeasured
-              ? markBrowserSpeedUnmeasured(measured)
-              : measured
-          );
+          const mergedInfo = previous?.browserSpeedUnmeasured
+            ? markBrowserSpeedUnmeasured(measured)
+            : measured;
+          next.set(result.sourceKey, mergedInfo);
+          outcomeVideoInfo.set(result.sourceKey, mergedInfo);
         });
 
         return next;
@@ -883,13 +1004,15 @@ function useEpisodeSelectorState({
               ? localStatus
               : precomputedStatus || localStatus;
           if (result.kind === 'unknown') {
-            next.set(result.sourceKey, {
+            const unknownStatus: SourceStatus = {
               ...(previousStatus?.kind === 'probing'
                 ? createSourceStatus('idle')
                 : previousStatus || createSourceStatus('idle')),
               rankScore: result.rankScore,
               rankingSource: result.rankingSource,
-            });
+            };
+            next.set(result.sourceKey, unknownStatus);
+            outcomeStatuses.set(result.sourceKey, unknownStatus);
             return;
           }
           if (isBrowserSourceMeasurement(previousStatus?.measured)) {
@@ -904,14 +1027,24 @@ function useEpisodeSelectorState({
             return;
           }
 
-          next.set(
-            result.sourceKey,
-            createRescuedSourceStatus(previousStatus, result, measured)
+          const rescuedStatus = createRescuedSourceStatus(
+            previousStatus,
+            result,
+            measured
           );
+          next.set(result.sourceKey, rescuedStatus);
+          outcomeStatuses.set(result.sourceKey, rescuedStatus);
         });
 
         return next;
       });
+
+      if (outcomeStatuses.size > 0 || outcomeVideoInfo.size > 0) {
+        onProbeOutcomeRef.current?.({
+          ...(outcomeStatuses.size > 0 ? { statuses: outcomeStatuses } : {}),
+          ...(outcomeVideoInfo.size > 0 ? { videoInfo: outcomeVideoInfo } : {}),
+        });
+      }
     };
 
     const requestFreshMetricsForVisibleSources = async (
@@ -1008,12 +1141,15 @@ function useEpisodeSelectorState({
       });
 
       try {
-        const preferenceData = await fetchSourcePreferencesInBatches(
-          visibleSources,
-          {
-            allowLiveProbeFallback: false,
-            includeFreshProbeMetrics: true,
-          }
+        const preferenceData = await runCoordinatedBackground(
+          (signal) =>
+            fetchSourcePreferencesInBatches(visibleSources, {
+              allowLiveProbeFallback: false,
+              includeFreshProbeMetrics: true,
+              background: true,
+              signal,
+            }),
+          `selector-fresh-${value}`
         );
         if (stillCurrent()) {
           mergePreferenceResults(preferenceData.results);
@@ -1046,10 +1182,16 @@ function useEpisodeSelectorState({
             });
             sourcePreferenceFreshProbeKeyRef.current = '';
 
-            void fetchSourcePreferencesInBatches(missingVisibleSources, {
-              allowLiveProbeFallback: false,
-              includeFreshProbeMetrics: true,
-            })
+            void runCoordinatedBackground(
+              (signal) =>
+                fetchSourcePreferencesInBatches(missingVisibleSources, {
+                  allowLiveProbeFallback: false,
+                  includeFreshProbeMetrics: true,
+                  background: true,
+                  signal,
+                }),
+              `selector-fresh-retry-${value}`
+            )
               .then((retryPreferenceData) => {
                 if (stillCurrent()) {
                   mergePreferenceResults(retryPreferenceData.results);
@@ -1066,9 +1208,15 @@ function useEpisodeSelectorState({
       }
     };
 
-    void fetchSourcePreferencesInBatches(requestSources, {
-      allowLiveProbeFallback: true,
-    })
+    void runCoordinatedBackground(
+      (signal) =>
+        fetchSourcePreferencesInBatches(requestSources, {
+          allowLiveProbeFallback: true,
+          background: true,
+          signal,
+        }),
+      `selector-pref-${value}`
+    )
       .then((preferenceData) => {
         if (!stillCurrent()) {
           return;
@@ -1089,14 +1237,20 @@ function useEpisodeSelectorState({
 
         void requestFreshMetricsForVisibleSources(preferenceData.results);
       })
-      .catch(() => {
-        if (!stillCurrent()) return;
+      .catch((error) => {
+        if (
+          !stillCurrent() ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
+          return;
+        }
         sourcePreferenceProbeKeyRef.current = '';
         void probeFallbackSources();
       });
 
     return () => {
       cancelled = true;
+      effectController.abort();
     };
   }, [
     activeTab,
@@ -1109,6 +1263,7 @@ function useEpisodeSelectorState({
     getBackendRescuedStatus,
     precomputedSourceStatuses,
     precomputedVideoInfo,
+    probeCoordinator,
     sourceSelectionScores,
     value,
   ]);
@@ -1148,6 +1303,7 @@ function useEpisodeSelectorState({
     statuses: displaySourceStatusMap,
     measured: displayVideoInfoMap,
     sourceSelectionScores,
+    sessionFailedSourceKeys,
   });
 
   const handleSearchMismatchClick = () => {
@@ -1265,6 +1421,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
         <EpisodeSelectorSources
           tvMode={tvMode}
           totalEpisodes={totalEpisodes}
+          currentEpisodeNumber={value}
           sourceSearchLoading={sourceSearchLoading}
           sourceSearchError={sourceSearchError}
           sourceAvailabilityList={sourceAvailabilityList}
