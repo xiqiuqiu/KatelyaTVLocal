@@ -250,6 +250,8 @@ describe('EpisodeSelector playback sidebar controls', () => {
     );
     expect(mockedFetchSourcePreferencesInBatches.mock.calls[0][1]).toEqual({
       allowLiveProbeFallback: true,
+      background: true,
+      signal: expect.any(AbortSignal),
     });
     expect(mockedFetchSourcePreferencesInBatches.mock.calls[0][0]).toHaveLength(
       45
@@ -297,7 +299,8 @@ describe('EpisodeSelector playback sidebar controls', () => {
       ).toBeGreaterThanOrEqual(4);
     });
     expect(mockedProbeSourcePlayback).toHaveBeenCalledWith(
-      'https://example.com/4.m3u8'
+      'https://example.com/4.m3u8',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
   });
 
@@ -345,12 +348,14 @@ describe('EpisodeSelector playback sidebar controls', () => {
 
     await waitFor(() => {
       expect(mockedProbeSourcePlayback).toHaveBeenCalledWith(
-        'https://example.com/1.m3u8'
+        'https://example.com/1.m3u8',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
 
     expect(mockedProbeSourcePlayback).not.toHaveBeenCalledWith(
-      'https://example.com/0.m3u8'
+      'https://example.com/0.m3u8',
+      expect.anything()
     );
   });
 
@@ -399,7 +404,8 @@ describe('EpisodeSelector playback sidebar controls', () => {
 
     await waitFor(() => {
       expect(mockedProbeSourcePlayback).toHaveBeenCalledWith(
-        'https://example.com/1.m3u8'
+        'https://example.com/1.m3u8',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
   });
@@ -944,6 +950,8 @@ describe('EpisodeSelector playback sidebar controls', () => {
     expect(mockedFetchSourcePreferencesInBatches.mock.calls[1][1]).toEqual({
       allowLiveProbeFallback: false,
       includeFreshProbeMetrics: true,
+      background: true,
+      signal: expect.any(AbortSignal),
     });
     expect(screen.getByText('后端 3.0 MB/s · 180ms')).toBeInTheDocument();
 
@@ -1293,10 +1301,12 @@ describe('EpisodeSelector playback sidebar controls', () => {
 
     await waitFor(() => {
       expect(mockedProbeSourcePlayback).toHaveBeenCalledWith(
-        'https://manual-probe.test.invalid/b.m3u8'
+        'https://manual-probe.test.invalid/b.m3u8',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
       expect(mockedGetVideoResolutionFromM3u8).toHaveBeenCalledWith(
-        'https://manual-probe.test.invalid/b.m3u8'
+        'https://manual-probe.test.invalid/b.m3u8',
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
     expect(handleSourceChange).toHaveBeenCalledWith(

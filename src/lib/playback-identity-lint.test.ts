@@ -17,7 +17,7 @@ const config = {
 };
 const page = readFileSync(join(__dirname, '../app/play/page.tsx'), 'utf8');
 const start = page.indexOf('m3u8: function');
-const end = page.indexOf('if (video.hls)', start);
+const end = page.indexOf('mountHlsStream(', start);
 const binding = page.slice(start, end);
 const lint = (code: string) =>
   linter.verify(code, config, {
