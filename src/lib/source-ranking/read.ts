@@ -185,85 +185,80 @@ export async function readLatestSourceRanks(
 
   const placeholders = buildPlaceholders(sourceKeys.length);
   const cutoffTime = now - SNAPSHOT_LOOKBACK_MS;
-  const snapshotRows =
-    (
-      await db
-        .prepare(
-          `SELECT
-             source_key AS sourceKey,
-             playback_domain AS playbackDomain,
-             final_score AS finalScore,
-             success_rate AS successRate,
-             direct_rate AS directRate,
-             proxy_rate AS proxyRate,
-             unavailable_rate AS unavailableRate,
-             updated_at AS updatedAt
-           FROM source_rank_snapshots
-           WHERE window_key = ?
-             AND updated_at >= ?
-             AND source_key IN (${placeholders})
-             AND (
-               unavailable_rate < 100 OR EXISTS (
-                 SELECT 1
-                 FROM source_probe_results AS probe
-                 JOIN source_probe_runs AS run ON run.id = probe.run_id
-                 WHERE probe.source_key = source_rank_snapshots.source_key
-                   AND source_rank_snapshots.updated_at BETWEEN run.started_at AND run.finished_at
-               )
+  const [snapshotQuery, probeQuery, feedbackQuery] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+           source_key AS sourceKey,
+           playback_domain AS playbackDomain,
+           final_score AS finalScore,
+           success_rate AS successRate,
+           direct_rate AS directRate,
+           proxy_rate AS proxyRate,
+           unavailable_rate AS unavailableRate,
+           updated_at AS updatedAt
+         FROM source_rank_snapshots
+         WHERE window_key = ?
+           AND updated_at >= ?
+           AND source_key IN (${placeholders})
+           AND (
+             unavailable_rate < 100 OR EXISTS (
+               SELECT 1
+               FROM source_probe_results AS probe
+               JOIN source_probe_runs AS run ON run.id = probe.run_id
+               WHERE probe.source_key = source_rank_snapshots.source_key
+                 AND source_rank_snapshots.updated_at BETWEEN run.started_at AND run.finished_at
              )
-           ORDER BY final_score DESC, updated_at DESC`
-        )
-        .bind(windowKey, cutoffTime, ...sourceKeys)
-        .all<SourceRankSnapshotRow>()
-    ).results || [];
+           )
+         ORDER BY final_score DESC, updated_at DESC`
+      )
+      .bind(windowKey, cutoffTime, ...sourceKeys)
+      .all<SourceRankSnapshotRow>(),
+    db
+      .prepare(
+        `SELECT
+           source_key AS sourceKey,
+           playback_domain AS domain,
+           probe_kind AS kind,
+           probe_reason AS reason,
+           probe_time_ms AS probeTimeMs,
+           resolution_label AS resolutionLabel,
+           first_segment_latency_ms AS firstSegmentLatencyMs,
+           first_segment_speed_kbps AS firstSegmentSpeedKbps,
+           measured_at AS measuredAt
+         FROM source_probe_results
+         WHERE source_key IN (${placeholders})
+           AND measured_at >= ?
+         ORDER BY measured_at DESC`
+      )
+      .bind(...sourceKeys, cutoffTime)
+      .all<SourceProbeRow>(),
+    db
+      .prepare(
+        `SELECT
+           source_key AS sourceKey,
+           playback_domain AS playbackDomain,
+           startup_success AS startupSuccess,
+           startup_time_ms AS startupTimeMs,
+           browser_quality AS browserQuality,
+           browser_ping_ms AS browserPingMs,
+           browser_speed_label AS browserSpeedLabel,
+           session_error AS sessionError,
+           recorded_at AS recordedAt
+         FROM playback_feedback_events
+         WHERE source_key IN (${placeholders})
+           AND recorded_at >= ?
+           AND playback_mode = 'direct'
+           AND switched_to_proxy = 0
+         ORDER BY recorded_at DESC`
+      )
+      .bind(...sourceKeys, cutoffTime)
+      .all<PlaybackFeedbackRow>(),
+  ]);
 
-  const probeRows =
-    (
-      await db
-        .prepare(
-          `SELECT
-             source_key AS sourceKey,
-             playback_domain AS domain,
-             probe_kind AS kind,
-             probe_reason AS reason,
-             probe_time_ms AS probeTimeMs,
-             resolution_label AS resolutionLabel,
-             first_segment_latency_ms AS firstSegmentLatencyMs,
-             first_segment_speed_kbps AS firstSegmentSpeedKbps,
-             measured_at AS measuredAt
-           FROM source_probe_results
-           WHERE source_key IN (${placeholders})
-             AND measured_at >= ?
-           ORDER BY measured_at DESC`
-        )
-        .bind(...sourceKeys, cutoffTime)
-        .all<SourceProbeRow>()
-    ).results || [];
-
-  const feedbackRows =
-    (
-      await db
-        .prepare(
-          `SELECT
-             source_key AS sourceKey,
-             playback_domain AS playbackDomain,
-             startup_success AS startupSuccess,
-             startup_time_ms AS startupTimeMs,
-             browser_quality AS browserQuality,
-             browser_ping_ms AS browserPingMs,
-             browser_speed_label AS browserSpeedLabel,
-             session_error AS sessionError,
-             recorded_at AS recordedAt
-           FROM playback_feedback_events
-           WHERE source_key IN (${placeholders})
-             AND recorded_at >= ?
-             AND playback_mode = 'direct'
-             AND switched_to_proxy = 0
-           ORDER BY recorded_at DESC`
-        )
-        .bind(...sourceKeys, cutoffTime)
-        .all<PlaybackFeedbackRow>()
-    ).results || [];
+  const snapshotRows = snapshotQuery.results || [];
+  const probeRows = probeQuery.results || [];
+  const feedbackRows = feedbackQuery.results || [];
 
   const latestProbeByKey = dedupeLatestByKey(probeRows);
   const latestAnyFeedbackByKey = dedupeLatestByKey(feedbackRows);

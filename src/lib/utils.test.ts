@@ -297,6 +297,51 @@ describe('source status behavior', () => {
     }
   );
 
+  it('forwards AbortSignal to fetch and stops immediately without trying fallback endpoints', async () => {
+    window.RUNTIME_CONFIG = {
+      SOURCE_PROBE: 'https://worker.example.com/api/source-probe?url=',
+    };
+    const controller = new AbortController();
+    const fetchMock = jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const pending = probeSourcePlayback(
+      'https://media.example.com/20250508/demo/index.m3u8',
+      { signal: controller.signal }
+    );
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  });
+
+  it('rejects immediately when probeSourcePlayback receives a pre-aborted AbortSignal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      probeSourcePlayback(
+        'https://media.example.com/20250508/demo/index.m3u8',
+        controller.signal
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('adds bounded card image options to proxied image URLs', () => {
     window.RUNTIME_CONFIG = {
       IMAGE_PROXY: '/api/image-proxy?url=',

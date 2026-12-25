@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable no-console */
 /**
  * Playback thermal / main-thread risk probe (diagnosing-bugs Phase 1 loop).
  *
@@ -15,17 +16,16 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 
 const PLAY_PAGE = path.join(root, 'src/app/play/page.tsx');
-const SKIP_CONTROLLER = path.join(root, 'src/components/SkipController.tsx');
 
-/** Mobile-safe HLS.js buffer budget (bytes / seconds). Above → RED. */
-const MAX_SAFE_BUFFER_SIZE = 40 * 1000 * 1000; // 40MB
+/** Mobile-safe HLS.js buffer budget (Decision 6A: <=30s forward/back, <=30MB). Above → RED. */
+const MAX_SAFE_BUFFER_SIZE = 30 * 1000 * 1000; // 30MB
 const MAX_SAFE_BUFFER_LENGTH_S = 30;
 const MAX_SAFE_BACK_BUFFER_S = 30;
 /** More than one ArtPlayer timeupdate registration site → fan-out risk. */
@@ -45,28 +45,49 @@ function countMatches(source, pattern) {
   return (source.match(re) || []).length;
 }
 
-function extractNumberAfter(source, label) {
-  const re = new RegExp(`${label}\\s*:\\s*([\\d.*\\s]+)`);
+function evalSimpleNumericExpr(expr) {
+  const cleaned = expr.replace(/_/g, '').trim();
+  if (!/^[\d.*\s/+()-]+$/.test(cleaned)) return null;
+  try {
+    // eslint-disable-next-line no-new-func
+    const value = Function(`"use strict"; return (${cleaned});`)();
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveNumericConstant(source, ident) {
+  const re = new RegExp(`(?:const|let)\\s+${ident}\\s*=\\s*([^;\\n]+)`);
   const m = source.match(re);
   if (!m) return null;
-  // Evaluate simple arithmetic like `90 * 1000 * 1000`
-  const expr = m[1].split(',')[0].trim();
-  if (!/^[\d.*\s]+$/.test(expr)) return null;
-  // eslint-disable-next-line no-new-func
-  return Function(`"use strict"; return (${expr});`)();
+  return evalSimpleNumericExpr(m[1]);
+}
+
+function extractNumberAfter(source, label) {
+  const re = new RegExp(`${label}\\s*:\\s*([^,\\n}]+)`);
+  const m = source.match(re);
+  if (!m) return null;
+  const raw = m[1].replace(/\/\/.*$/, '').trim();
+  const direct = evalSimpleNumericExpr(raw);
+  if (direct != null) return direct;
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(raw)) {
+    return resolveNumericConstant(source, raw);
+  }
+  return null;
 }
 
 function inventory() {
   const play = read(PLAY_PAGE);
-  const skip = read(SKIP_CONTROLLER);
 
   const artTimeupdateSites = countMatches(
     play,
     String.raw`artPlayerRef\.current\.on\(\s*['"]video:timeupdate['"]`
   );
-  const videoTimeupdateSites =
-    countMatches(play, String.raw`addEventListener\(\s*['"]timeupdate['"]`) +
-    countMatches(skip, String.raw`addEventListener\(\s*['"]timeupdate['"]`);
+  const videoTimeupdateSites = countMatches(
+    play,
+    String.raw`addEventListener\(\s*['"]timeupdate['"]`
+  );
 
   const maxBufferSize = extractNumberAfter(play, 'maxBufferSize');
   const maxBufferLength = extractNumberAfter(play, 'maxBufferLength');
@@ -100,7 +121,7 @@ function inventory() {
     push(
       'hls-maxBufferSize',
       'red',
-      'HLS.js maxBufferSize is high for mobile (decode + RAM → heat)',
+      'HLS.js maxBufferSize is high for mobile (Decision 6A: <= 30MB)',
       maxBufferSize,
       MAX_SAFE_BUFFER_SIZE
     );
@@ -118,7 +139,7 @@ function inventory() {
     push(
       'hls-maxBufferLength',
       'red',
-      'HLS.js maxBufferLength keeps a long forward buffer on device',
+      'HLS.js maxBufferLength keeps a long forward buffer on device (Decision 6A: <= 30s)',
       maxBufferLength,
       MAX_SAFE_BUFFER_LENGTH_S
     );
@@ -136,7 +157,7 @@ function inventory() {
     push(
       'hls-backBufferLength',
       'red',
-      'HLS.js backBufferLength retains a long played buffer on device',
+      'HLS.js backBufferLength retains a long played buffer on device (Decision 6A: <= 30s)',
       backBufferLength,
       MAX_SAFE_BACK_BUFFER_S
     );
@@ -162,11 +183,11 @@ function inventory() {
     push('hls-enableWorker', 'green', 'HLS.js enableWorker is on', true, true);
   }
 
-  // Informational: total timeupdate attach sites across play + SkipController
+  // Informational: total direct video timeupdate attach sites in play page
   push(
     'video-timeupdate-attach-sites',
     videoTimeupdateSites >= 3 ? 'warn' : 'green',
-    'Direct video timeupdate addEventListener sites (play page + SkipController)',
+    'Direct video timeupdate addEventListener sites (play page)',
     videoTimeupdateSites,
     2
   );
@@ -186,10 +207,6 @@ function inventory() {
 }
 
 async function bench() {
-  // Dynamic import of compiled TS via next/jest is heavy; call pure JS libs that
-  // ship as TS by loading through the project's ts-jest path is awkward in plain
-  // node. Instead, exercise the pure analyzer + a synthetic reducer loop if the
-  // dist is unavailable — fall back to importing via ts-node/register if present.
   const fixture = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:6
@@ -198,14 +215,10 @@ ${Array.from({ length: 120 }, (_, i) => `#EXTINF:5.0,\nseg${i}.ts`).join('\n')}
 
   let analyzeM3U8AdCandidates;
   try {
-    // Prefer compiled path if present; otherwise use a light local re-implementation
-    // of "playlist parse cost" by string-scanning the same size payload.
     const modPath = path.join(root, 'src/lib/hls-ad-filter.ts');
     if (!fs.existsSync(modPath)) {
       throw new Error('missing hls-ad-filter');
     }
-    // Without a TS loader, approximate CPU by repeated regex/string work of similar
-    // complexity to the analyzer's first passes (line split + keyword scans).
     analyzeM3U8AdCandidates = (content) => {
       const lines = content.split(/\r?\n/);
       let hits = 0;
@@ -225,7 +238,6 @@ ${Array.from({ length: 120 }, (_, i) => `#EXTINF:5.0,\nseg${i}.ts`).join('\n')}
   const t0 = performance.now();
   for (let i = 0; i < ticks; i++) {
     analyzeM3U8AdCandidates(fixture);
-    // Fake session timeupdate: object alloc + a few comparisons (proxy for reducer)
     const snapshot = { currentTime: i * 0.25, nowMs: Date.now() };
     if (snapshot.currentTime > 0 && snapshot.nowMs % 2 === 0) {
       void snapshot;
