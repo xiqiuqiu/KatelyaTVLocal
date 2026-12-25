@@ -279,7 +279,19 @@ jest.mock('@/components/ScrollableRow', () => ({
 
 jest.mock('@/components/VideoCard', () => ({
   __esModule: true,
-  default: ({ title }: { title: string }) => <div>{title}</div>,
+  default: ({
+    title,
+    tvMode,
+    size,
+  }: {
+    title: string;
+    tvMode?: boolean;
+    size?: string;
+  }) => (
+    <div data-size={size} data-tv-mode={tvMode ? 'true' : 'false'}>
+      {title}
+    </div>
+  ),
 }));
 
 jest.mock('artplayer', () => ({
@@ -3688,6 +3700,24 @@ describe('PlayPage lower detail composition', () => {
     const genreIndex = recommendations.textContent?.indexOf('推荐电影甲') ?? -1;
     expect(alsoLikedIndex).toBeGreaterThanOrEqual(0);
     expect(genreIndex).toBeGreaterThan(alsoLikedIndex);
+  });
+
+  it('renders 相关推荐 in TV mode with TV-sized poster grid below the episode panel', async () => {
+    mockSearchParams.set('tv', '1');
+    render(<PlayPage />);
+    await settlePlayPage();
+    jest.useRealTimers();
+
+    const recommendations = await screen.findByRole('region', {
+      name: '相关推荐',
+    });
+    expect(
+      within(recommendations).getByRole('heading', { name: '相关推荐' })
+    ).toBeTruthy();
+    const card = await within(recommendations).findByText('推荐电影甲');
+    expect(card).toHaveAttribute('data-tv-mode', 'true');
+    expect(card).toHaveAttribute('data-size', 'default');
+    expect(recommendations.querySelector('.ui-poster-grid')).toBeTruthy();
   });
 });
 

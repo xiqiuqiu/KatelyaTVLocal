@@ -1078,16 +1078,15 @@ function PlayReadyView({
             </div>
           )}
         </div>
-        {!session.isTvMode && (
-          <PlayRecommendations
-            doubanId={session.detail?.douban_id}
-            excludeTitle={session.videoTitle}
-            preferCategory={
-              session.detail ? classifySearchResult(session.detail) : 'movie'
-            }
-            vodClass={session.detail?.class}
-          />
-        )}
+        <PlayRecommendations
+          doubanId={session.detail?.douban_id}
+          excludeTitle={session.videoTitle}
+          preferCategory={
+            session.detail ? classifySearchResult(session.detail) : 'movie'
+          }
+          tvMode={session.isTvMode}
+          vodClass={session.detail?.class}
+        />
       </div>
     </PageLayout>
   );
