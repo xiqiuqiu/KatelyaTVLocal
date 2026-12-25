@@ -86,6 +86,30 @@ describe('TV automatic entry middleware', () => {
       ).headers.get('location')
     ).toBeUndefined();
   });
+  it.each([
+    '/',
+    '/?tab=favorites',
+    '/douban?type=movie',
+    '/discover?media=tv',
+    '/search?q=test',
+    '/history',
+    '/play?source=a&id=1',
+  ])(
+    'persists an explicit TV preference across supported routes on desktop browsers: %s',
+    async (path) => {
+      const desktopUa =
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0';
+      const response = await middleware(request(path, desktopUa, 'tv'));
+      const target = new URL(
+        response.headers.get('location') || 'https://missing.test'
+      );
+      expect(target.searchParams.get('tv')).toBe('1');
+      expect(target.pathname + target.search.replace(/[?&]tv=1$/, '')).toBe(
+        path
+      );
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+    }
+  );
   it('keeps authentication ahead of device detection', async () => {
     auth.mockResolvedValue(null);
     const response = await middleware(request('/play?source=a&id=1'));

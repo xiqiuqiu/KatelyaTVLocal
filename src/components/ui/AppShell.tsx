@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import {
   buildTvModeHref,
-  TV_MODE_PREFERENCE_COOKIE,
+  writeTvModePreferenceCookie,
 } from '@/lib/tv-interaction';
 import {
   catalogNavigationItems,
@@ -74,9 +74,7 @@ export default function AppShell({
   useEffect(() => {
     const mode = new URLSearchParams(window.location.search).get('tv');
     if (mode !== '0' && mode !== '1') return;
-    document.cookie = `${TV_MODE_PREFERENCE_COOKIE}=${
-      mode === '0' ? 'web' : ''
-    }; Path=/; SameSite=Lax; Max-Age=${mode === '0' ? 31536000 : 0}`;
+    writeTvModePreferenceCookie(mode === '1');
   }, [tvMode, modeHref]);
 
   useEffect(() => {
@@ -129,7 +127,6 @@ export default function AppShell({
           onToggleSidebar={handleToggleSidebar}
           onOpenMenu={() => setMenuOpen(true)}
           menuOpen={menuOpen}
-          modeHref={modeHref}
         />
       )}
       <div className={`relative min-h-dvh ${tvMode ? '' : 'ui-shell-body'}`}>
@@ -149,7 +146,11 @@ export default function AppShell({
             tvMode ? '' : isSidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-56'
           }`}
         >
-          <div className='ui-shell-content' data-home={activePath === '/'}>
+          <div
+            className='ui-shell-content'
+            data-home={activePath === '/'}
+            data-play={activePath === '/play' || undefined}
+          >
             {tvMode && (
               <nav aria-label='电视导航' className='ui-tv-nav'>
                 <span className='ui-brand'>
@@ -186,28 +187,17 @@ export default function AppShell({
                     {label}
                   </Link>
                 ))}
-                {browsePage && (
-                  <button
-                    type='button'
-                    className='ui-nav-item'
-                    aria-haspopup='dialog'
-                    aria-expanded={menuOpen}
-                    data-tv-focus-key='nav-settings'
-                    onClick={() => setMenuOpen(true)}
-                  >
-                    <Settings aria-hidden className='h-6 w-6' />
-                    设置
-                  </button>
-                )}
-                {browsePage && (
-                  <Link
-                    href={buildTvModeHref(modeHref || activePath, false)}
-                    data-tv-focus-key='nav-exit'
-                    className='ui-nav-item ml-auto'
-                  >
-                    退出电视模式
-                  </Link>
-                )}
+                <button
+                  type='button'
+                  className='ui-nav-item ml-auto'
+                  aria-haspopup='dialog'
+                  aria-expanded={menuOpen}
+                  data-tv-focus-key='nav-settings'
+                  onClick={() => setMenuOpen(true)}
+                >
+                  <Settings aria-hidden className='h-6 w-6' />
+                  设置
+                </button>
               </nav>
             )}
             {/* 电视模式保留顶部分类导航：10-foot 界面焦点路径依赖它 */}

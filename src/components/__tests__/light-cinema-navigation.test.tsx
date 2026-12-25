@@ -49,18 +49,17 @@ describe('Light Cinema navigation', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it('preserves search context when entering TV mode from the shared header', () => {
+  it('keeps TV mode switch out of the shared header and submits search queries', () => {
     mockPathname = '/search';
     mockParams = new URLSearchParams('q=庆余年&mode=ai&tv=0');
     render(<TopSearchBar />);
-    const href = screen
-      .getByRole('link', { name: '进入电视模式' })
-      .getAttribute('href');
-    const target = new URL(href || '', 'https://tv.local');
-    expect(target.pathname).toBe('/search');
-    expect(target.searchParams.get('q')).toBe('庆余年');
-    expect(target.searchParams.get('mode')).toBe('ai');
-    expect(target.searchParams.get('tv')).toBe('1');
+    expect(
+      screen.queryByRole('link', { name: '进入电视模式' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'AI 找片' })).toHaveAttribute(
+      'href',
+      '/search?mode=ai&q=%E5%BA%86%E4%BD%99%E5%B9%B4'
+    );
 
     fireEvent.change(screen.getByRole('searchbox'), {
       target: { value: ' 三体 ' },

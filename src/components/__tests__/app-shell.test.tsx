@@ -41,7 +41,7 @@ describe('AppShell', () => {
     document.cookie = 'katelya_tv_mode=; Path=/; Max-Age=0';
   });
 
-  it('remembers explicit Web mode and clears the override on re-entering TV mode', () => {
+  it('remembers explicit Web and TV preferences and keeps Settings as the unified TV toggle entry', () => {
     window.history.replaceState({}, '', '/search?tv=0');
     const view = render(<AppShell activePath='/search'>search</AppShell>);
     expect(document.cookie).toContain('katelya_tv_mode=web');
@@ -51,11 +51,18 @@ describe('AppShell', () => {
         search
       </AppShell>
     );
-    expect(document.cookie).not.toContain('katelya_tv_mode=web');
-    expect(screen.getByRole('link', { name: '退出电视模式' })).toHaveAttribute(
-      'href',
-      '/search?tv=0'
+    expect(document.cookie).toContain('katelya_tv_mode=tv');
+    expect(
+      screen.queryByRole('link', { name: '退出电视模式' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
+
+    view.rerender(
+      <AppShell activePath='/play' tvMode>
+        play
+      </AppShell>
     );
+    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
   });
 
   it('keeps all discovery categories and mode context reachable on TV', () => {
@@ -80,10 +87,10 @@ describe('AppShell', () => {
       'aria-current',
       'page'
     );
-    expect(screen.getByRole('link', { name: '退出电视模式' })).toHaveAttribute(
-      'href',
-      '/douban?type=tv&tv=0'
-    );
+    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: '退出电视模式' })
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('link', { name: '管理面板' })
     ).not.toBeInTheDocument();

@@ -171,9 +171,20 @@ jest.mock('@/components/player/InitialLoadingOverlay', () => ({
 
 jest.mock('@/components/player/PlayerHeader', () => ({
   __esModule: true,
-  default: ({ title, actions }: { title: string; actions?: ReactNode }) => (
+  default: ({
+    title,
+    subtitleItems,
+    actions,
+  }: {
+    title: string;
+    subtitleItems?: string[];
+    actions?: ReactNode;
+  }) => (
     <div className='ui-player-header'>
-      {title}
+      <h1>{title}</h1>
+      {subtitleItems?.map((item) => (
+        <span key={item}>{item}</span>
+      ))}
       {actions ? (
         <div className='ui-player-header-actions'>{actions}</div>
       ) : null}
@@ -211,11 +222,6 @@ jest.mock('@/components/player/PlayerSidebar', () => ({
       {children}
     </aside>
   ),
-}));
-
-jest.mock('@/components/SkipController', () => ({
-  __esModule: true,
-  default: () => <div data-testid='skip-controller' />,
 }));
 
 jest.mock('@/components/EpisodeSelector', () => ({
@@ -273,7 +279,19 @@ jest.mock('@/components/ScrollableRow', () => ({
 
 jest.mock('@/components/VideoCard', () => ({
   __esModule: true,
-  default: ({ title }: { title: string }) => <div>{title}</div>,
+  default: ({
+    title,
+    tvMode,
+    size,
+  }: {
+    title: string;
+    tvMode?: boolean;
+    size?: string;
+  }) => (
+    <div data-size={size} data-tv-mode={tvMode ? 'true' : 'false'}>
+      {title}
+    </div>
+  ),
 }));
 
 jest.mock('artplayer', () => ({
@@ -2522,11 +2540,13 @@ describe('PlayPage source initialization', () => {
         throw new Error('player controls were not created');
 
       const home = screen.getByRole('link', { name: '首页' });
-      const exitTv = screen.getByRole('button', { name: '退出电视模式' });
       const favorite = screen.getByRole('button', { name: /收藏/ });
       const hidePanel = screen.getByTitle('收起面板');
       const episodes = screen.getByRole('tab', { name: '选集' });
       const sources = screen.getByRole('tab', { name: '线路' });
+      expect(
+        screen.queryByRole('button', { name: /电视模式/ })
+      ).not.toBeInTheDocument();
 
       const setRect = (
         el: HTMLElement,
@@ -2550,12 +2570,11 @@ describe('PlayPage source initialization', () => {
       };
 
       setRect(home, 120, 20, 120, 60);
-      setRect(exitTv, 920, 100, 150, 50);
-      setRect(favorite, 1090, 100, 130, 50);
-      setRect(element, 40, 180, 1200, 540);
-      setRect(progress, 40, 640, 1200, 24);
-      setRect(play, 60, 670, 50, 40);
-      setRect(fullscreenWeb, 1170, 670, 50, 40);
+      setRect(element, 40, 100, 1200, 540);
+      setRect(progress, 40, 560, 1200, 24);
+      setRect(play, 60, 590, 50, 40);
+      setRect(fullscreenWeb, 1170, 590, 50, 40);
+      setRect(favorite, 1090, 670, 130, 50);
       setRect(hidePanel, 1140, 750, 100, 44);
       setRect(episodes, 40, 810, 580, 48);
       setRect(sources, 640, 810, 580, 48);
@@ -2603,7 +2622,7 @@ describe('PlayPage source initialization', () => {
       expect(progress).toHaveFocus();
 
       // Progress -> ArrowUp returns to the player viewport first, then ArrowUp
-      // leaves to header actions, and ArrowUp again reaches the top nav.
+      // reaches the top nav directly under the cinema-first Option A layout.
       act(() => {
         progress.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
@@ -2613,20 +2632,6 @@ describe('PlayPage source initialization', () => {
 
       act(() => {
         element.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
-        );
-      });
-      expect(exitTv).toHaveFocus();
-
-      act(() => {
-        exitTv.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
-        );
-      });
-      expect(favorite).toHaveFocus();
-
-      act(() => {
-        favorite.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })
         );
       });
@@ -2643,11 +2648,17 @@ describe('PlayPage source initialization', () => {
       expect(player.controls.show).toBe(true);
       expect(play).toHaveFocus();
 
-      // Leaving toolbar downward reaches aligned controls below, and ArrowUp re-enters toolbar
-      // while centering the player viewport so the video is not cut off at the top.
+      // Leaving toolbar downward reaches header actions below the video, then the episode panel.
       act(() => {
         fullscreenWeb.focus();
         fullscreenWeb.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+        );
+      });
+      expect(favorite).toHaveFocus();
+
+      act(() => {
+        favorite.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
         );
       });
@@ -3555,16 +3566,24 @@ describe('PlayPage lower detail composition', () => {
     expect(screen.getByTestId('player-sidebar')).toBeTruthy();
     expect(screen.queryByRole('tab', { name: /详情|讨论/ })).toBeNull();
 
+    const header = container.querySelector('.ui-player-header');
+    if (!header) {
+      throw new Error('Expected player header below video');
+    }
+    expect(
+      within(header as HTMLElement).getByRole('heading', { name: '详情影片' })
+    ).toBeTruthy();
+    expect(within(header as HTMLElement).getByText('2026')).toBeTruthy();
+    expect(within(header as HTMLElement).getByText('电视剧')).toBeTruthy();
+
     const detail = await screen.findByRole('region', { name: '影片详情' });
     expect(
-      within(detail).getByRole('heading', { name: '详情影片' })
-    ).toBeTruthy();
+      within(detail).queryByRole('heading', { name: '详情影片' })
+    ).toBeNull();
     expect(within(detail).getByAltText('详情影片')).toHaveAttribute(
       'src',
       expect.stringContaining('detail.jpg')
     );
-    expect(within(detail).getByText('2026')).toBeTruthy();
-    expect(within(detail).getByText('电视剧')).toBeTruthy();
     expect(within(detail).getByText('这是一段剧情简介。')).toBeTruthy();
 
     const recommendations = await screen.findByRole('region', {
@@ -3681,6 +3700,24 @@ describe('PlayPage lower detail composition', () => {
     const genreIndex = recommendations.textContent?.indexOf('推荐电影甲') ?? -1;
     expect(alsoLikedIndex).toBeGreaterThanOrEqual(0);
     expect(genreIndex).toBeGreaterThan(alsoLikedIndex);
+  });
+
+  it('renders 相关推荐 in TV mode with TV-sized poster grid below the episode panel', async () => {
+    mockSearchParams.set('tv', '1');
+    render(<PlayPage />);
+    await settlePlayPage();
+    jest.useRealTimers();
+
+    const recommendations = await screen.findByRole('region', {
+      name: '相关推荐',
+    });
+    expect(
+      within(recommendations).getByRole('heading', { name: '相关推荐' })
+    ).toBeTruthy();
+    const card = await within(recommendations).findByText('推荐电影甲');
+    expect(card).toHaveAttribute('data-tv-mode', 'true');
+    expect(card).toHaveAttribute('data-size', 'default');
+    expect(recommendations.querySelector('.ui-poster-grid')).toBeTruthy();
   });
 });
 
@@ -5817,5 +5854,46 @@ describe('PlayPage playback regression coverage', () => {
     } finally {
       global.fetch = originalFetch;
     }
+  });
+
+  it('places player before title in Option A layout and expands to single column when sidebar collapses', async () => {
+    const view = render(<PlayPage />);
+    await settlePlayPage();
+
+    const playerEl = view.container.querySelector('.play-page-player');
+    const headerEl = view.container.querySelector('.ui-player-header');
+    if (!playerEl || !headerEl) {
+      throw new Error('Expected player and header elements');
+    }
+    expect(
+      playerEl.compareDocumentPosition(headerEl) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: /电视模式/ })
+    ).not.toBeInTheDocument();
+
+    const layoutGrid = playerEl.closest('.grid');
+    expect(layoutGrid?.className).toContain(
+      'xl:grid-cols-[minmax(0,1fr)_320px]'
+    );
+
+    fireEvent.click(screen.getByTitle('收起面板'));
+    expect(layoutGrid?.className).toContain('grid-cols-1');
+    expect(layoutGrid?.className).not.toContain(
+      'xl:grid-cols-[minmax(0,1fr)_320px]'
+    );
+
+    const expandButton = view.container.querySelector<HTMLButtonElement>(
+      '.ui-player-header-actions button[data-episode-sidebar-expand="true"]'
+    );
+    if (!expandButton) {
+      throw new Error('Expected expand button in player header actions');
+    }
+
+    fireEvent.click(expandButton);
+    expect(layoutGrid?.className).toContain(
+      'xl:grid-cols-[minmax(0,1fr)_320px]'
+    );
   });
 });

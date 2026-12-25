@@ -1,6 +1,13 @@
 export const TV_MODE_QUERY_PARAM = 'tv';
 export const TV_MODE_PREFERENCE_COOKIE = 'katelya_tv_mode';
 
+export function writeTvModePreferenceCookie(enabled: boolean): void {
+  if (typeof document === 'undefined') return;
+  document.cookie = `${TV_MODE_PREFERENCE_COOKIE}=${
+    enabled ? 'tv' : 'web'
+  }; Path=/; SameSite=Lax; Max-Age=31536000`;
+}
+
 export function isTvBrowser(userAgent: string): boolean {
   // Q7F Pro's WebView has no generic TV marker; use its verified device ID.
   return /\b(?:8R710_Q7FP|smart[-_ ]?tv|android[-_ ]?tv|google[-_ ]?tv|hbbtv|netcast|web0s|webos\.tv|vidaa|viera|roku|crkey|AFT[A-Z0-9]+)\b/i.test(

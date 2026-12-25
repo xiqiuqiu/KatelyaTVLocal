@@ -16,36 +16,38 @@ export default function InitialLoadingOverlay({
   return (
     <div
       aria-label={title ? `正在准备播放 ${title}` : '正在准备播放'}
-      className='ui-play-loading space-y-6'
+      className='ui-play-loading'
       role='status'
     >
-      <div className='ui-play-loading-header flex flex-wrap items-center justify-between gap-4'>
-        <div>
-          <h1 className='text-2xl font-semibold text-[rgb(var(--ui-text))] md:text-3xl'>
-            {title || '准备播放'}
-          </h1>
+      <div className='ui-initial-player-layout grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start 2xl:grid-cols-[minmax(0,1fr)_360px]'>
+        <div className='min-w-0 space-y-5'>
           <div
-            aria-hidden
-            className='mt-2 h-5 w-40 rounded bg-[rgb(var(--ui-surface-strong))]'
-          />
-        </div>
-        <button
-          className='ui-secondary-button'
-          onClick={() => router.back()}
-          type='button'
-        >
-          <ArrowLeft aria-hidden className='h-4 w-4' />
-          返回上一页
-        </button>
-      </div>
-      <div className='ui-initial-player-layout grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_360px]'>
-        <div
-          data-playback-preparation-target
-          className='relative aspect-video w-full rounded-ui-md bg-black text-white'
-        >
-          <div className='absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center'>
-            <LoadingRing className='h-8 w-8' />
-            <p className='text-base'>正在准备播放</p>
+            data-playback-preparation-target
+            className='relative aspect-video w-full rounded-ui-md bg-black text-white'
+          >
+            <div className='absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center'>
+              <LoadingRing className='h-8 w-8' />
+              <p className='text-base font-medium text-white'>正在准备播放</p>
+            </div>
+          </div>
+          <div className='ui-play-loading-header flex flex-wrap items-center justify-between gap-4'>
+            <div className='min-w-0 flex-1'>
+              <h1 className='text-2xl font-semibold text-[rgb(var(--ui-text))] md:text-3xl'>
+                {title || '准备播放'}
+              </h1>
+              <div
+                aria-hidden
+                className='mt-2 h-5 w-40 rounded bg-[rgb(var(--ui-surface-strong))]'
+              />
+            </div>
+            <button
+              className='ui-secondary-button'
+              onClick={() => router.back()}
+              type='button'
+            >
+              <ArrowLeft aria-hidden className='h-4 w-4' />
+              返回上一页
+            </button>
           </div>
         </div>
         <div

@@ -15,6 +15,7 @@ interface PlayDetailSectionProps {
     SearchResult,
     'class' | 'year' | 'source_name' | 'type_name' | 'desc'
   > | null;
+  hideHeader?: boolean;
 }
 
 function buildMetadataParts(
@@ -43,6 +44,7 @@ export default function PlayDetailSection({
   year,
   cover,
   detail,
+  hideHeader = false,
 }: PlayDetailSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const displayTitle = title.trim();
@@ -58,7 +60,16 @@ export default function PlayDetailSection({
   const canToggleSynopsis =
     synopsis.length > 140 || synopsis.split('\n').length > 3;
 
-  if (!posterSrc && !synopsis && metadataParts.length === 0 && !genreLabel) {
+  if (hideHeader) {
+    if (!synopsis) {
+      return null;
+    }
+  } else if (
+    !posterSrc &&
+    !synopsis &&
+    metadataParts.length === 0 &&
+    !genreLabel
+  ) {
     return null;
   }
 
@@ -88,7 +99,8 @@ export default function PlayDetailSection({
         ) : null}
 
         <div className='flex min-w-0 flex-col gap-3 sm:gap-4'>
-          {displayTitle || genreLabel || metadataParts.length > 0 ? (
+          {!hideHeader &&
+          (displayTitle || genreLabel || metadataParts.length > 0) ? (
             <div className='space-y-2'>
               {displayTitle ? (
                 <h2 className='break-words text-xl font-semibold text-[rgb(var(--ui-text))] sm:text-2xl'>

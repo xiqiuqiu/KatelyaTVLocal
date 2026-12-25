@@ -14,6 +14,7 @@ import {
 
 import ScrollableRow from '@/components/ScrollableRow';
 import { SkeletonPosterCard } from '@/components/ui/LoadingPrimitives';
+import PosterGrid from '@/components/ui/PosterGrid';
 import SectionHeader from '@/components/ui/SectionHeader';
 import VideoCard from '@/components/VideoCard';
 
@@ -25,6 +26,7 @@ interface PlayRecommendationsProps {
   /** Current title Douban id when the source provides one (forward-compatible). */
   doubanId?: number;
   className?: string;
+  tvMode?: boolean;
 }
 
 function categoryToDoubanType(
@@ -43,12 +45,16 @@ export default function PlayRecommendations({
   vodClass,
   doubanId,
   className,
+  tvMode = false,
 }: PlayRecommendationsProps) {
   const [items, setItems] = useState<PlayRecommendation[]>([]);
   const [loading, setLoading] = useState(true);
   const [requested, setRequested] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
-  const cardWidthClass = 'w-32 min-w-[128px] sm:w-40 sm:min-w-[160px]';
+  const cardWidthClass = tvMode
+    ? 'w-full'
+    : 'w-32 min-w-[128px] sm:w-40 sm:min-w-[160px]';
+  const Row = tvMode ? PosterGrid : ScrollableRow;
   const cardType = CATEGORY_TO_TYPE[preferCategory];
 
   useEffect(() => {
@@ -58,15 +64,18 @@ export default function PlayRecommendations({
       setRequested(true);
       return;
     }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        setRequested(true);
-      }
-    });
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          setRequested(true);
+        }
+      },
+      tvMode ? { rootMargin: '400px 0px' } : undefined
+    );
     observer.observe(section);
     return () => observer.disconnect();
-  }, []);
+  }, [tvMode]);
 
   useEffect(() => {
     if (!requested) return;
@@ -133,9 +142,13 @@ export default function PlayRecommendations({
       className={`space-y-4 ${className || ''}`.trim()}
     >
       <SectionHeader title='相关推荐' />
-      <ScrollableRow>
+      <Row
+        className={
+          tvMode ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5' : undefined
+        }
+      >
         {loading
-          ? Array.from({ length: 6 }).map((_, index) => (
+          ? Array.from({ length: tvMode ? 5 : 6 }).map((_, index) => (
               <div key={index} className={cardWidthClass}>
                 <SkeletonPosterCard
                   delayIndex={index}
@@ -150,14 +163,15 @@ export default function PlayRecommendations({
                   from='douban'
                   poster={item.poster}
                   rate={item.rate}
-                  size='small'
+                  size={tvMode ? 'default' : 'small'}
                   title={item.title}
+                  tvMode={tvMode}
                   type={type}
                   year={item.year}
                 />
               </div>
             ))}
-      </ScrollableRow>
+      </Row>
     </section>
   );
 }

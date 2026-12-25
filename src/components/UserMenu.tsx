@@ -21,7 +21,10 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { getRuntimeCurrentUser } from '@/lib/auth';
-import { buildTvModeHref } from '@/lib/tv-interaction';
+import {
+  buildTvModeHref,
+  writeTvModePreferenceCookie,
+} from '@/lib/tv-interaction';
 import {
   playbackPreferences,
   readBooleanPreference,
@@ -451,17 +454,18 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
                   !session.tvMode
                 )}
                 aria-label={session.tvMode ? '退出电视模式' : '进入电视模式'}
+                title='放大字号并强化遥控器焦点，适合客厅大屏；切换后将在全站保持生效'
                 className='ui-settings-row ui-settings-row-action'
-                onClick={session.handleCloseMenu}
+                onClick={() => {
+                  writeTvModePreferenceCookie(!session.tvMode);
+                  session.handleCloseMenu();
+                }}
               >
                 <span className='ui-settings-row-icon' aria-hidden='true'>
                   <Tv className='h-4 w-4' />
                 </span>
                 <span className='ui-settings-row-copy'>
                   <span className='ui-settings-row-title'>电视模式</span>
-                  <span className='ui-settings-row-desc'>
-                    放大字号并强化遥控器焦点，适合客厅大屏
-                  </span>
                 </span>
                 <span className='ui-settings-row-control'>
                   <span className='ui-switch' data-checked={session.tvMode}>

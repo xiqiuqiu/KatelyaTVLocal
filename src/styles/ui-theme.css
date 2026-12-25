@@ -312,6 +312,10 @@
   padding: 24px 16px calc(88px + env(safe-area-inset-bottom));
 }
 
+.ui-shell-content[data-play='true'] {
+  padding-top: 12px;
+}
+
 .ui-home-content {
   display: grid;
   min-width: 0;
@@ -453,7 +457,7 @@
   padding: 48px 64px;
 }
 
-[data-tv-browse='true'] .ui-section-header h2 {
+[data-tv-mode='true'] .ui-section-header h2 {
   font-size: 30px;
   line-height: 1.35;
 }
@@ -462,14 +466,14 @@
   gap: 40px;
 }
 
-[data-tv-browse='true'] .ui-resume-card:focus-within,
-[data-tv-browse='true'] .ui-video-card-poster:focus-within .ui-video-poster {
+[data-tv-mode='true'] .ui-resume-card:focus-within,
+[data-tv-mode='true'] .ui-video-card-poster:focus-within .ui-video-poster {
   outline: 3px solid rgb(var(--ui-focus));
   outline-offset: 4px;
 }
 
-[data-tv-browse='true'] .ui-resume-card [data-tv-card-primary]:focus,
-[data-tv-browse='true'] .ui-video-card-poster [data-tv-card-primary]:focus {
+[data-tv-mode='true'] .ui-resume-card [data-tv-card-primary]:focus,
+[data-tv-mode='true'] .ui-video-card-poster [data-tv-card-primary]:focus {
   outline: none !important;
   box-shadow: none;
 }
@@ -494,6 +498,10 @@
 
   .ui-shell-content {
     padding: 32px 32px 48px;
+  }
+
+  .ui-shell-content[data-play='true'] {
+    padding-top: 16px;
   }
 
   .ui-home-catalog {
@@ -1119,13 +1127,19 @@
 
 .ui-player-header,
 .ui-play-loading-header {
-  padding-block: 8px 24px;
+  padding-block: 4px 16px;
   border-bottom: 1px solid rgb(var(--ui-border));
 }
 
 /* ArtPlayer 内联设置主题色；展示层覆盖以沿用站点强调色。 */
 .play-page-player .art-video-player {
   --art-theme: rgb(var(--ui-accent)) !important;
+}
+
+/* 统一加载态：PlayerLoadingOverlay 展示期间隐藏 ArtPlayer 内置转圈，避免双圈重叠。 */
+[data-player-loading-overlay='true'] .play-page-player .art-loading {
+  opacity: 0 !important;
+  visibility: hidden !important;
 }
 
 .ui-player-sidebar h2 {
@@ -2429,7 +2443,7 @@
   border-radius: 8px;
 }
 
-[data-tv-browse='true'] .ui-video-card-poster .ui-video-title {
+[data-tv-mode='true'] .ui-video-card-poster .ui-video-title {
   font-size: 24px;
   font-weight: 600;
   white-space: normal;
@@ -2438,15 +2452,15 @@
   -webkit-line-clamp: 2;
 }
 
-[data-tv-browse='true'] .ui-video-score {
+[data-tv-mode='true'] .ui-video-score {
   font-size: 22px;
 }
 
-[data-tv-browse='true'] .ui-video-footer-meta {
+[data-tv-mode='true'] .ui-video-footer-meta {
   font-size: 20px;
 }
 
-[data-tv-browse='true'] .ui-video-footer {
+[data-tv-mode='true'] .ui-video-footer {
   margin-top: 14px;
   padding-inline: 4px;
 }
