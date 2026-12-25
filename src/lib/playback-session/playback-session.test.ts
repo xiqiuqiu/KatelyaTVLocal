@@ -1187,6 +1187,46 @@ describe('Playback Session automatic recovery', () => {
     );
   });
 
+  it('clears known faultFragmentEndSeconds + 0.5s when deferred R2 triggers before the gap', () => {
+    const state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['direct-5', { kind: 'direct' }],
+      ]),
+    });
+
+    // Reproduces live preview trace: broken frag [1021.46, 1024.78], deferred R2
+    // fires ~1.0s early at 1020.4s. Without fragEnd clearance, a default 4s jump
+    // lands at 1024.4s (still inside the broken frag) and escalates to R3.
+    const r2 = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 20_000,
+      snapshot: {
+        currentTime: 1020.4,
+        duration: 3297.56,
+        readyState: 4,
+        nearbySegmentDurationSeconds: 4,
+      },
+      evidence: {
+        platform: 'hlsjs',
+        hardFailure: true,
+        singleSegmentFault: true,
+        faultFragmentEndSeconds: 1024.78,
+        errorClass: 'network',
+        hls: { stallCount: 1, fatal: true, errorType: 'networkError' },
+      },
+    });
+
+    expect(r2.effects.some((e) => e.type === 'switchSource')).toBe(false);
+    expect(r2.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'sameSourceRecover',
+        stage: 'R2',
+        action: 'escape-bad-point',
+        targetTime: 1025.28,
+      })
+    );
+  });
+
   it('uses error-typed R1 actions without blind -1.5s rewind or MediaSource detach on network stalls', () => {
     let state = loadSources({
       sourceStatuses: new Map<string, SourceStatus>([

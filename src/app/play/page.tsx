@@ -2134,14 +2134,25 @@ function usePlayPageSession() {
       return merged;
     });
   };
+  const startupSelectionPendingFirstFrameRef = useRef(false);
+  const startupMediaReadyRef = useRef(false);
   const syncProbeCoordinatorCriticalWindows = (
     sessionState: PlaybackSessionState
   ) => {
     const coordinator = probeCoordinatorRef.current;
+    const startupSettled =
+      startupMediaReadyRef.current ||
+      sessionState.startup?.status === 'succeeded' ||
+      sessionState.startup?.status === 'cancelled' ||
+      sessionState.startup?.status === 'waiting-choice';
     const startupActive =
-      sessionState.startup?.status === 'active' &&
-      sessionState.startup.mode === 'play' &&
-      !progressMediaEpochRef.current.ready;
+      !startupSettled &&
+      ((sessionState.startup?.status === 'active' &&
+        sessionState.startup.mode === 'play') ||
+        startupSelectionPendingFirstFrameRef.current);
+    if (!startupActive) {
+      startupSelectionPendingFirstFrameRef.current = false;
+    }
     if (startupActive) {
       if (!coordinator.isCriticalWindowActive('startup')) {
         coordinator.enterCriticalWindow('startup');
@@ -5531,6 +5542,8 @@ function usePlayPageSession() {
       runtime: playbackPolicyRef.current?.runtime || null,
     };
     playbackAttemptChannelSkipEmittedRef.current = false;
+    startupMediaReadyRef.current = false;
+    startupSelectionPendingFirstFrameRef.current = false;
     if (reporter.getSessionId()) {
       const { ended, started } = reporter.changeTitle(dimensions);
       publishPlaybackAttemptEvent(
@@ -6081,6 +6094,13 @@ function usePlayPageSession() {
     });
     const appliedResults = new Set<string>();
 
+    let startupSelectionCompleted = Boolean(options.background);
+    const ensureStartupCriticalWindowForBgBatches = () => {
+      startupSelectionCompleted = true;
+      startupSelectionPendingFirstFrameRef.current = true;
+      syncProbeCoordinatorCriticalWindows(playbackSessionStateRef.current);
+    };
+
     const applyPreferenceResults = (
       preferenceData: Awaited<
         ReturnType<typeof fetchSourcePreferencesInBatches>
@@ -6191,6 +6211,10 @@ function usePlayPageSession() {
           );
         })
       ) {
+        // Mark startup selection completed and activate the startup critical
+        // window synchronously before fetchSourcePreferencesInBatches advances
+        // to the next batch on the same microtask turn, closing the handoff gap.
+        ensureStartupCriticalWindowForBgBatches();
         confirmStartupBatch();
       }
     };
@@ -6198,7 +6222,6 @@ function usePlayPageSession() {
     // Each batch updates evidence once. After selecting a line, remaining
     // background batches wait for ProbeCoordinator critical windows (startup,
     // seek, switching, recovery) to clear before firing.
-    let startupSelectionCompleted = Boolean(options.background);
     const preferencePromise = fetchSourcePreferencesInBatches(requestSources, {
       signal: options.signal,
       background: options.background,
@@ -6258,7 +6281,11 @@ function usePlayPageSession() {
         window.setTimeout(resolve, SOURCE_PREFERENCE_FAST_BUDGET_MS, null)
       ),
     ]);
-    if (!preferenceStillCurrent()) return null;
+    if (!preferenceStillCurrent()) {
+      startupSelectionPendingFirstFrameRef.current = false;
+      syncProbeCoordinatorCriticalWindows(playbackSessionStateRef.current);
+      return null;
+    }
     let confirmed = pickBestSource(true);
     if (!preferenceSettled && !confirmed) {
       await Promise.race([
@@ -6275,7 +6302,11 @@ function usePlayPageSession() {
           )
         ),
       ]);
-      if (!preferenceStillCurrent()) return null;
+      if (!preferenceStillCurrent()) {
+        startupSelectionPendingFirstFrameRef.current = false;
+        syncProbeCoordinatorCriticalWindows(playbackSessionStateRef.current);
+        return null;
+      }
       confirmed = pickBestSource(true);
     }
 
@@ -6295,7 +6326,13 @@ function usePlayPageSession() {
       progressiveProbe: true,
     });
 
-    startupSelectionCompleted = true;
+    if (bestSource) {
+      ensureStartupCriticalWindowForBgBatches();
+    } else {
+      startupSelectionCompleted = true;
+      startupSelectionPendingFirstFrameRef.current = false;
+      syncProbeCoordinatorCriticalWindows(playbackSessionStateRef.current);
+    }
     return bestSource;
   };
 
@@ -8968,6 +9005,8 @@ function usePlayPageSession() {
               ready: true,
             };
           }
+          startupMediaReadyRef.current = true;
+          startupSelectionPendingFirstFrameRef.current = false;
           syncProbeCoordinatorCriticalWindows(playbackSessionStateRef.current);
           if (episodeHistoryPendingRef.current)
             void adoptFurtherServerPlayhead();
@@ -9358,7 +9397,10 @@ function usePlayPageSession() {
             errorType?: string,
             errorDetails?: string,
             fatal = false,
-            options?: { singleSegmentFault?: boolean }
+            options?: {
+              singleSegmentFault?: boolean;
+              faultFragmentEndSeconds?: number | null;
+            }
           ) => {
             if (!isCurrentMedia()) return;
             const now = Date.now();
@@ -9508,6 +9550,11 @@ function usePlayPageSession() {
                   hardFailure: fatal,
                   errorClass,
                   singleSegmentFault,
+                  faultFragmentEndSeconds:
+                    typeof options?.faultFragmentEndSeconds === 'number' &&
+                    Number.isFinite(options.faultFragmentEndSeconds)
+                      ? options.faultFragmentEndSeconds
+                      : null,
                   hls: {
                     stallCount: state.stallCount,
                     stallWindowCount: state.stallWindowCount,
@@ -9646,7 +9693,10 @@ function usePlayPageSession() {
                 fault.errorType,
                 fault.errorDetails,
                 true,
-                { singleSegmentFault: true }
+                {
+                  singleSegmentFault: true,
+                  faultFragmentEndSeconds: fault.fragEnd,
+                }
               );
               return true;
             }
@@ -10072,11 +10122,22 @@ function usePlayPageSession() {
             }
 
             console.error('HLS Error:', event, data);
+            const directFaultFragEnd =
+              fatal &&
+              (errorDetails === 'fragLoadError' ||
+                errorDetails === 'fragLoadTimeOut') &&
+              typeof data?.frag?.end === 'number' &&
+              Number.isFinite(data.frag.end)
+                ? data.frag.end
+                : null;
             triggerRecovery(
               fatal ? 'HLS 致命错误' : 'HLS 播放异常',
               errorType,
               errorDetails,
-              fatal
+              fatal,
+              directFaultFragEnd !== null
+                ? { faultFragmentEndSeconds: directFaultFragEnd }
+                : undefined
             );
           });
         };

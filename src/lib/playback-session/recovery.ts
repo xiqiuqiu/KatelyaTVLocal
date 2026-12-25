@@ -431,7 +431,10 @@ function planR2Escape(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
   nowMs: number,
-  options: { forceForwardEscape?: boolean } = {}
+  options: {
+    forceForwardEscape?: boolean;
+    faultFragmentEndSeconds?: number | null;
+  } = {}
 ): {
   state: PlaybackSessionState;
   targetTime: number;
@@ -469,6 +472,37 @@ function planR2Escape(
     return null;
   }
 
+  // When a deferred prefetch fault triggers R2 slightly before the gap
+  // (e.g. fragStart - 1.0s), a default segment-length jump from currentTime can
+  // still land inside the broken fragment. Guarantee clearance past fragEnd.
+  const rawMinClearTarget =
+    escape.action === 'skip-forward' &&
+    typeof options.faultFragmentEndSeconds === 'number' &&
+    Number.isFinite(options.faultFragmentEndSeconds) &&
+    options.faultFragmentEndSeconds > snapshot.currentTime &&
+    options.faultFragmentEndSeconds - snapshot.currentTime <=
+      MAX_ESCAPE_FORWARD_SPAN_SECONDS
+      ? options.faultFragmentEndSeconds + 0.5
+      : null;
+  const boundedMinClearTarget =
+    rawMinClearTarget != null &&
+    typeof snapshot.duration === 'number' &&
+    Number.isFinite(snapshot.duration) &&
+    snapshot.duration > 0
+      ? Math.min(
+          rawMinClearTarget,
+          Math.max(escape.resumeTime, snapshot.duration - 0.5)
+        )
+      : rawMinClearTarget;
+  const targetTime =
+    boundedMinClearTarget != null && boundedMinClearTarget > escape.resumeTime
+      ? Number(boundedMinClearTarget.toFixed(2))
+      : escape.resumeTime;
+  const escapeSpanSeconds =
+    escape.action === 'skip-forward' && targetTime > escape.resumeTime
+      ? Number((targetTime - snapshot.currentTime).toFixed(2))
+      : escape.escapeSpanSeconds;
+
   const badPoints =
     escape.recordBadPointAt != null
       ? rememberPlaybackBadPoint(state.badPoints, {
@@ -476,7 +510,7 @@ function planR2Escape(
           timeSeconds: escape.recordBadPointAt,
           nowMs,
           escapeEndSeconds:
-            escape.action === 'skip-forward' ? escape.resumeTime : undefined,
+            escape.action === 'skip-forward' ? targetTime : undefined,
         })
       : state.badPoints;
 
@@ -492,13 +526,13 @@ function planR2Escape(
           badPoints
         ),
       },
-      escape.resumeTime
+      targetTime
     ),
-    targetTime: escape.resumeTime,
+    targetTime,
     badPoints,
     action: escape.action,
     escapeScale: escape.escapeScale,
-    escapeSpanSeconds: escape.escapeSpanSeconds,
+    escapeSpanSeconds,
   };
 }
 
@@ -631,6 +665,7 @@ export function advanceRecoveryLadder(
       state,
       input.snapshot,
       input.nowMs,
+      evidence,
       accelerate || Boolean(input.forceR3Evaluation),
       singleSegmentR2
     );
@@ -663,6 +698,7 @@ function advanceFromR0(
   if (singleSegmentR2 && !forceR3) {
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
+      faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
     });
   }
 
@@ -719,6 +755,7 @@ function advanceFromR1(
   if (singleSegmentR2) {
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
+      faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
     });
   }
 
@@ -747,12 +784,14 @@ function advanceFromR2(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
   nowMs: number,
+  evidence: RecoveryRuntimeEvidence | null,
   accelerate: boolean,
   singleSegmentR2?: boolean
 ): RecoveryLadderResult {
   if (singleSegmentR2) {
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
+      faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
     });
   }
 
@@ -931,7 +970,10 @@ function emitR2(
   snapshot: VideoSnapshot,
   nowMs: number,
   reason: string,
-  options: { forceForwardEscape?: boolean } = {}
+  options: {
+    forceForwardEscape?: boolean;
+    faultFragmentEndSeconds?: number | null;
+  } = {}
 ): RecoveryLadderResult {
   // Primary ladder (ADR 0007): one forward Segment-Scaled Escape per Stall
   // Episode, then R3. Safety-valve caps remain as a backstop across episodes.

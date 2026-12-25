@@ -83,6 +83,13 @@ export interface RecoveryRuntimeEvidence {
    */
   singleSegmentFault?: boolean;
   /**
+   * Known end timestamp (seconds) of the failing single media fragment when
+   * available (e.g. deferred prefetch 404). Ensures R2 forward escape clears
+   * the entire broken fragment instead of landing inside it when triggered
+   * slightly before the gap.
+   */
+  faultFragmentEndSeconds?: number | null;
+  /**
    * Error classification for error-typed R1 recovery (Decision 1A / Exp 1A).
    * Prevents blind -1.5s rewinds or MediaSource detaches on pure network stalls.
    */

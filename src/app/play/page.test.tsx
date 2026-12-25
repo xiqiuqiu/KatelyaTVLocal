@@ -6516,4 +6516,136 @@ describe('PlayPage Wave 2 playback core integrations', () => {
     // Loader must wake up at the new seek target instead of staying STOPPED.
     expect(hls.startLoad).toHaveBeenCalledWith(120);
   });
+
+  it('clears deferred prefetch fragEnd + 0.5s on R2 escape when approaching the gap early', async () => {
+    const player = await mountAndReady();
+    const hls = mockCreatedHlsInstances.at(-1);
+    const errorHandler = mockHlsErrorHandlers.at(-1);
+    const video = player.video;
+    if (!hls || !errorHandler || !video) {
+      throw new Error('expected active hls, error handler, and video');
+    }
+
+    player.duration = 3297.56;
+    video.duration = 3297.56;
+    player.currentTime = 1012;
+    video.currentTime = 1012;
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => 988.54,
+        end: () => 1021.38,
+      },
+    });
+    Object.defineProperty(video, 'readyState', {
+      configurable: true,
+      value: 4,
+    });
+    hls.startLoad.mockClear();
+
+    // Defer fatal prefetch 404 for fragment [1021.46, 1024.78] while 9.38s healthy runway remains.
+    act(() => {
+      errorHandler('hlsError', {
+        type: 'networkError',
+        details: 'fragLoadError',
+        fatal: true,
+        frag: { start: 1021.46, end: 1024.78, duration: 3.32 },
+      });
+    });
+    expect(hls.startLoad).not.toHaveBeenCalled();
+
+    // Advance playhead to 1020.5s (0.96s before fragStart) and fire video:timeupdate.
+    await act(async () => {
+      player.currentTime = 1020.5;
+      video.currentTime = 1020.5;
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must jump cleanly past fragEnd (1024.78 + 0.5 = 1025.28) rather than
+    // landing inside the broken fragment around 1024.45.
+    expect(video.currentTime).toBeGreaterThanOrEqual(1025.28);
+    expect(hls.startLoad).toHaveBeenCalledWith(expect.any(Number));
+    const startLoadTarget = hls.startLoad.mock.calls.at(-1)?.[0] as number;
+    expect(startLoadTarget).toBeGreaterThanOrEqual(1025.28);
+  });
+
+  it('holds the first post-selection source-preference batch until startup clears on fast-path prefer=true', async () => {
+    const manySources = Array.from({ length: 8 }, (_, index) =>
+      createSource({
+        source: `src${index}`,
+        id: String(index + 1),
+        title: '核心集成测试',
+        source_name: `线路${index}`,
+        episodes: [`https://s${index}.example/ep1.m3u8`],
+      })
+    );
+    mockSearchParams = new URLSearchParams(
+      'title=%E6%A0%B8%E5%BF%83%E9%9B%86%E6%88%90%E6%B5%8B%E8%AF%95&prefer=true'
+    );
+    const preferenceCalls: Array<Record<string, unknown>> = [];
+    const baseFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input.toString();
+        if (url.startsWith('/api/search')) {
+          return {
+            ok: true,
+            json: async () => ({ results: manySources }),
+          } as Response;
+        }
+        if (url.startsWith('/api/source-preference')) {
+          const parsed =
+            init && typeof init.body === 'string'
+              ? (JSON.parse(init.body) as Record<string, unknown>)
+              : {};
+          preferenceCalls.push(parsed);
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  rankScore: 98,
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return baseFetch(input, init);
+      }
+    );
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Batch 0 confirmed src0-1 fast; batch 1 must NOT leak through the handoff
+    // gap while startup critical window is still active (before first frame).
+    expect(preferenceCalls).toHaveLength(1);
+    expect(preferenceCalls[0]?.startupProbe).toBe(true);
+    expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(true);
+
+    // Once first-frame readiness clears startup automatically, batch 1 resumes cleanly.
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(false);
+    expect(preferenceCalls).toHaveLength(2);
+  });
 });
