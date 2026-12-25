@@ -3,7 +3,10 @@ export type CriticalWindowReason =
   | 'seeking'
   | 'recovery'
   | 'switching'
+  | 'buffering'
   | (string & NonNullable<unknown>);
+
+export type ProbeCriticalWindowReason = CriticalWindowReason;
 
 export type ProbePriority = 'urgent' | 'background';
 
@@ -79,15 +82,18 @@ function defaultCreateAbortError(reason?: string): Error {
 
 /**
  * Coordinates foreground critical playback windows (`startup`, `seeking`,
- * `recovery`, `switching`) against background and urgent network probes.
+ * `recovery`, `switching`, `buffering`) against background and urgent network
+ * probes.
  *
- * Design (Exp 2A Arm C):
+ * Design (Exp 2A Arm C + Phase 2 4A):
  * - Background probes are serialized (`maxBackgroundConcurrency = 1` by default).
- * - Opening any critical window or scheduling an urgent recovery probe
- *   immediately aborts in-flight background probes via `AbortController`.
- * - Queued (and optionally preempted) background probes automatically resume
- *   once all critical windows close and urgent probes finish, respecting an
- *   optional `resumeSettleMs` debounce.
+ * - Opening any critical window (including pre-R0 `buffering` starvation) or
+ *   scheduling an urgent recovery probe immediately aborts in-flight background
+ *   probes via `AbortController`.
+ * - Tasks scheduled with `requeueOnPreempt: false` (default) abort immediately
+ *   and never auto-requeue; tasks with `requeueOnPreempt: true` automatically
+ *   retry once all critical windows close and urgent probes finish, respecting
+ *   an optional `resumeSettleMs` debounce.
  */
 export class PlaybackProbeCoordinator {
   private readonly maxBackgroundConcurrency: number;
@@ -365,6 +371,8 @@ export class PlaybackProbeCoordinator {
         requeued.push(handle.entry);
         handle.controller.abort(error);
       } else {
+        handle.preempted = false;
+        handle.entry.requeueOnPreempt = false;
         handle.controller.abort(error);
       }
     }
