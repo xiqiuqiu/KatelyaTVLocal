@@ -30,11 +30,10 @@ describe('Light Cinema navigation', () => {
     push.mockReset();
   });
 
-  it('keeps four mobile destinations and exposes personal content through one menu', () => {
-    const open = jest.fn();
-    render(<MobileBottomNav activePath='/?tab=favorites' onOpenMenu={open} />);
+  it('keeps four mobile destinations and links personal settings directly', () => {
+    render(<MobileBottomNav activePath='/?tab=favorites' />);
     const nav = screen.getByRole('navigation', { name: '手机导航' });
-    expect(within(nav).getAllByRole('link')).toHaveLength(3);
+    expect(within(nav).getAllByRole('link')).toHaveLength(4);
     expect(within(nav).getByRole('link', { name: '发现' })).toHaveAttribute(
       'href',
       '/douban'
@@ -43,18 +42,20 @@ describe('Light Cinema navigation', () => {
       'data-active',
       'false'
     );
-    const mine = within(nav).getByRole('button', { name: '我的' });
+    const mine = within(nav).getByRole('link', { name: '我的' });
+    expect(mine).toHaveAttribute('href', '/settings');
     expect(mine).toHaveAttribute('data-active', 'true');
-    fireEvent.click(mine);
-    expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps TV mode switch out of the shared header and submits search queries', () => {
+  it('keeps TV mode switch and duplicate account menu out of the shared header and submits search queries', () => {
     mockPathname = '/search';
     mockParams = new URLSearchParams('q=庆余年&mode=ai&tv=0');
     render(<TopSearchBar />);
     expect(
       screen.queryByRole('link', { name: '进入电视模式' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '账号菜单' })
     ).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'AI 找片' })).toHaveAttribute(
       'href',

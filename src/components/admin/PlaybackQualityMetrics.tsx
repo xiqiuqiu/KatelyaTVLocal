@@ -131,7 +131,7 @@ function SourceRankingComparison({
 
   return (
     <div
-      className={`ui-admin-table-region overflow-x-auto rounded-lg border border-[rgb(var(--ui-border))] transition-opacity ${
+      className={`ui-admin-table-region overflow-x-auto transition-opacity ${
         loading ? 'opacity-60' : ''
       }`}
       role='region'
@@ -139,7 +139,7 @@ function SourceRankingComparison({
       tabIndex={0}
     >
       <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-left text-sm'>
-        <thead className='bg-[rgb(var(--ui-surface))]'>
+        <thead>
           <tr>
             <th
               className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'
@@ -351,7 +351,7 @@ export default function PlaybackQualityMetrics() {
       {message && <p role='status'>{message}</p>}
       {qoe && (
         <div
-          className={`grid gap-3 transition-opacity sm:grid-cols-2 ${
+          className={`grid gap-3 transition-opacity sm:grid-cols-2 lg:grid-cols-4 ${
             loading ? 'opacity-60' : ''
           }`}
         >
@@ -446,13 +446,13 @@ export default function PlaybackQualityMetrics() {
           ) : (
             <>
               <div
-                className='ui-admin-table-region overflow-x-auto rounded-lg border border-[rgb(var(--ui-border))]'
+                className='ui-admin-table-region overflow-x-auto'
                 role='region'
                 aria-label='最近播放记录'
                 tabIndex={0}
               >
                 <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-left text-sm'>
-                  <thead className='bg-[rgb(var(--ui-surface))]'>
+                  <thead>
                     <tr>
                       <th className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                         开始时间（台北）

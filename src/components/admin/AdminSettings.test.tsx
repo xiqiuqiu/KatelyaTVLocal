@@ -9,10 +9,13 @@ import {
 import { AdminConfig } from '@/lib/admin.types';
 
 import { AdminSettings } from './AdminSettings';
+
 let mockRole: 'owner' | 'admin' = 'admin';
+
 jest.mock('@/lib/auth', () => ({
   getRuntimeCurrentUser: () => ({ username: 'admin-self', role: mockRole }),
 }));
+
 const config: AdminConfig = {
   SiteConfig: {
     SiteName: '测试站点',
@@ -40,7 +43,7 @@ const config: AdminConfig = {
 beforeEach(() => {
   mockRole = 'admin';
   window.RUNTIME_CONFIG = { STORAGE_TYPE: 'localstorage' };
-  window.history.replaceState(null, '', '/');
+  window.history.replaceState(null, '', '/admin');
   jest.clearAllMocks();
   global.fetch = jest.fn().mockImplementation(async () => ({
     ok: true,
@@ -50,11 +53,14 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks());
 
-it('reorders sources with buttons and keeps the original explicit save contract', async () => {
+it('reorders sources with buttons, surfaces Save Order in the top toolbar, and keeps explicit save contract', async () => {
   const consoleError = jest.spyOn(console, 'error');
-  render(<AdminSettings groupId='content' tvMode />);
-  fireEvent.click(await screen.findByRole('tab', { name: '视频源配置' }));
+  render(<AdminSettings initialSection='siteConfig' tvMode />);
+  fireEvent.click(await screen.findByRole('tab', { name: '视频源' }));
 
+  expect(new URLSearchParams(window.location.search).get('section')).toBe(
+    'videoSource'
+  );
   expect(screen.getByRole('button', { name: '上移 来源甲' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '下移 来源乙' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: '下移 来源甲' }));
@@ -64,6 +70,8 @@ it('reorders sources with buttons and keeps the original explicit save contract'
   expect(rows[1]).toHaveTextContent('来源乙');
   expect(rows[2]).toHaveTextContent('来源甲');
   expect(fetch).toHaveBeenCalledTimes(1);
+
+  expect(screen.getByRole('button', { name: '撤销排序' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '保存排序' }));
   await waitFor(() =>
     expect(fetch).toHaveBeenCalledWith('/api/admin/source', {
@@ -79,9 +87,9 @@ it('reorders sources with buttons and keeps the original explicit save contract'
   ).toEqual([]);
 });
 
-it('keeps owner and peer administrator operations hidden from an administrator', async () => {
-  render(<AdminSettings groupId='access' tvMode />);
-  await screen.findByRole('tab', { name: '用户配置' });
+it('expands user password and delete controls inline directly beneath the target row and enforces role permissions', async () => {
+  render(<AdminSettings initialSection='userConfig' tvMode />);
+  await screen.findByRole('tab', { name: '用户' });
 
   expect(
     screen.queryByRole('button', { name: '重置全部配置' })
@@ -89,21 +97,28 @@ it('keeps owner and peer administrator operations hidden from an administrator',
   const ownerRow = screen.getByText('site-owner').closest('tr');
   const peerRow = screen.getByText('admin-other').closest('tr');
   const viewerRow = screen.getByText('viewer').closest('tr');
-  expect(ownerRow).not.toBeNull();
-  expect(peerRow).not.toBeNull();
-  expect(viewerRow).not.toBeNull();
   if (!ownerRow || !peerRow || !viewerRow) throw new Error('用户行未渲染');
   expect(within(ownerRow).queryAllByRole('button')).toHaveLength(0);
   expect(within(peerRow).queryAllByRole('button')).toHaveLength(0);
+
+  fireEvent.click(within(viewerRow).getByRole('button', { name: '修改密码' }));
+  const nextRow = viewerRow.nextElementSibling;
+  expect(nextRow).not.toBeNull();
+  expect(nextRow).toHaveClass('ui-inline-row-panel');
   expect(
-    within(viewerRow).getByRole('button', { name: '删除用户' })
+    within(nextRow as HTMLElement).getByLabelText('新密码')
   ).toBeInTheDocument();
+
+  fireEvent.click(within(viewerRow).getByRole('button', { name: '删除用户' }));
+  expect(
+    screen.getByRole('region', { name: '确认删除用户' }).closest('tr')
+  ).toBe(viewerRow.nextElementSibling);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('cancels a destructive reset without sending a mutation request', async () => {
   mockRole = 'owner';
-  render(<AdminSettings groupId='content' tvMode />);
+  render(<AdminSettings tvMode />);
   fireEvent.click(await screen.findByRole('button', { name: '重置全部配置' }));
   const confirmRegion = screen.getByRole('region', {
     name: '确认重置全部配置',
@@ -121,21 +136,21 @@ it('shows a retryable error without rendering administration controls after a re
     ok: false,
     json: async () => ({ error: '无权限' }),
   });
-  render(<AdminSettings groupId='content' tvMode />);
+  render(<AdminSettings tvMode />);
   expect(await screen.findByRole('alert')).toHaveTextContent('无权限');
   expect(
-    screen.queryByRole('tablist', { name: '内容与站点' })
+    screen.queryByRole('tablist', { name: '站点管理分类' })
   ).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
   expect(
-    await screen.findByRole('tablist', { name: '内容与站点' })
+    await screen.findByRole('tablist', { name: '站点管理分类' })
   ).toBeInTheDocument();
 });
 
-it('associates visible site and registration labels with their actual controls', async () => {
-  const { rerender } = render(<AdminSettings groupId='content' tvMode />);
+it('associates visible site and registration labels with their controls and summarizes env-managed D1 fields', async () => {
+  render(<AdminSettings tvMode />);
   await screen.findByRole('tab', { name: '站点配置' });
-  rerender(<AdminSettings groupId='access' tvMode />);
+  fireEvent.click(screen.getByRole('tab', { name: '用户' }));
 
   for (const id of [
     'admin-allow-register',
@@ -155,40 +170,35 @@ it('associates visible site and registration labels with their actual controls',
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it('keeps unsaved forms mounted across tabs and management groups', async () => {
-  const { rerender } = render(<AdminSettings groupId='content' />);
+it('hides disabled env-managed inputs in D1 mode and shows compact summary', async () => {
+  window.RUNTIME_CONFIG = { STORAGE_TYPE: 'd1' };
+  render(<AdminSettings initialSection='siteConfig' />);
+  expect(await screen.findByText('由环境变量托管')).toBeVisible();
+  expect(screen.queryByLabelText('站点名称')).not.toBeInTheDocument();
+  expect(screen.getByLabelText(/搜索接口可拉取最大页数/)).toBeVisible();
+});
+
+it('keeps unsaved forms mounted across flat single-level tabs', async () => {
+  render(<AdminSettings />);
   const name = await screen.findByLabelText('站点名称');
   fireEvent.change(name, { target: { value: '未保存' } });
-  fireEvent.click(screen.getByRole('tab', { name: '视频源配置' }));
-  expect(screen.getByRole('tabpanel', { name: '视频源配置' })).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', { name: '视频源' }));
+  expect(screen.getByRole('tabpanel', { name: '视频源' })).toBeVisible();
   expect(name).not.toBeVisible();
-  rerender(<AdminSettings groupId='access' />);
-  expect(screen.getByRole('tabpanel', { name: '用户配置' })).toBeVisible();
-  rerender(<AdminSettings groupId='content' />);
-  expect(screen.getByRole('tab', { name: '视频源配置' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  );
+  fireEvent.click(screen.getByRole('tab', { name: '用户' }));
+  expect(screen.getByRole('tabpanel', { name: '用户' })).toBeVisible();
   fireEvent.click(screen.getByRole('tab', { name: '站点配置' }));
   expect(name).toBeVisible();
   expect(name).toHaveValue('未保存');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
-it('opens the requested panel inside its management group', async () => {
-  render(
-    <AdminSettings groupId='content' initialSection='videoSource' tvMode />
-  );
-  expect(
-    await screen.findByRole('tabpanel', { name: '视频源配置' })
-  ).toBeVisible();
-  expect(screen.getAllByRole('tab')).toHaveLength(2);
-  expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
-});
 
-it('switches settings tabs with desktop arrow keys', async () => {
-  render(<AdminSettings groupId='content' />);
-  const first = await screen.findByRole('tab', { name: '站点配置' });
-  const second = screen.getByRole('tab', { name: '视频源配置' });
+it('switches flat admin tabs with desktop arrow keys and syncs section to URL', async () => {
+  render(<AdminSettings />);
+  const tabs = await screen.findAllByRole('tab');
+  expect(tabs).toHaveLength(6);
+  const first = screen.getByRole('tab', { name: '站点配置' });
+  const second = screen.getByRole('tab', { name: '视频源' });
   expect(first).toHaveAttribute('data-active', 'true');
   expect(second).not.toHaveAttribute('data-active');
   first.focus();
@@ -196,7 +206,10 @@ it('switches settings tabs with desktop arrow keys', async () => {
   expect(second).toHaveFocus();
   expect(second).toHaveAttribute('data-active', 'true');
   expect(first).not.toHaveAttribute('data-active');
-  expect(screen.getByRole('tabpanel', { name: '视频源配置' })).toBeVisible();
+  expect(screen.getByRole('tabpanel', { name: '视频源' })).toBeVisible();
+  expect(new URLSearchParams(window.location.search).get('section')).toBe(
+    'videoSource'
+  );
 });
 
 it('checks the select-all checkbox when all selectable non-config sources are selected', async () => {
@@ -217,7 +230,7 @@ it('checks the select-all checkbox when all selectable non-config sources are se
     json: async () => ({ Config: mixedConfig, Role: mockRole }),
   });
 
-  render(<AdminSettings groupId='content' initialSection='videoSource' />);
+  render(<AdminSettings initialSection='videoSource' />);
   fireEvent.click(await screen.findByRole('button', { name: '批量选择' }));
 
   const selectAll = screen.getByRole('checkbox', {
@@ -287,9 +300,7 @@ it('separates cohorts and distinguishes missing samples, zero success and unavai
       return { ok: true, json: async () => payload };
     }
   );
-  render(
-    <AdminSettings groupId='diagnostics' initialSection='playbackDebug' />
-  );
+  render(<AdminSettings initialSection='playbackDebug' />);
   expect(await screen.findAllByText('暂无样本')).toHaveLength(4);
   for (const time of ['11:36:25', '11:36:34', '11:38:29']) {
     expect(
@@ -338,7 +349,7 @@ it('separates cohorts and distinguishes missing samples, zero success and unavai
 });
 
 it('syncs playback metrics filters to URL, collapses visits past 5, and preserves stats while refreshing', async () => {
-  window.history.replaceState(null, '', '/?settings=diagnostics');
+  window.history.replaceState(null, '', '/admin?section=playbackDebug');
   const deferredRefresh: { resolve?: () => void } = {};
   let metricsCallCount = 0;
 
@@ -404,9 +415,7 @@ it('syncs playback metrics filters to URL, collapses visits past 5, and preserve
     return { ok: true, json: async () => ({ Config: config, Role: mockRole }) };
   });
 
-  render(
-    <AdminSettings groupId='diagnostics' initialSection='playbackDebug' />
-  );
+  render(<AdminSettings initialSection='playbackDebug' />);
 
   expect(await screen.findByText('75%')).toBeVisible();
   expect(screen.getByText('user-5')).toBeVisible();
@@ -416,7 +425,6 @@ it('syncs playback metrics filters to URL, collapses visits past 5, and preserve
   expect(screen.getByText('user-7')).toBeVisible();
 
   fireEvent.click(screen.getByRole('button', { name: '刷新统计' }));
-  // Previous stats stay visible while refresh is in-flight
   expect(screen.getByText('75%')).toBeVisible();
   expect(deferredRefresh.resolve).toBeDefined();
   deferredRefresh.resolve?.();
@@ -430,13 +438,13 @@ it('syncs playback metrics filters to URL, collapses visits past 5, and preserve
   fireEvent.click(screen.getByRole('button', { name: '查看线路排名对比' }));
 
   const params = new URLSearchParams(window.location.search);
-  expect(params.get('settings')).toBe('diagnostics');
+  expect(params.get('section')).toBe('playbackDebug');
   expect(params.get('cohort')).toBe('test');
   expect(params.get('showRanking')).toBe('1');
   expect(await screen.findByText('对照组（默认排序）')).toBeVisible();
 });
 
-it('shows loading skeleton before invites resolve and confirms invite disable inline', async () => {
+it('shows loading skeleton before invites resolve and confirms invite disable inline beneath the row', async () => {
   const deferredInvites: { resolve?: () => void } = {};
   (fetch as jest.Mock).mockImplementation(async (url: string) => {
     if (url.includes('registration-invites')) {
@@ -463,7 +471,7 @@ it('shows loading skeleton before invites resolve and confirms invite disable in
     return { ok: true, json: async () => ({ Config: config, Role: mockRole }) };
   });
 
-  render(<AdminSettings groupId='access' initialSection='inviteConfig' />);
+  render(<AdminSettings initialSection='inviteConfig' />);
 
   expect(
     await screen.findByRole('status', { name: '正在加载邀请码' })
@@ -471,15 +479,17 @@ it('shows loading skeleton before invites resolve and confirms invite disable in
   expect(screen.queryByText('暂无邀请码')).not.toBeInTheDocument();
 
   deferredInvites.resolve?.();
-  expect(await screen.findByText('INV-001')).toBeVisible();
+  const inviteCell = await screen.findByText('INV-001');
+  const inviteRow = inviteCell.closest('tr');
   expect(screen.getByRole('button', { name: '刷新邀请码' })).toBeVisible();
   expect(screen.getByRole('button', { name: '复制链接' })).toHaveClass(
-    'ui-secondary-button'
+    'ui-admin-ghost-button'
   );
 
   fireEvent.click(screen.getByRole('button', { name: '禁用邀请码' }));
   const confirmRegion = screen.getByRole('region', { name: '确认禁用邀请码' });
   expect(confirmRegion).toBeVisible();
+  expect(confirmRegion.closest('tr')).toBe(inviteRow?.nextElementSibling);
   fireEvent.click(within(confirmRegion).getByRole('button', { name: '取消' }));
   expect(
     screen.queryByRole('region', { name: '确认禁用邀请码' })

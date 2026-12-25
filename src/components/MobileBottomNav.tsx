@@ -11,8 +11,6 @@ import {
 
 interface MobileBottomNavProps {
   activePath?: string;
-  onOpenMenu?: () => void;
-  menuOpen?: boolean;
 }
 
 const icons: Record<string, typeof Home> = {
@@ -21,16 +19,13 @@ const icons: Record<string, typeof Home> = {
   search: Search,
 };
 
-export default function MobileBottomNav({
-  activePath,
-  onOpenMenu,
-  menuOpen = false,
-}: MobileBottomNavProps) {
+export default function MobileBottomNav({ activePath }: MobileBottomNavProps) {
   const pathname = usePathname();
   const currentActive = activePath ?? pathname;
   const personalActive =
     isNavigationItemActive(currentActive, '/?tab=favorites') ||
-    ['/history', '/admin'].includes(pathname);
+    ['/history', '/settings', '/admin'].includes(pathname) ||
+    ['/history', '/settings', '/admin'].includes(currentActive);
   const itemClass =
     'flex min-h-14 w-full flex-col items-center justify-center gap-1 rounded-ui-sm text-[11px] font-medium transition-colors';
 
@@ -44,7 +39,7 @@ export default function MobileBottomNav({
             <li key={item.key}>
               <Link
                 href={item.href}
-                data-active={active && !menuOpen}
+                data-active={active}
                 aria-current={active ? 'page' : undefined}
                 className={itemClass}
               >
@@ -55,17 +50,15 @@ export default function MobileBottomNav({
           );
         })}
         <li>
-          <button
-            type='button'
-            onClick={onOpenMenu}
-            aria-haspopup='dialog'
-            aria-expanded={menuOpen}
-            data-active={personalActive || menuOpen}
+          <Link
+            href='/settings'
+            data-active={personalActive}
+            aria-current={personalActive ? 'page' : undefined}
             className={itemClass}
           >
             <User aria-hidden className='h-5 w-5' />
             <span>我的</span>
-          </button>
+          </Link>
         </li>
       </ul>
     </nav>

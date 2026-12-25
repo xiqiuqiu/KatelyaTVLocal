@@ -21,12 +21,15 @@ import {
   catalogNavigationItems,
   isNavigationItemActive,
 } from '@/lib/ui/navigation';
+import {
+  isLegacyPersonalSettingsKey,
+  resolveAdminSection,
+} from '@/lib/ui/settings';
 
 import MobileBottomNav from '@/components/MobileBottomNav';
 import Sidebar from '@/components/Sidebar';
 import { useSite } from '@/components/SiteProvider';
 import TopSearchBar from '@/components/TopSearchBar';
-import { UserMenu } from '@/components/UserMenu';
 import useTvBrowseNavigation from '@/components/useTvBrowseNavigation';
 
 interface AppShellProps {
@@ -52,7 +55,6 @@ export default function AppShell({
   modeHref,
 }: AppShellProps) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const { siteName } = useSite();
   const browsePage =
@@ -61,6 +63,7 @@ export default function AppShell({
       '/?tab=favorites',
       '/history',
       '/search',
+      '/settings',
       '/admin',
       '/discover',
     ].includes(activePath) || activePath.startsWith('/douban');
@@ -68,13 +71,32 @@ export default function AppShell({
     rootRef,
     tvMode && browsePage,
     activePath,
-    activePath === '/admin'
+    activePath === '/admin' || activePath === '/settings'
   );
 
   useEffect(() => {
-    const mode = new URLSearchParams(window.location.search).get('tv');
-    if (mode !== '0' && mode !== '1') return;
-    writeTvModePreferenceCookie(mode === '1');
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('tv');
+    if (mode === '0' || mode === '1') {
+      writeTvModePreferenceCookie(mode === '1');
+    }
+
+    // 兼容历史 /?settings=... 书签链接，自动跳转到独立 /settings 或 /admin 页面
+    const legacySettings = params.get('settings');
+    if (legacySettings && window.location.pathname === '/') {
+      const targetTv = mode === '1' || tvMode;
+      const adminSection = resolveAdminSection(legacySettings);
+      if (adminSection) {
+        const target = buildTvModeHref(
+          `/admin?section=${adminSection}`,
+          targetTv
+        );
+        window.location.replace(target);
+      } else if (isLegacyPersonalSettingsKey(legacySettings)) {
+        const target = buildTvModeHref('/settings', targetTv);
+        window.location.replace(target);
+      }
+    }
   }, [tvMode, modeHref]);
 
   useEffect(() => {
@@ -114,6 +136,10 @@ export default function AppShell({
     setIsSidebarCollapsed(next);
   };
 
+  const tvSettingsActive =
+    isNavigationItemActive(activePath, '/settings') ||
+    isNavigationItemActive(activePath, '/admin');
+
   return (
     <div
       ref={rootRef}
@@ -125,8 +151,6 @@ export default function AppShell({
         <TopSearchBar
           isSidebarCollapsed={isSidebarCollapsed}
           onToggleSidebar={handleToggleSidebar}
-          onOpenMenu={() => setMenuOpen(true)}
-          menuOpen={menuOpen}
         />
       )}
       <div className={`relative min-h-dvh ${tvMode ? '' : 'ui-shell-body'}`}>
@@ -136,7 +160,6 @@ export default function AppShell({
               activePath={activePath}
               onToggle={setIsSidebarCollapsed}
               collapsed={isSidebarCollapsed}
-              onOpenMenu={() => setMenuOpen(true)}
             />
           </div>
         )}
@@ -187,17 +210,16 @@ export default function AppShell({
                     {label}
                   </Link>
                 ))}
-                <button
-                  type='button'
+                <Link
+                  href={buildTvModeHref('/settings', true)}
                   className='ui-nav-item ml-auto'
-                  aria-haspopup='dialog'
-                  aria-expanded={menuOpen}
                   data-tv-focus-key='nav-settings'
-                  onClick={() => setMenuOpen(true)}
+                  data-active={tvSettingsActive}
+                  aria-current={tvSettingsActive ? 'page' : undefined}
                 >
                   <Settings aria-hidden className='h-6 w-6' />
                   设置
-                </button>
+                </Link>
               </nav>
             )}
             {/* 电视模式保留顶部分类导航：10-foot 界面焦点路径依赖它 */}
@@ -226,19 +248,9 @@ export default function AppShell({
       </div>
       {!tvMode && (
         <div className='md:hidden'>
-          <MobileBottomNav
-            activePath={activePath}
-            onOpenMenu={() => setMenuOpen(true)}
-            menuOpen={menuOpen}
-          />
+          <MobileBottomNav activePath={activePath} />
         </div>
       )}
-      <UserMenu
-        open={menuOpen}
-        onOpenChange={setMenuOpen}
-        tvMode={tvMode}
-        modeHref={modeHref}
-      />
     </div>
   );
 }

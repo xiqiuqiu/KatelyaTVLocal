@@ -31,8 +31,6 @@ jest.mock('@/components/MobileBottomNav', () => () => (
   <div data-testid='mobile-bottom-nav' />
 ));
 
-jest.mock('@/components/UserMenu', () => ({ UserMenu: () => null }));
-
 describe('AppShell', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -55,14 +53,20 @@ describe('AppShell', () => {
     expect(
       screen.queryByRole('link', { name: '退出电视模式' })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '设置' })).toHaveAttribute(
+      'href',
+      '/settings?tv=1'
+    );
 
     view.rerender(
       <AppShell activePath='/play' tvMode>
         play
       </AppShell>
     );
-    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '设置' })).toHaveAttribute(
+      'href',
+      '/settings?tv=1'
+    );
   });
 
   it('keeps all discovery categories and mode context reachable on TV', () => {
@@ -87,7 +91,10 @@ describe('AppShell', () => {
       'aria-current',
       'page'
     );
-    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '设置' })).toHaveAttribute(
+      'href',
+      '/settings?tv=1'
+    );
     expect(
       screen.queryByRole('link', { name: '退出电视模式' })
     ).not.toBeInTheDocument();

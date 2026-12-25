@@ -1,12 +1,10 @@
 'use client';
 
-import { Menu, MessageSquareText, Search, User } from 'lucide-react';
+import { Menu, MessageSquareText, Search } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-
-import { getRuntimeCurrentUser } from '@/lib/auth';
 
 import { useSite } from './SiteProvider';
 import { ThemeToggle } from './ThemeToggle';
@@ -14,29 +12,20 @@ import { ThemeToggle } from './ThemeToggle';
 interface TopSearchBarProps {
   isSidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
-  onOpenMenu?: () => void;
-  menuOpen?: boolean;
 }
 
 const TopSearchBar = ({
   isSidebarCollapsed = false,
   onToggleSidebar,
-  onOpenMenu,
-  menuOpen = false,
 }: TopSearchBarProps) => {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { siteName } = useSite();
   const [query, setQuery] = useState('');
-  const [username, setUsername] = useState<string | null>(null);
 
   useEffect(() => {
     setQuery(searchParams.get('q') ?? '');
   }, [searchParams]);
-
-  useEffect(() => {
-    setUsername(getRuntimeCurrentUser()?.username ?? null);
-  }, []);
 
   const handleSearch = (event: React.FormEvent) => {
     event.preventDefault();
@@ -111,26 +100,6 @@ const TopSearchBar = ({
         </form>
         <div className='flex shrink-0 items-center gap-1'>
           <ThemeToggle />
-          <button
-            type='button'
-            onClick={onOpenMenu}
-            aria-label='账号菜单'
-            aria-haspopup='dialog'
-            aria-expanded={menuOpen}
-            className='ui-topbar-account hidden md:inline-flex'
-          >
-            <User
-              aria-hidden
-              className={`h-4 w-4 ${
-                menuOpen
-                  ? 'text-[rgb(var(--ui-text))]'
-                  : 'text-[rgb(var(--ui-text-muted))]'
-              }`}
-            />
-            <span className='hidden max-w-[9rem] truncate lg:inline'>
-              {username || '未登录'}
-            </span>
-          </button>
         </div>
       </div>
     </header>

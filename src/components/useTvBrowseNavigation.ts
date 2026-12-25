@@ -78,10 +78,9 @@ export default function useTvBrowseNavigation(
       editingField = null;
     };
     const registerFields = (scope: HTMLElement) => {
-      const formScope =
-        manageInputs || scope.matches('.ui-admin-dialog')
-          ? scope
-          : scope.querySelector<HTMLElement>('[data-admin-settings]');
+      const formScope = manageInputs
+        ? scope
+        : scope.querySelector<HTMLElement>('[data-admin-settings]');
       if (!formScope) return;
       formScope
         .querySelectorAll<FormControl>(

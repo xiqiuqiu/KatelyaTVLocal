@@ -74,4 +74,31 @@ describe('Sidebar shell density', () => {
       screen.queryByRole('link', { name: /TVBox配置/ })
     ).not.toBeInTheDocument();
   });
+
+  it('links directly to /settings for all users and gates /admin to admins', () => {
+    window.RUNTIME_CONFIG = {
+      STORAGE_TYPE: 'd1',
+      CURRENT_USER: { username: 'viewer', role: 'user' },
+    };
+    const { unmount } = render(
+      <Sidebar activePath='/settings' collapsed={false} />
+    );
+
+    const settingsLink = screen.getByRole('link', { name: '设置' });
+    expect(settingsLink).toHaveAttribute('href', '/settings');
+    expect(settingsLink).toHaveAttribute('data-active', 'true');
+    expect(
+      screen.queryByRole('link', { name: '站点管理' })
+    ).not.toBeInTheDocument();
+
+    unmount();
+    window.RUNTIME_CONFIG = {
+      STORAGE_TYPE: 'd1',
+      CURRENT_USER: { username: 'owner', role: 'owner' },
+    };
+    render(<Sidebar activePath='/admin' collapsed={false} />);
+    const adminLink = screen.getByRole('link', { name: '站点管理' });
+    expect(adminLink).toHaveAttribute('href', '/admin');
+    expect(adminLink).toHaveAttribute('data-active', 'true');
+  });
 });
