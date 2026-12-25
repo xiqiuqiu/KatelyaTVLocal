@@ -75,6 +75,16 @@ import { createHlsResumeFragmentLoader } from '@/lib/hls-resume-fragment-loader'
 import { takeBannerClick } from '@/lib/home-banner.client';
 import { stopVideoElementLoading } from '@/lib/media-cleanup';
 import {
+  type NetworkInformationLike,
+  type NextEpisodePrewarmController,
+  type NextEpisodePrewarmIdentity,
+  createNextEpisodePrewarmController,
+  createPrewarmAwareLoaderClass,
+  isSamePrewarmIdentity,
+  resolveNextEpisodePrewarmPolicy,
+  shouldStartNextEpisodePrewarm,
+} from '@/lib/next-episode-prewarm';
+import {
   buildPlayIdentityKey,
   consumePlayIdentityInitSkip,
   consumeSystemPause,
@@ -167,6 +177,10 @@ import {
   shouldStartProgressiveSourceProbe,
 } from '@/lib/progressive-source-probe';
 import { classifySearchResult } from '@/lib/search-category';
+import {
+  dedupeAndAppendSearchResults,
+  runTieredColdStartSearch,
+} from '@/lib/search-early-return-client';
 import {
   clearAttemptedLedgersOnEpisodeChange,
   clearAttemptedLedgersOnTitleChange,
@@ -2115,6 +2129,91 @@ function usePlayPageSession() {
   const probeCoordinatorRef = useLazyRef<PlaybackProbeCoordinator>(() =>
     createPlaybackProbeCoordinator({ maxBackgroundConcurrency: 1 })
   );
+  const nextEpisodePrewarmRef = useLazyRef<NextEpisodePrewarmController>(() =>
+    createNextEpisodePrewarmController()
+  );
+  const prewarmScheduledIdentityKeyRef = useRef<string | null>(null);
+  const lastActiveHlsSourceKeyRef = useRef<string>('');
+  const lastSameSourceHlsBwRef = useRef<{
+    sourceKey: string;
+    bandwidthEstimate: number;
+  } | null>(null);
+  const abortNextEpisodePrewarm = (reason: string) => {
+    prewarmScheduledIdentityKeyRef.current = null;
+    nextEpisodePrewarmRef.current.abortAndClear(reason);
+  };
+  const invalidatePrewarmUnlessTarget = (
+    targetIdentity: NextEpisodePrewarmIdentity | null,
+    reason: string
+  ) => {
+    const state = nextEpisodePrewarmRef.current.getState();
+    if (state.status === 'idle') return;
+    if (
+      !targetIdentity ||
+      !isSamePrewarmIdentity(state.identity, targetIdentity)
+    ) {
+      abortNextEpisodePrewarm(reason);
+    }
+  };
+  const setBufferingCriticalWindow = (active: boolean, reason?: string) => {
+    const coordinator = probeCoordinatorRef.current;
+    if (active) {
+      // Only treat buffering/starvation as an active-playback preemption once
+      // the current media epoch is ready; during episode/source startup transitions,
+      // 'startup'/'switching' already gates background probes and must not wipe
+      // the target episode's prewarm slot before CustomHlsJsLoader consumes it.
+      if (
+        !progressMediaEpochRef.current.ready ||
+        sourceChangeMediaAttemptRef.current !== null
+      ) {
+        return;
+      }
+      if (!coordinator.isCriticalWindowActive('buffering')) {
+        coordinator.enterCriticalWindow('buffering');
+      }
+      abortNextEpisodePrewarm(reason ?? 'buffering');
+    } else if (coordinator.isCriticalWindowActive('buffering')) {
+      coordinator.clearCriticalWindow('buffering');
+    }
+  };
+  const waitForProbeCoordinatorBackgroundWindow = async (
+    signal?: AbortSignal,
+    shouldStopWaiting?: () => boolean
+  ) => {
+    const coordinator = probeCoordinatorRef.current;
+    if (
+      signal?.aborted ||
+      shouldStopWaiting?.() ||
+      !coordinator.isCriticalWindowActive()
+    ) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        unsubscribe();
+        signal?.removeEventListener('abort', finish);
+        resolve();
+      };
+      const unsubscribe = coordinator.subscribe(() => {
+        if (shouldStopWaiting?.() || !coordinator.isCriticalWindowActive()) {
+          finish();
+        }
+      });
+      if (signal) {
+        if (signal.aborted) {
+          finish();
+          return;
+        }
+        signal.addEventListener('abort', finish, { once: true });
+      }
+      if (shouldStopWaiting?.() || !coordinator.isCriticalWindowActive()) {
+        finish();
+      }
+    });
+  };
   const [sessionFailedSourceKeys, setSessionFailedSourceKeys] = useState<
     Set<string>
   >(() => new Set());
@@ -2175,6 +2274,7 @@ function usePlayPageSession() {
       if (!coordinator.isCriticalWindowActive('seeking')) {
         coordinator.enterCriticalWindow('seeking');
       }
+      abortNextEpisodePrewarm('seeking');
     } else if (coordinator.isCriticalWindowActive('seeking')) {
       coordinator.clearCriticalWindow('seeking');
     }
@@ -2188,6 +2288,7 @@ function usePlayPageSession() {
       if (!coordinator.isCriticalWindowActive('recovery')) {
         coordinator.enterCriticalWindow('recovery');
       }
+      abortNextEpisodePrewarm('recovery');
     } else if (coordinator.isCriticalWindowActive('recovery')) {
       coordinator.clearCriticalWindow('recovery');
     }
@@ -3144,6 +3245,8 @@ function usePlayPageSession() {
       if (hidden) {
         qoe.suspend();
         playbackStarvationRef.current = createPlaybackStarvationState();
+        setBufferingCriticalWindow(false);
+        abortNextEpisodePrewarm('page-hidden');
       }
       quality.setHidden(hidden);
       dispatchPlaybackSessionEvent({
@@ -3153,6 +3256,8 @@ function usePlayPageSession() {
       });
     };
     const onPageHide = (event: PageTransitionEvent) => {
+      setBufferingCriticalWindow(false);
+      abortNextEpisodePrewarm('pagehide');
       if (event.persisted) quality.setHidden(true);
       else {
         qoe.finish();
@@ -3469,6 +3574,11 @@ function usePlayPageSession() {
       },
     });
     playbackStarvationRef.current = sample.state;
+    if (sample.state.runwayStarvingSinceMs !== null || sample.starved) {
+      setBufferingCriticalWindow(true, 'runway-starving');
+    } else {
+      setBufferingCriticalWindow(false);
+    }
     if (!sample.starved) {
       return null;
     }
@@ -4554,10 +4664,12 @@ function usePlayPageSession() {
     state.manualInteractionUntil = 0;
     state.isSeeking = false;
     playbackStarvationRef.current = createPlaybackStarvationState();
+    setBufferingCriticalWindow(false);
   };
 
   const markHlsUserPause = (currentTime?: number) => {
     playbackStarvationRef.current = createPlaybackStarvationState();
+    setBufferingCriticalWindow(false);
     // iOS pauses MMS media while locking/backgrounding. That browser pause is
     // not user intent; preserving `playing` lets the foreground wake-up run.
     if (
@@ -4569,6 +4681,7 @@ function usePlayPageSession() {
       wasPlayingBeforeBackgroundRef.current = true;
       clearWaitingRecoveryTimer();
       resetProgressiveSourceProbeStability();
+      abortNextEpisodePrewarm('page-hidden');
       return;
     }
 
@@ -4577,6 +4690,7 @@ function usePlayPageSession() {
       playbackSessionStateRef.current.startup?.status !== 'active'
     )
       return;
+    abortNextEpisodePrewarm('user-pause');
     playbackQoeRef.current.suspend();
     playbackQualityRef.current.setPaused(true);
     dispatchPlaybackSessionEvent({
@@ -4885,6 +4999,8 @@ function usePlayPageSession() {
       return;
     }
     playbackQoeRef.current.suspend();
+    setBufferingCriticalWindow(false);
+    abortNextEpisodePrewarm('user-seek');
     activeMediaAttemptHandlersRef.current?.onUserSeek();
     dispatchPlaybackSessionEvent({
       type: 'user.seekStarted',
@@ -5050,6 +5166,9 @@ function usePlayPageSession() {
         })
       ) {
         resetHlsStallWindow('playback-progress-healthy', currentTime);
+        if (playbackStarvationRef.current.runwayStarvingSinceMs === null) {
+          setBufferingCriticalWindow(false);
+        }
       }
     }
   };
@@ -6229,33 +6348,7 @@ function usePlayPageSession() {
       onBatch: applyPreferenceResults,
       waitBeforeBatch: async (_batchIndex, signal) => {
         if (!startupSelectionCompleted) return;
-        const coordinator = probeCoordinatorRef.current;
-        if (!coordinator.isCriticalWindowActive()) return;
-        await new Promise<void>((resolve) => {
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            unsubscribe();
-            signal?.removeEventListener('abort', finish);
-            resolve();
-          };
-          const unsubscribe = coordinator.subscribe(() => {
-            if (!coordinator.isCriticalWindowActive()) {
-              finish();
-            }
-          });
-          if (signal) {
-            if (signal.aborted) {
-              finish();
-              return;
-            }
-            signal.addEventListener('abort', finish, { once: true });
-          }
-          if (!coordinator.isCriticalWindowActive()) {
-            finish();
-          }
-        });
+        await waitForProbeCoordinatorBackgroundWindow(signal);
       },
     });
     let preferenceSettled = false;
@@ -6336,6 +6429,176 @@ function usePlayPageSession() {
     return bestSource;
   };
 
+  const getNetworkConnectionInfo = (): NetworkInformationLike | null => {
+    if (typeof navigator === 'undefined') return null;
+    const nav = navigator as Navigator & {
+      connection?: NetworkInformationLike;
+      mozConnection?: NetworkInformationLike;
+      webkitConnection?: NetworkInformationLike;
+    };
+    return nav.connection ?? nav.mozConnection ?? nav.webkitConnection ?? null;
+  };
+
+  const buildPrewarmIdentityForEpisode = (
+    detailData: SearchResult | null | undefined,
+    episodeIndex: number
+  ): NextEpisodePrewarmIdentity | null => {
+    if (!detailData || !detailData.episodes) return null;
+    const directUrl = detailData.episodes[episodeIndex]?.trim() || '';
+    if (!directUrl) return null;
+    const sourceKey = getSourceIdentityKey(detailData.source, detailData.id);
+    if (!sourceKey) return null;
+    return {
+      contentKey: getPlaybackContentKey(),
+      sourceKey,
+      episodeIndex,
+      directUrl,
+    };
+  };
+
+  const maybeTriggerNextEpisodePrewarm = (
+    video: HTMLVideoElement | null | undefined
+  ) => {
+    if (
+      !video ||
+      typeof document === 'undefined' ||
+      document.visibilityState === 'hidden'
+    ) {
+      return;
+    }
+    const d = detailRef.current;
+    const idx = currentEpisodeIndexRef.current;
+    const hasNextEpisode = Boolean(
+      d && d.episodes && idx >= 0 && idx + 1 < d.episodes.length
+    );
+    if (!hasNextEpisode || !d) return;
+    if (
+      !progressMediaEpochRef.current.ready ||
+      progressMediaEpochRef.current.episodeIndex !== idx ||
+      sourceChangeMediaAttemptRef.current !== null ||
+      resumeTimeRef.current != null
+    ) {
+      return;
+    }
+    if (playbackModeRef.current !== 'direct') {
+      return;
+    }
+
+    const currentTime = Number(video.currentTime || 0);
+    const duration = Number(
+      video.duration || artPlayerRef.current?.duration || 0
+    );
+    const forwardBufferSeconds = getForwardBufferSecondsFromVideo(video);
+    const isPaused =
+      Boolean(video.paused) ||
+      playbackSessionStateRef.current.playbackIntent === 'user-paused';
+    const isCriticalWindowActive =
+      probeCoordinatorRef.current.isCriticalWindowActive() ||
+      Boolean(video.seeking) ||
+      hlsRecoveryStateRef.current.isSeeking ||
+      playbackStarvationRef.current.runwayStarvingSinceMs !== null;
+
+    if (
+      !shouldStartNextEpisodePrewarm({
+        currentTime,
+        duration,
+        forwardBufferSeconds,
+        adSkipWindows: playbackSessionStateRef.current.adSkipWindows,
+        outroStartSec: undefined,
+        isPaused,
+        isCriticalWindowActive,
+        hasNextEpisode,
+      })
+    ) {
+      return;
+    }
+
+    const nextEpisodeIndex = idx + 1;
+    const identity = buildPrewarmIdentityForEpisode(d, nextEpisodeIndex);
+    if (!identity) return;
+
+    const nextPlaybackPolicy = resolveHlsPlaybackPolicy({
+      directUrl: identity.directUrl,
+      appleCapabilities: getApplePlaybackCapabilities(),
+    });
+    if (
+      nextPlaybackPolicy.deviceUnsupported ||
+      nextPlaybackPolicy.mode !== 'direct'
+    ) {
+      return;
+    }
+
+    const prewarmPolicy = resolveNextEpisodePrewarmPolicy({
+      runtime: getPlaybackProbePlatform(),
+      connection: getNetworkConnectionInfo(),
+    });
+    if (prewarmPolicy.mode === 'off') {
+      return;
+    }
+
+    const currentState = nextEpisodePrewarmRef.current.getState();
+    if (
+      (currentState.status === 'prewarming' ||
+        currentState.status === 'ready' ||
+        currentState.status === 'degraded-manifest-only') &&
+      isSamePrewarmIdentity(currentState.identity, identity)
+    ) {
+      return;
+    }
+
+    const activeHls = video.hls as { bandwidthEstimate?: number } | undefined;
+    const activeHlsBandwidthEstimate =
+      typeof activeHls?.bandwidthEstimate === 'number' &&
+      Number.isFinite(activeHls.bandwidthEstimate) &&
+      activeHls.bandwidthEstimate > 0
+        ? activeHls.bandwidthEstimate
+        : getInitialHlsBandwidthEstimate(
+            videoUrlRef.current,
+            precomputedVideoInfoRef.current.get(identity.sourceKey)
+          );
+
+    const capturedSource = d.source;
+    const capturedId = d.id;
+    const taskId = `next-episode-prewarm:${identity.sourceKey}:${identity.episodeIndex}`;
+    const scheduledKey = `${taskId}:${identity.directUrl}`;
+    if (prewarmScheduledIdentityKeyRef.current === scheduledKey) {
+      return;
+    }
+    prewarmScheduledIdentityKeyRef.current = scheduledKey;
+
+    void probeCoordinatorRef.current
+      .scheduleBackground(
+        async ({ signal }) => {
+          if (signal.aborted) return;
+          await nextEpisodePrewarmRef.current.startPrewarm({
+            identity,
+            mode: prewarmPolicy.mode,
+            maxSegmentBytes: prewarmPolicy.maxSegmentBytes,
+            bandwidthEstimateBps: activeHlsBandwidthEstimate,
+            signal,
+            fetchAdSkipConfig: async ({ signal: adSignal }) => {
+              if (adSignal.aborted) return null;
+              return getAdSkipConfig(
+                capturedSource,
+                capturedId,
+                nextEpisodeIndex
+              );
+            },
+          });
+        },
+        {
+          id: taskId,
+          requeueOnPreempt: false,
+        }
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        if (prewarmScheduledIdentityKeyRef.current === scheduledKey) {
+          prewarmScheduledIdentityKeyRef.current = null;
+        }
+      });
+  };
+
   // 更新视频地址
   const updateVideoUrl = (
     detailData: SearchResult | null,
@@ -6364,10 +6627,35 @@ function usePlayPageSession() {
     const directUrl = detailData?.episodes[episodeIndex] || '';
     originalVideoUrlRef.current = directUrl;
     sourceFallbackAttemptedRef.current = false;
-    // Empty string matches the 0-window signature from CustomHlsJsLoader so
-    // an empty analyzer result never triggers a duplicate /api/ad-skip fetch.
-    lastLoadedAnalyzerAdSkipSignatureRef.current = '';
-    void loadMergedAdSkipWindows([]);
+    const targetIdentity = buildPrewarmIdentityForEpisode(
+      detailData,
+      episodeIndex
+    );
+    invalidatePrewarmUnlessTarget(targetIdentity, 'update-video-url-mismatch');
+    const prewarmedAd = targetIdentity
+      ? nextEpisodePrewarmRef.current.consumeAdSkipResult(targetIdentity)
+      : null;
+    if (prewarmedAd) {
+      adSkipLoadGenerationRef.current += 1;
+      lastLoadedAnalyzerAdSkipSignatureRef.current = prewarmedAd.signature;
+      dispatchPlaybackSessionEvent({
+        type: 'adSkipWindows.loaded',
+        windows: mergeAdSkipWindowsForLoad({
+          persisted: prewarmedAd.mergedConfig?.windows ?? [],
+          analyzer: prewarmedAd.skipWindows,
+        }).map((window) => ({
+          ...window,
+          scopeSource: detailData.source,
+          scopeId: detailData.id,
+          scopeEpisodeIndex: episodeIndex,
+        })),
+      });
+    } else {
+      // Empty string matches the 0-window signature from CustomHlsJsLoader so
+      // an empty analyzer result never triggers a duplicate /api/ad-skip fetch.
+      lastLoadedAnalyzerAdSkipSignatureRef.current = '';
+      void loadMergedAdSkipWindows([]);
+    }
 
     const playbackPolicy = resolveHlsPlaybackPolicy({
       directUrl,
@@ -6854,10 +7142,36 @@ function usePlayPageSession() {
       capturedSourceKey: string;
       capturedEpisodeIndex: number;
     }
-  ) =>
-    class CustomHlsJsLoader extends HlsModule.DefaultConfig.loader {
+  ) => {
+    const PrewarmAwareBaseLoader = createPrewarmAwareLoaderClass(
+      HlsModule.DefaultConfig.loader,
+      () => nextEpisodePrewarmRef.current,
+      {
+        shouldIntercept: () =>
+          playbackModeRef.current === 'direct' &&
+          (!guard ||
+            (guard.isCurrentAttempt() &&
+              getCurrentSourceKey() === guard.capturedSourceKey &&
+              currentEpisodeIndexRef.current === guard.capturedEpisodeIndex)),
+      }
+    );
+
+    return class CustomHlsJsLoader extends PrewarmAwareBaseLoader {
       constructor(config: any) {
         super(config);
+        if (!this.stats) {
+          this.stats = {
+            aborted: false,
+            loaded: 0,
+            retry: 0,
+            total: 0,
+            chunkCount: 0,
+            bwEstimate: 0,
+            loading: { start: 0, first: 0, end: 0 },
+            parsing: { start: 0, end: 0 },
+            buffering: { start: 0, first: 0, end: 0 },
+          };
+        }
         const load = this.load.bind(this);
         this.load = function (context: any, config: any, callbacks: any) {
           // 拦截manifest和level请求
@@ -6869,7 +7183,8 @@ function usePlayPageSession() {
             callbacks.onSuccess = function (
               response: any,
               stats: any,
-              context: any
+              context: any,
+              networkDetails?: any
             ) {
               const belongsToCurrentAttempt = guard
                 ? guard.isCurrentAttempt() &&
@@ -6960,7 +7275,12 @@ function usePlayPageSession() {
                   );
                 }
               }
-              return onSuccess(response, stats, context, null);
+              return onSuccess(
+                response,
+                stats,
+                context,
+                networkDetails ?? null
+              );
             };
           }
           // 执行原始load方法
@@ -6968,6 +7288,7 @@ function usePlayPageSession() {
         };
       }
     };
+  };
 
   // 当集数索引变化时自动更新视频地址
   useEffect(() => {
@@ -7040,6 +7361,9 @@ function usePlayPageSession() {
         videoYearRef.current = urlYear;
         needPreferRef.current = urlNeedPrefer;
         if (!options.retry) {
+          abortNextEpisodePrewarm('title-change');
+          lastActiveHlsSourceKeyRef.current = '';
+          lastSameSourceHlsBwRef.current = null;
           availableSourcesRef.current = [];
           setAvailableSources([]);
           beginPlaybackAttemptForEntry(urlTitle || urlSearchTitle, urlYear);
@@ -7089,49 +7413,35 @@ function usePlayPageSession() {
           return [];
         }
       };
-      const fetchSourcesData = async (
+      const filterMatchingSearchResults = (
+        rawResults: SearchResult[]
+      ): SearchResult[] =>
+        rawResults.filter(
+          (result: SearchResult) =>
+            result.title.replace(/\s/g, '').toLowerCase() ===
+              urlTitle.replace(/\s/g, '').toLowerCase() &&
+            (urlYear
+              ? result.year.toLowerCase() === urlYear.toLowerCase()
+              : true) &&
+            (urlSearchType
+              ? (urlSearchType === 'tv' && result.episodes.length > 1) ||
+                (urlSearchType === 'movie' && result.episodes.length === 1)
+              : true)
+        );
+
+      const fetchLegacySourcesData = async (
         query: string
       ): Promise<SearchResult[]> => {
-        // 根据搜索词获取全部源信息
-        try {
-          setSourceSearchLoading(true);
-          const response = await fetch(buildSourceSearchUrl(query), {
-            signal: controller.signal,
-          });
-          if (!response.ok) {
-            throw new Error('搜索失败');
-          }
-          const data = await response.json();
-
-          // 处理搜索结果，根据规则过滤
-          const results = data.results.filter(
-            (result: SearchResult) =>
-              result.title.replace(/\s/g, '').toLowerCase() ===
-                urlTitle.replace(/\s/g, '').toLowerCase() &&
-              (urlYear
-                ? result.year.toLowerCase() === urlYear.toLowerCase()
-                : true) &&
-              (urlSearchType
-                ? (urlSearchType === 'tv' && result.episodes.length > 1) ||
-                  (urlSearchType === 'movie' && result.episodes.length === 1)
-                : true)
-          );
-          return results;
-        } catch (err) {
-          if (err instanceof Error && err.name === 'AbortError') {
-            return [];
-          }
-          if (!cancelled) {
-            setSourceSearchError(
-              err instanceof Error ? err.message : '搜索失败'
-            );
-          }
-          return [];
-        } finally {
-          if (!cancelled) {
-            setSourceSearchLoading(false);
-          }
+        const response = await fetch(buildSourceSearchUrl(query), {
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new Error('搜索失败');
         }
+        const data = await response.json();
+        return filterMatchingSearchResults(
+          Array.isArray(data?.results) ? data.results : []
+        );
       };
 
       const fetchPlaybackHistory =
@@ -7191,8 +7501,233 @@ function usePlayPageSession() {
             type: 'sources.discoveryStarted',
             discoveryId,
           });
+
+          let committed = false;
+          let urgentTier2 = Boolean(options.sourcesOnly);
+          let wakeTier2Waiter: (() => void) | null = null;
+          let detailTargetFound = Boolean(options.selectedSource);
+          let requiredEpisodeIndex: number | null = urlEpisodeIndex;
+          let searchAllDone = false;
+          let searchResults: SearchResult[] = [];
+          const seenFilteredKeys = new Set<string>();
+          const batchListeners = new Set<() => void>();
+
+          const markTier2Urgent = () => {
+            if (urgentTier2) return;
+            urgentTier2 = true;
+            wakeTier2Waiter?.();
+          };
+
+          const hasMatchingPlayableCandidate = (
+            candidates: ReadonlyArray<SearchResult>
+          ) => {
+            const filtered = filterMatchingSearchResults([...candidates]);
+            if (filtered.length === 0) return false;
+            return filtered.some((item) => {
+              if (!item.episodes?.some(Boolean)) return false;
+              if (requiredEpisodeIndex != null) {
+                return Boolean(item.episodes[requiredEpisodeIndex]?.trim());
+              }
+              return true;
+            });
+          };
+
+          const waitForTier2Window = async (signal?: AbortSignal) => {
+            const coordinator = probeCoordinatorRef.current;
+            if (
+              signal?.aborted ||
+              urgentTier2 ||
+              !coordinator.isCriticalWindowActive()
+            ) {
+              return;
+            }
+            await new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                if (wakeTier2Waiter === finish) {
+                  wakeTier2Waiter = null;
+                }
+                unsubscribe();
+                signal?.removeEventListener('abort', finish);
+                resolve();
+              };
+              wakeTier2Waiter = finish;
+              const unsubscribe = coordinator.subscribe(() => {
+                if (urgentTier2 || !coordinator.isCriticalWindowActive()) {
+                  finish();
+                }
+              });
+              if (signal) {
+                if (signal.aborted) {
+                  finish();
+                  return;
+                }
+                signal.addEventListener('abort', finish, { once: true });
+              }
+              if (urgentTier2 || !coordinator.isCriticalWindowActive()) {
+                finish();
+              }
+            });
+          };
+
+          const mergeIncomingSearchBatch = (
+            incomingRaw: ReadonlyArray<SearchResult>
+          ) => {
+            const filteredIncoming = filterMatchingSearchResults([
+              ...incomingRaw,
+            ]);
+            const newlyMerged = dedupeAndAppendSearchResults(
+              searchResults,
+              filteredIncoming,
+              seenFilteredKeys
+            );
+            if (!cancelled && newlyMerged.length > 0) {
+              if (committed) {
+                const merged = publishCandidates(newlyMerged);
+                updateSourceSelectionScores(
+                  merged,
+                  precomputedSourceStatusesRef.current,
+                  precomputedVideoInfoRef.current
+                );
+                syncPlaybackSessionSources();
+              } else {
+                publishCandidates(newlyMerged);
+              }
+              batchListeners.forEach((listener) => listener());
+            }
+          };
+
+          const startTieredSourcesSearch = (query: string) => {
+            let resolveAllDone!: (results: SearchResult[]) => void;
+            const allDonePromise = new Promise<SearchResult[]>((resolve) => {
+              resolveAllDone = resolve;
+            });
+
+            const firstBatchPromise = (async (): Promise<SearchResult[]> => {
+              let tier1UnsupportedStatus: number | null = null;
+              const trackedFetch: typeof fetch = async (input, init) => {
+                const response = await fetch(input, init);
+                const urlStr =
+                  typeof input === 'string' ? input : input.toString();
+                if (
+                  urlStr.includes('/api/search/tiered') &&
+                  urlStr.includes('tier=1') &&
+                  (response.status === 404 ||
+                    response.status === 405 ||
+                    response.status === 501)
+                ) {
+                  tier1UnsupportedStatus = response.status;
+                }
+                return response;
+              };
+
+              try {
+                const handle = await runTieredColdStartSearch({
+                  query,
+                  sourceDataVersion: SOURCE_DATA_VERSION,
+                  signal: controller.signal,
+                  fetchImpl: trackedFetch,
+                  waitForBackgroundWindow: waitForTier2Window,
+                  hasSufficientCandidate: (mergedRaw) => {
+                    if (urgentTier2) return false;
+                    if (directEntry && detailTargetFound) return true;
+                    return hasMatchingPlayableCandidate(mergedRaw);
+                  },
+                  onResultsBatch: (addedRaw) => {
+                    if (addedRaw.length > 0) {
+                      mergeIncomingSearchBatch(addedRaw);
+                    }
+                  },
+                });
+
+                void handle.backgroundCompletion
+                  .then(() => {
+                    searchAllDone = true;
+                    if (!cancelled) {
+                      setSourceSearchLoading(false);
+                    }
+                    batchListeners.forEach((listener) => listener());
+                    resolveAllDone([...searchResults]);
+                  })
+                  .catch(() => {
+                    searchAllDone = true;
+                    if (!cancelled) {
+                      setSourceSearchLoading(false);
+                    }
+                    batchListeners.forEach((listener) => listener());
+                    resolveAllDone([...searchResults]);
+                  });
+
+                return [...searchResults];
+              } catch (err) {
+                if (
+                  tier1UnsupportedStatus !== null &&
+                  !controller.signal.aborted
+                ) {
+                  try {
+                    const legacyResults = await fetchLegacySourcesData(query);
+                    if (legacyResults.length > 0) {
+                      mergeIncomingSearchBatch(legacyResults);
+                    }
+                    searchAllDone = true;
+                    if (!cancelled) {
+                      setSourceSearchLoading(false);
+                    }
+                    batchListeners.forEach((listener) => listener());
+                    resolveAllDone([...searchResults]);
+                    return [...searchResults];
+                  } catch (legacyErr) {
+                    if (
+                      !(
+                        legacyErr instanceof Error &&
+                        legacyErr.name === 'AbortError'
+                      ) &&
+                      !cancelled
+                    ) {
+                      setSourceSearchError(
+                        legacyErr instanceof Error
+                          ? legacyErr.message
+                          : '搜索失败'
+                      );
+                    }
+                    searchAllDone = true;
+                    if (!cancelled) {
+                      setSourceSearchLoading(false);
+                    }
+                    batchListeners.forEach((listener) => listener());
+                    resolveAllDone([...searchResults]);
+                    return [...searchResults];
+                  }
+                }
+
+                if (
+                  !(err instanceof Error && err.name === 'AbortError') &&
+                  !cancelled
+                ) {
+                  setSourceSearchError(
+                    err instanceof Error ? err.message : '搜索失败'
+                  );
+                }
+                searchAllDone = true;
+                if (!cancelled) {
+                  setSourceSearchLoading(false);
+                }
+                batchListeners.forEach((listener) => listener());
+                resolveAllDone([...searchResults]);
+                return [...searchResults];
+              }
+            })();
+
+            return { firstBatchPromise, allDonePromise };
+          };
+
+          const searchQuery = urlSearchTitle || urlTitle;
+
           if (options.sourcesOnly) {
-            const results = await fetchSourcesData(urlSearchTitle || urlTitle);
+            const { allDonePromise } = startTieredSourcesSearch(searchQuery);
+            const results = await allDonePromise;
             if (cancelled) return;
             publishCandidates(results);
             syncPlaybackSessionSources();
@@ -7211,18 +7746,36 @@ function usePlayPageSession() {
               });
             return;
           }
-          let committed = false;
-          let searchResults: SearchResult[] = [];
+
           let detailResults: SearchResult[] = [];
-          // Parallelize search, detail, and playback history reads on startup.
+          // Parallelize tiered search, detail, and playback history reads on startup.
           const historyPromise = fetchPlaybackHistory();
-          const searchPromise = fetchSourcesData(
-            urlSearchTitle || urlTitle
-          ).then((results) => {
-            searchResults = results;
-            if (!cancelled && !committed) publishCandidates(results);
-            return results;
-          });
+          const {
+            firstBatchPromise: tier1SearchPromise,
+            allDonePromise: searchPromise,
+          } = startTieredSourcesSearch(searchQuery);
+
+          const waitForSearchMatch = (
+            predicate: (current: SearchResult[]) => boolean
+          ): Promise<SearchResult[]> => {
+            if (predicate(searchResults) || searchAllDone) {
+              return Promise.resolve([...searchResults]);
+            }
+            return new Promise<SearchResult[]>((resolve) => {
+              let done = false;
+              const check = () => {
+                if (done) return;
+                if (predicate(searchResults) || searchAllDone) {
+                  done = true;
+                  batchListeners.delete(check);
+                  resolve([...searchResults]);
+                }
+              };
+              batchListeners.add(check);
+              void searchPromise.then(check);
+            });
+          };
+
           let historyRecord: PlaybackHistoryRecord | null = null;
 
           if (directEntry) {
@@ -7232,14 +7785,18 @@ function usePlayPageSession() {
                 : fetchSourceDetail(urlSource, urlId)
             ).then((results) => {
               detailResults = results;
+              if (results.length > 0) {
+                detailTargetFound = true;
+              }
               return results;
             });
             historyRecord = await historyPromise;
             if (cancelled) return;
             const requestedEpisode =
               urlEpisodeIndex ?? Math.max(0, (historyRecord?.index ?? 1) - 1);
-            const firstRequested = (results: SearchResult[]) => {
-              const target = results.find(
+            requiredEpisodeIndex = requestedEpisode;
+            const findRequestedTarget = (results: SearchResult[]) =>
+              results.find(
                 (source) =>
                   source.source === urlSource &&
                   source.id === urlId &&
@@ -7247,12 +7804,17 @@ function usePlayPageSession() {
                   (!(urlFromPlayRecord || historyRecord || episodeParam) ||
                     source.episodes[requestedEpisode])
               );
+            const firstRequested = (results: SearchResult[]) => {
+              const target = findRequestedTarget(results);
               if (!target) throw new Error('指定线路尚未获取到有效详情');
               return target;
             };
+            const targetFromSearchPromise = waitForSearchMatch((current) =>
+              Boolean(findRequestedTarget(current))
+            ).then(firstRequested);
             const target = await Promise.any([
               detailPromise.then(firstRequested),
-              searchPromise.then(firstRequested),
+              targetFromSearchPromise,
             ]).catch(() => null);
             if (cancelled) return;
             if (options.selectedSource && !target) {
@@ -7279,6 +7841,7 @@ function usePlayPageSession() {
               return;
             }
             if (target) {
+              detailTargetFound = true;
               detailResults = [target];
             }
             if (
@@ -7291,6 +7854,7 @@ function usePlayPageSession() {
                   ).get(getSourceIdentityKey(target.source, target.id))
                     ?.kind === 'unavailable'))
             ) {
+              markTier2Urgent();
               await searchPromise;
             }
             if (target) {
@@ -7301,7 +7865,30 @@ function usePlayPageSession() {
               );
             }
           } else {
-            await searchPromise;
+            // Tier-1 fast sites commit immediately when sufficient playable
+            // candidates exist; Tier-2 slow sites run in background after
+            // startup settles (or immediately if Tier-1 missed / lacked episode).
+            const [, resolvedHistory] = await Promise.all([
+              tier1SearchPromise,
+              historyPromise,
+            ]);
+            historyRecord = resolvedHistory;
+            if (cancelled) return;
+            if (requiredEpisodeIndex == null && historyRecord) {
+              requiredEpisodeIndex = Math.max(0, historyRecord.index - 1);
+            }
+
+            if (
+              !searchAllDone &&
+              !hasMatchingPlayableCandidate(searchResults)
+            ) {
+              markTier2Urgent();
+              await waitForSearchMatch((current) =>
+                hasMatchingPlayableCandidate(current)
+              );
+            }
+            if (cancelled) return;
+
             if (
               urlSource &&
               urlId &&
@@ -7311,18 +7898,28 @@ function usePlayPageSession() {
             ) {
               detailResults = await fetchSourceDetail(urlSource, urlId);
             }
-            historyRecord = await historyPromise;
           }
           if (cancelled) return;
 
-          let sourcesInfo = searchResults;
-          let detailData: SearchResult | null = searchResults[0] || null;
+          let sourcesInfo = [...searchResults];
+          const targetEpisodeIndex = requiredEpisodeIndex;
+          const preferredInitialDetail =
+            targetEpisodeIndex != null
+              ? searchResults.find((source) =>
+                  Boolean(source.episodes?.[targetEpisodeIndex]?.trim())
+                ) || null
+              : null;
+          let detailData: SearchResult | null =
+            preferredInitialDetail || searchResults[0] || null;
           let fellBackFromHistory = false;
-          let restoredEpisodeIndex: number | null = null;
+          let restoredEpisodeIndex: number | null =
+            !urlSource && !urlId && urlEpisodeIndex != null
+              ? urlEpisodeIndex
+              : null;
           let restoredResumeTime: number | null = null;
 
           if (urlSource && urlId) {
-            const recovery = resolvePlaybackHistoryRecovery({
+            let recovery = resolvePlaybackHistoryRecovery({
               currentSource: urlSource,
               currentId: urlId,
               searchResults,
@@ -7339,6 +7936,29 @@ function usePlayPageSession() {
                 urlEpisodeIndex ?? (historyRecord?.index ?? 1) - 1
               ),
             });
+
+            if (!recovery.detail && !searchAllDone) {
+              markTier2Urgent();
+              await searchPromise;
+              if (cancelled) return;
+              recovery = resolvePlaybackHistoryRecovery({
+                currentSource: urlSource,
+                currentId: urlId,
+                searchResults,
+                detailResults,
+                isFromPlayRecord: urlFromPlayRecord,
+                historyRecord,
+                urlEpisodeIndex,
+                contentKey: buildWatchProgressContentKey({
+                  title: urlSearchTitle || urlTitle,
+                  year: urlYear,
+                }),
+                sourceStatuses: buildPlaybackSessionSourceStatuses(
+                  [...searchResults, ...detailResults],
+                  urlEpisodeIndex ?? (historyRecord?.index ?? 1) - 1
+                ),
+              });
+            }
 
             if (!recovery.detail) {
               if (cancelled) return;
@@ -7434,7 +8054,7 @@ function usePlayPageSession() {
               fellBackFromHistory) &&
             optimizationEnabled
           ) {
-            const preferredSource = await preferBestSource(
+            let preferredSource = await preferBestSource(
               sourcesInfo.filter(
                 (source) =>
                   restoredEpisodeIndex == null ||
@@ -7446,6 +8066,24 @@ function usePlayPageSession() {
               }
             );
             if (cancelled) return;
+            if (!preferredSource && !searchAllDone) {
+              markTier2Urgent();
+              await searchPromise;
+              if (cancelled) return;
+              sourcesInfo = publishCandidates(searchResults);
+              preferredSource = await preferBestSource(
+                sourcesInfo.filter(
+                  (source) =>
+                    restoredEpisodeIndex == null ||
+                    Boolean(source.episodes[restoredEpisodeIndex])
+                ),
+                {
+                  signal: preferenceController.signal,
+                  initial: !options.retry && !urlFromPlayRecord,
+                }
+              );
+              if (cancelled) return;
+            }
             if (!preferredSource) {
               setPlaybackError(
                 '当前没有可直连的线路，请稍后重试',
@@ -7466,8 +8104,8 @@ function usePlayPageSession() {
           if (!(await waitForStartupWork()) || cancelled) return;
           committed = true;
 
-          availableSourcesRef.current = sourcesInfo;
-          setAvailableSources(sourcesInfo);
+          const committedSources = publishCandidates(sourcesInfo);
+          sourcesInfo = committedSources;
           console.log(detailData.source, detailData.id);
 
           setNeedPrefer(false);
@@ -7665,6 +8303,8 @@ function usePlayPageSession() {
       });
       // 旧源清单不能用于新源的结构块吸附
       latestMediaPlaylistRef.current = null;
+      abortNextEpisodePrewarm('source-switch');
+      lastSameSourceHlsBwRef.current = null;
       clearSystemSeekInFlight();
       clearKeySeekDebounce();
       clearEndedAutoAdvanceTimer();
@@ -8134,6 +8774,11 @@ function usePlayPageSession() {
     episodeIndex: number,
     resumeHistory = false
   ) => {
+    setBufferingCriticalWindow(false);
+    invalidatePrewarmUnlessTarget(
+      buildPrewarmIdentityForEpisode(detailRef.current, episodeIndex),
+      'episode-switch-other'
+    );
     qualityFrameCleanupRef.current?.();
     clearSystemSeekInFlight();
     clearKeySeekDebounce();
@@ -8177,6 +8822,10 @@ function usePlayPageSession() {
     if (episodeIndex === idx) {
       return;
     }
+    invalidatePrewarmUnlessTarget(
+      buildPrewarmIdentityForEpisode(d, episodeIndex),
+      'episode-switch-other'
+    );
     const skipLeavingSave = shouldSkipLeavingProgressSave({
       pendingEndedAutoAdvance:
         endedAutoAdvancePendingRef.current ||
@@ -9023,18 +9672,39 @@ function usePlayPageSession() {
           // MMS uses <source>, so ArtPlayer's video.src comparison misses URL changes.
           art.option.url = url;
           removeHlsVideoRecoveryListeners(video);
+          const observedEpisode = currentEpisodeIndexRef.current;
+          const observedSource = getCurrentSourceKey();
+          const existingHls = video.hls as
+            | { bandwidthEstimate?: number }
+            | undefined;
+          const rawPreviousBw =
+            lastActiveHlsSourceKeyRef.current === observedSource &&
+            typeof existingHls?.bandwidthEstimate === 'number' &&
+            Number.isFinite(existingHls.bandwidthEstimate) &&
+            existingHls.bandwidthEstimate > 0
+              ? existingHls.bandwidthEstimate
+              : undefined;
+          if (rawPreviousBw !== undefined) {
+            lastSameSourceHlsBwRef.current = {
+              sourceKey: observedSource,
+              bandwidthEstimate: rawPreviousBw,
+            };
+          } else if (
+            lastSameSourceHlsBwRef.current?.sourceKey !== observedSource
+          ) {
+            lastSameSourceHlsBwRef.current = null;
+          }
           if (video.hls) {
             video.hls.destroy();
             video.hls = undefined;
           }
+          lastActiveHlsSourceKeyRef.current = observedSource;
           hlsThroughputRef.current = {
             recentFragmentBitrateBps: null,
             activeFragZeroBytes: false,
             activeFragSn: null,
             activeFrag: null,
           };
-          const observedEpisode = currentEpisodeIndexRef.current;
-          const observedSource = getCurrentSourceKey();
           const qualityAttemptId = sourceChangeAttemptIdRef.current;
           const qualitySessionId =
             playbackAttemptReporterRef.current.getSessionId();
@@ -9042,10 +9712,15 @@ function usePlayPageSession() {
           const hlsPlaybackUrl = url;
           const hlsVideo = video;
 
-          const bandwidthEstimate = getInitialHlsBandwidthEstimate(
-            url,
-            precomputedVideoInfoRef.current.get(observedSource)
-          );
+          const bandwidthEstimate =
+            rawPreviousBw ??
+            (lastSameSourceHlsBwRef.current?.sourceKey === observedSource
+              ? lastSameSourceHlsBwRef.current.bandwidthEstimate
+              : undefined) ??
+            getInitialHlsBandwidthEstimate(
+              url,
+              precomputedVideoInfoRef.current.get(observedSource)
+            );
           const initialResume = initialHlsResumeRef.current;
           initialHlsResumeRef.current = null;
           const hasInitialResume =
@@ -9091,10 +9766,18 @@ function usePlayPageSession() {
             HLS_RESUME_GRACE_PREVIEW_MS > 0
               ? HLS_RESUME_GRACE_PREVIEW_MS
               : undefined;
+          const PrewarmAwareFragmentBaseLoader = createPrewarmAwareLoaderClass(
+            Hls.DefaultConfig.loader,
+            () => nextEpisodePrewarmRef.current,
+            {
+              shouldIntercept: () =>
+                playbackModeRef.current === 'direct' && isCurrentMedia(),
+            }
+          );
           const resumeFragmentLoader =
             hasInitialResume && startPosition !== undefined
               ? createHlsResumeFragmentLoader(
-                  Hls.DefaultConfig.loader,
+                  PrewarmAwareFragmentBaseLoader as typeof Hls.DefaultConfig.loader,
                   startPosition,
                   (lastProgressAtMs) => {
                     if (!isCurrentResumeAttempt()) return;
@@ -9705,6 +10388,7 @@ function usePlayPageSession() {
 
           const handleVideoWaiting = () => {
             if (!isCurrentMedia()) return;
+            setBufferingCriticalWindow(true, 'video-waiting');
             if (flushDeferredPrefetchFaultIfApproachingGap(true)) {
               return;
             }
@@ -9895,6 +10579,7 @@ function usePlayPageSession() {
 
           const handleVideoCanplay = () => {
             clearWaitingRecoveryTimer();
+            setBufferingCriticalWindow(false);
           };
 
           const handleVideoStalled = () => {
@@ -9932,6 +10617,7 @@ function usePlayPageSession() {
                   type: 'adSkip.settled',
                   windowKey: settledAdSkipKey,
                 });
+                maybeTriggerNextEpisodePrewarm(video);
               }
               settleSystemRecoverySeekIfNeeded();
               if (
@@ -9989,6 +10675,7 @@ function usePlayPageSession() {
             onPlaying: (activeVideo) => {
               if (!isCurrentMedia() || activeVideo !== video) return;
               clearWaitingRecoveryTimer();
+              setBufferingCriticalWindow(false);
             },
             onUserSeek: () => {
               if (!deferredPrefetchFault) return;
@@ -10528,6 +11215,7 @@ function usePlayPageSession() {
         });
 
         artPlayerRef.current.on('video:waiting', () => {
+          setBufferingCriticalWindow(true, 'video-waiting');
           revealDrainedPlaybackFailure(artPlayerRef.current.video);
         });
 
@@ -10575,6 +11263,7 @@ function usePlayPageSession() {
             reportPlaybackStarvation(progressVideo);
           }
           scheduleProgressiveSourceProbe();
+          maybeTriggerNextEpisodePrewarm(progressVideo);
 
           // 同时更新时长（使用 ref 避免过期闭包）
           const duration = player.duration || 0;
@@ -10631,6 +11320,7 @@ function usePlayPageSession() {
             activeMediaAttemptHandlersRef.current?.onPlaying(playingVideo);
           }
           clearWaitingRecoveryTimer();
+          setBufferingCriticalWindow(false);
           markHlsPlaybackProgress(artPlayerRef.current.currentTime || 0);
           if (playingVideo) {
             reportPlaybackStarvation(playingVideo);
@@ -10739,12 +11429,20 @@ function usePlayPageSession() {
           return;
         });
 
-        // 监听视频播放结束事件，自动播放下一集（先存上一集完成态，再在定时器到期时
-        // 原子推进 Session 与 React currentEpisodeIndex，消除 1s 窗口内的集数分裂）
+        // 监听视频播放结束事件，自动播放下一集（4A：非阻塞封存上一集完成态并立即 0ms 切换，
+        // 复用已预热资源且在下一集媒体就绪前不写入幽灵历史）
         artPlayerRef.current.on('video:ended', () => {
           const d = detailRef.current;
           const idx = currentEpisodeIndexRef.current;
           if (d && d.episodes && idx < d.episodes.length - 1) {
+            if (
+              !shouldAutoAdvanceEndedEpisode({
+                endedEpisodeIndex: idx,
+                currentEpisodeIndex: currentEpisodeIndexRef.current,
+              })
+            ) {
+              return;
+            }
             const player = artPlayerRef.current;
             const endedProgress = resolveEpisodeProgressSnapshot({
               episodeIndex: idx,
@@ -10752,37 +11450,21 @@ function usePlayPageSession() {
               totalTime: player?.duration || 0,
             });
             const nextEpisodeIndex = idx + 1;
-            endedAutoAdvancePendingRef.current = true;
+            clearEndedAutoAdvanceTimer();
             void saveCurrentPlayProgress('episode-ended', {
               episodeIndex: idx,
               completed: true,
               playTime: endedProgress.playTime,
               totalTime: endedProgress.totalTime,
-            }).then(() => {
-              if (!endedAutoAdvancePendingRef.current) {
-                return;
-              }
-              endedAutoAdvanceTimerRef.current = window.setTimeout(() => {
-                endedAutoAdvanceTimerRef.current = null;
-                endedAutoAdvancePendingRef.current = false;
-                if (
-                  !shouldAutoAdvanceEndedEpisode({
-                    endedEpisodeIndex: idx,
-                    currentEpisodeIndex: currentEpisodeIndexRef.current,
-                  })
-                ) {
-                  return;
-                }
-                dispatchPlaybackSessionEvent({
-                  type: 'video.ended',
-                  nextEpisodeIndex,
-                  nowMs: Date.now(),
-                });
-                beginEpisodeProgressEpoch(nextEpisodeIndex);
-                setCurrentEpisodeIndex(nextEpisodeIndex);
-                syncPlayUrlParam('episode', String(nextEpisodeIndex + 1));
-              }, 1000);
             });
+            dispatchPlaybackSessionEvent({
+              type: 'video.ended',
+              nextEpisodeIndex,
+              nowMs: Date.now(),
+            });
+            beginEpisodeProgressEpoch(nextEpisodeIndex, false);
+            setCurrentEpisodeIndex(nextEpisodeIndex);
+            syncPlayUrlParam('episode', String(nextEpisodeIndex + 1));
           }
         });
 
@@ -10842,6 +11524,8 @@ function usePlayPageSession() {
       clearWaitingRecoveryTimer();
       clearSourceChangeTimeoutTimer();
       resetProgressiveSourceProbeStability();
+      abortNextEpisodePrewarm('page-unmount');
+      probeCoordinatorRef.current.clearCriticalWindow('buffering');
       probeCoordinatorRef.current.abortAll('page-unmount');
       disposeCurrentPlayer();
     };

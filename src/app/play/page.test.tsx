@@ -436,28 +436,35 @@ jest.mock('artplayer', () => ({
   }),
 }));
 
+const mockBaseHlsLoaderLoad = jest.fn();
 const mockProbeLoads = new Map<
   string,
   { destroy: jest.Mock; buffered: (start: number) => void }
 >();
 const mockCreatedHlsInstances: Array<{
+  bandwidthEstimate?: number;
   config: {
     startPosition?: number;
+    abrEwmaDefaultEstimate?: number;
     maxMaxBufferLength?: number;
     maxBufferLength?: number;
     backBufferLength?: number;
     maxBufferSize?: number;
     fLoader?: unknown;
     loader?: new (config: unknown) => {
+      stats?: Record<string, unknown>;
       load: (
         context: Record<string, unknown>,
         config: Record<string, unknown>,
         callbacks: {
-          onSuccess?: (
-            response: { data: string; url: string },
+          onSuccess?(
+            response: { data: string | ArrayBuffer; url: string },
             stats: Record<string, unknown>,
-            context: Record<string, unknown>
-          ) => void;
+            context: Record<string, unknown>,
+            networkDetails?: unknown
+          ): void;
+          onError?(...args: unknown[]): void;
+          onAbort?(...args: unknown[]): void;
         }
       ) => void;
     };
@@ -471,18 +478,30 @@ jest.mock('hls.js', () => {
   class MockHls {
     static DefaultConfig = {
       loader: class TestHlsLoader {
+        stats = {
+          aborted: false,
+          loaded: 0,
+          retry: 0,
+          total: 0,
+          chunkCount: 0,
+          bwEstimate: 0,
+          loading: { start: 0, first: 0, end: 0 },
+          parsing: { start: 0, end: 0 },
+          buffering: { start: 0, first: 0, end: 0 },
+        };
         load(
-          _context: unknown,
-          _config: unknown,
-          _callbacks: {
-            onSuccess?: (
-              response: { data: string; url: string },
+          context: unknown,
+          config: unknown,
+          callbacks: {
+            onSuccess?(
+              response: { data: string | ArrayBuffer; url: string },
               stats: Record<string, unknown>,
-              context: Record<string, unknown>
-            ) => void;
+              context: Record<string, unknown>,
+              networkDetails?: unknown
+            ): void;
           }
         ) {
-          // overridden by CustomHlsJsLoader
+          mockBaseHlsLoaderLoad(context, config, callbacks);
         }
       },
     };
@@ -498,25 +517,31 @@ jest.mock('hls.js', () => {
       LEVEL_UPDATED: 'levelUpdated',
     };
     static isSupported = () => mockHlsSupported;
+    bandwidthEstimate?: number;
 
     constructor(
       readonly config: {
         startPosition?: number;
+        abrEwmaDefaultEstimate?: number;
         maxMaxBufferLength?: number;
         maxBufferLength?: number;
         backBufferLength?: number;
         maxBufferSize?: number;
         fLoader?: unknown;
         loader?: new (config: unknown) => {
+          stats?: Record<string, unknown>;
           load: (
             context: Record<string, unknown>,
             config: Record<string, unknown>,
             callbacks: {
-              onSuccess?: (
-                response: { data: string; url: string },
+              onSuccess?(
+                response: { data: string | ArrayBuffer; url: string },
                 stats: Record<string, unknown>,
-                context: Record<string, unknown>
-              ) => void;
+                context: Record<string, unknown>,
+                networkDetails?: unknown
+              ): void;
+              onError?(...args: unknown[]): void;
+              onAbort?(...args: unknown[]): void;
             }
           ) => void;
         };
@@ -793,7 +818,7 @@ describe('PlayPage source initialization', () => {
         global.fetch = jest.fn(
           (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (url.startsWith('/api/search?'))
+            if (url.startsWith('/api/search'))
               return Promise.resolve(
                 response({
                   results: new URL(url, 'https://app.example').searchParams
@@ -816,7 +841,9 @@ describe('PlayPage source initialization', () => {
           'https://video.example/one.m3u8'
         );
         expect(global.fetch).toHaveBeenCalledWith(
-          '/api/search?q=' + encodeURIComponent('思想验证区域第二季') + '&v=2',
+          '/api/search/tiered?q=' +
+            encodeURIComponent('思想验证区域第二季') +
+            '&tier=1&v=2',
           expect.objectContaining({ signal: expect.any(AbortSignal) })
         );
       }
@@ -3855,7 +3882,7 @@ describe('PlayPage automatic source-switch resume', () => {
     render(<PlayPage />);
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        '/api/search?q=%E6%B5%8B%E8%AF%95&v=2',
+        '/api/search/tiered?q=%E6%B5%8B%E8%AF%95&tier=1&v=2',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
@@ -4604,7 +4631,7 @@ describe('PlayPage automatic source-switch resume', () => {
     render(<PlayPage />);
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        '/api/search?q=%E6%B5%8B%E8%AF%95&v=2',
+        '/api/search/tiered?q=%E6%B5%8B%E8%AF%95&tier=1&v=2',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
@@ -4683,7 +4710,7 @@ describe('PlayPage automatic source-switch resume', () => {
     render(<PlayPage />);
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        '/api/search?q=%E6%B5%8B%E8%AF%95&v=2',
+        '/api/search/tiered?q=%E6%B5%8B%E8%AF%95&tier=1&v=2',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
@@ -4760,7 +4787,7 @@ describe('PlayPage automatic source-switch resume', () => {
     render(<PlayPage />);
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        '/api/search?q=%E6%B5%8B%E8%AF%95&v=2',
+        '/api/search/tiered?q=%E6%B5%8B%E8%AF%95&tier=1&v=2',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
@@ -4910,7 +4937,7 @@ describe('PlayPage preparation transition completion', () => {
     render(<PlayPage />);
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        '/api/search?q=%E6%B5%8B%E8%AF%95&v=2',
+        '/api/search/tiered?q=%E6%B5%8B%E8%AF%95&tier=1&v=2',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
     });
@@ -6648,4 +6675,1171 @@ describe('PlayPage Wave 2 playback core integrations', () => {
     expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(false);
     expect(preferenceCalls).toHaveLength(2);
   });
+});
+
+describe('PlayPage Phase 2 tiered search and next-episode prewarm integrations', () => {
+  const mockedGetPlayRecordsForContent =
+    getPlayRecordsForContent as jest.MockedFunction<
+      typeof getPlayRecordsForContent
+    >;
+  const mockedGetAdSkipConfig = jest.requireMock('@/lib/db.client')
+    .getAdSkipConfig as jest.Mock;
+  const mockedSavePlayRecordKeys = jest.requireMock('@/lib/db.client')
+    .savePlayRecordKeys as jest.Mock;
+
+  const masterPlaylistText = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=854x480',
+    '480p/index.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1280x720',
+    '720p/index.m3u8',
+  ].join('\n');
+
+  const mediaPlaylistText = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXT-X-KEY:METHOD=AES-128,URI="enc.key"',
+    '#EXTINF:6.0,',
+    'seg0.ts',
+    '#EXTINF:6.0,',
+    'seg1.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+
+  const keyBytes = new Uint8Array(16).fill(0xab).buffer;
+  const seg0Bytes = new Uint8Array(2048).fill(0xcd).buffer;
+
+  function makeNdjsonResponse(
+    events: Array<Record<string, unknown>>
+  ): Response {
+    const payload = events.map((e) => JSON.stringify(e)).join('\n') + '\n';
+    return {
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'content-type' ? 'application/x-ndjson' : null,
+      },
+      text: async () => payload,
+      json: async () => JSON.parse(payload),
+    } as unknown as Response;
+  }
+
+  function makeTextResponse(text: string, url: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      url,
+      headers: { get: () => null },
+      text: async () => text,
+    } as unknown as Response;
+  }
+
+  function makeBinaryResponse(buffer: ArrayBuffer, url: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      url,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'content-length'
+            ? String(buffer.byteLength)
+            : null,
+      },
+      arrayBuffer: async () => buffer.slice(0),
+    } as unknown as Response;
+  }
+
+  function setVideoBufferedRange(
+    video: Record<string, unknown>,
+    start: number,
+    end: number
+  ) {
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => start,
+        end: () => end,
+      },
+    });
+  }
+
+  function setNavigatorConnection(
+    connection:
+      | { saveData?: boolean; type?: string; effectiveType?: string }
+      | undefined
+  ) {
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true,
+      value: connection,
+    });
+  }
+
+  async function flushMicrotasks(rounds = 8) {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function getVideoDomListener(
+    video: { addEventListener?: jest.Mock },
+    eventName: string
+  ): (() => void) | undefined {
+    const calls = video.addEventListener?.mock.calls ?? [];
+    for (let i = calls.length - 1; i >= 0; i -= 1) {
+      if (calls[i][0] === eventName) {
+        return calls[i][1] as () => void;
+      }
+    }
+    return undefined;
+  }
+
+  function requirePlayer() {
+    if (!mockArtPlayerInstance) {
+      throw new Error('Expected mockArtPlayerInstance');
+    }
+    return mockArtPlayerInstance;
+  }
+
+  function requireLatestHls() {
+    const hls = mockCreatedHlsInstances.at(-1);
+    if (!hls) {
+      throw new Error('Expected mock Hls instance');
+    }
+    return hls;
+  }
+
+  async function loadViaCustomLoader(
+    hlsInstance: (typeof mockCreatedHlsInstances)[number],
+    context: Record<string, unknown>
+  ): Promise<{
+    servedByPrewarm: boolean;
+    response?: { data: string | ArrayBuffer; url: string };
+    stats?: Record<string, unknown>;
+  }> {
+    const LoaderClass = hlsInstance.config.loader;
+    if (!LoaderClass) {
+      throw new Error('Expected CustomHlsJsLoader on hls.config.loader');
+    }
+    const baseCallsBefore = mockBaseHlsLoaderLoad.mock.calls.length;
+    const loader = new LoaderClass(hlsInstance.config);
+    let resolvedResponse:
+      | { data: string | ArrayBuffer; url: string }
+      | undefined;
+    let resolvedStats: Record<string, unknown> | undefined;
+    loader.load(
+      context,
+      {},
+      {
+        onSuccess: (response, stats) => {
+          resolvedResponse = response;
+          resolvedStats = stats;
+        },
+      }
+    );
+    jest.runAllTicks();
+    await flushMicrotasks(4);
+    const fellBackToNetwork =
+      mockBaseHlsLoaderLoad.mock.calls.length > baseCallsBefore;
+    return {
+      servedByPrewarm: !fellBackToNetwork && resolvedResponse !== undefined,
+      response: resolvedResponse,
+      stats: resolvedStats,
+    };
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.localStorage.setItem('enableOptimization', 'false');
+    mockHlsSupported = true;
+    mockAutoFireManifestParsed = false;
+    mockUseRealArtPlayer = false;
+    mockUseRealMediaAdapter = false;
+    mockDefaultPlayerDuration = 240;
+    mockManifestParsedHandlers.length = 0;
+    mockHlsErrorHandlers.length = 0;
+    mockCreatedHlsInstances.length = 0;
+    mockArtPlayerInstance = undefined;
+    mockArtPlayerEventHandlers.clear();
+    mockArtPlayerEventHandlerLists.clear();
+    mockSourceChangeHandler = undefined;
+    mockEpisodeChangeHandler = undefined;
+    mockProbeCoordinator = undefined;
+    mockBaseHlsLoaderLoad.mockReset();
+    mockedGetAdSkipConfig.mockReset();
+    mockedGetAdSkipConfig.mockResolvedValue(null);
+    mockedSavePlayRecordKeys.mockReset();
+    mockedSavePlayRecordKeys.mockResolvedValue(undefined);
+    mockedGetPlayRecordsForContent.mockReset();
+    mockedGetPlayRecordsForContent.mockResolvedValue({});
+    setNavigatorConnection(undefined);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+  });
+
+  afterEach(() => {
+    setNavigatorConnection(undefined);
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+    mockHlsSupported = false;
+    mockAutoFireManifestParsed = true;
+    mockDefaultPlayerDuration = 120;
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  it('commits immediately on Tier-1 fast sites, gates Tier-2 behind startup, merges late Tier-2 silently without interrupting playback, and makes late sources available for R3 recovery', async () => {
+    const fastSource = createSource({
+      source: 'fast',
+      id: '1',
+      title: '阶段二测试',
+      source_name: '极速线路',
+      episodes: [
+        'https://fast.example/ep1.m3u8',
+        'https://fast.example/ep2.m3u8',
+      ],
+    });
+    const slowSource1 = createSource({
+      source: 'slow1',
+      id: '2',
+      title: '阶段二测试',
+      source_name: '慢速线路一',
+      episodes: [
+        'https://slow1.example/ep1.m3u8',
+        'https://slow1.example/ep2.m3u8',
+      ],
+    });
+    const slowSource2 = createSource({
+      source: 'slow2',
+      id: '3',
+      title: '阶段二测试',
+      source_name: '慢速线路二',
+      episodes: [
+        'https://slow2.example/ep1.m3u8',
+        'https://slow2.example/ep2.m3u8',
+      ],
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'title=%E9%98%B6%E6%AE%B5%E4%BA%8C%E6%B5%8B%E8%AF%95&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    const requestedUrls: string[] = [];
+    let resolveTier2!: (resp: Response) => void;
+    const tier2Promise = new Promise<Response>((resolve) => {
+      resolveTier2 = resolve;
+    });
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      requestedUrls.push(url);
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.includes('/api/search/tiered') && url.includes('tier=1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [fastSource],
+            tier1SiteKeys: ['fast'],
+            remainingSiteKeys: ['slow1', 'slow2'],
+            tier2ChunkSize: 15,
+            totalSites: 3,
+            timedOut: false,
+            cacheStatus: 'miss',
+          }),
+        } as Response;
+      }
+      if (url.includes('/api/search/tiered') && url.includes('tier=2')) {
+        return tier2Promise;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      await flushMicrotasks();
+    });
+
+    // Tier-1 committed immediately and mounted fastSource.
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'fast'
+    );
+    expect(screen.getByTestId('episode-selector-sources')).toHaveTextContent(
+      '极速线路'
+    );
+    const initialHlsCount = mockCreatedHlsInstances.length;
+    expect(initialHlsCount).toBe(1);
+    expect(mockCreatedHlsInstances[0].loadSource).toHaveBeenCalledWith(
+      'https://fast.example/ep1.m3u8'
+    );
+
+    // Tier-2 must NOT fire while startup critical window is still active.
+    expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(true);
+    expect(requestedUrls.some((u) => u.includes('tier=2'))).toBe(false);
+
+    // Complete startup readiness so startup critical window clears.
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      await flushMicrotasks();
+    });
+
+    expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(false);
+    expect(requestedUrls.some((u) => u.includes('tier=2'))).toBe(true);
+
+    // Deliver late Tier-2 NDJSON batch after committed=true.
+    await act(async () => {
+      resolveTier2(
+        makeNdjsonResponse([
+          { type: 'batch', siteKeys: ['slow1'], results: [slowSource1] },
+          { type: 'batch', siteKeys: ['slow2'], results: [slowSource2] },
+          {
+            type: 'done',
+            completedSiteKeys: ['slow1', 'slow2'],
+            totalResults: 2,
+          },
+        ])
+      );
+      await flushMicrotasks();
+    });
+
+    // Silent late merge: sources appended, active source/episode/HLS untouched,
+    // and episodes[] ordinals unmutated (ADR 0009).
+    expect(screen.getByTestId('episode-selector-sources')).toHaveTextContent(
+      '极速线路,慢速线路一,慢速线路二'
+    );
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'fast'
+    );
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '1'
+    );
+    expect(mockCreatedHlsInstances).toHaveLength(initialHlsCount);
+    expect(slowSource1.episodes).toEqual([
+      'https://slow1.example/ep1.m3u8',
+      'https://slow1.example/ep2.m3u8',
+    ]);
+
+    // Trigger fatal HLS errors on fastSource to force R3 auto-recovery into late Tier-2 pool.
+    await act(async () => {
+      const errorHandler = mockHlsErrorHandlers.at(-1);
+      for (let i = 0; i < 4; i += 1) {
+        errorHandler?.('error', {
+          fatal: true,
+          type: 'networkError',
+          details: 'manifestLoadError',
+        });
+        jest.advanceTimersByTime(1000);
+        await flushMicrotasks();
+      }
+    });
+
+    // Late-merged slowSource1 enters the R3 auto-recovery pool and takes over cleanly.
+    await waitFor(() => {
+      expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+        'data-source',
+        'slow1'
+      );
+    });
+    expect(mockCreatedHlsInstances.at(-1)?.loadSource).toHaveBeenCalledWith(
+      'https://slow1.example/ep1.m3u8'
+    );
+  });
+
+  it.each(['tier1-empty', 'missing-requested-episode'] as const)(
+    'falls through immediately to urgent Tier-2 NDJSON streaming without stalling behind startup (%s)',
+    async (mode) => {
+      const shortTier1 = createSource({
+        source: 'fast',
+        id: '1',
+        title: '冷门影片',
+        source_name: '缺集快线',
+        episodes: [
+          'https://fast.example/ep1.m3u8',
+          'https://fast.example/ep2.m3u8',
+        ],
+      });
+      const fullTier2 = createSource({
+        source: 'slowfull',
+        id: '9',
+        title: '冷门影片',
+        source_name: '全集慢线',
+        episodes: [
+          'https://slowfull.example/ep1.m3u8',
+          'https://slowfull.example/ep2.m3u8',
+          'https://slowfull.example/ep3.m3u8',
+        ],
+      });
+
+      mockSearchParams = new URLSearchParams(
+        mode === 'missing-requested-episode'
+          ? 'title=%E5%86%B7%E9%97%A8%E5%BD%B1%E7%89%87&episode=3&prefer=true'
+          : 'title=%E5%86%B7%E9%97%A8%E5%BD%B1%E7%89%87&prefer=true'
+      );
+      window.history.replaceState(
+        {},
+        '',
+        `/play?${mockSearchParams.toString()}`
+      );
+
+      const requestedUrls: string[] = [];
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = input.toString();
+        requestedUrls.push(url);
+        if (url.startsWith('/api/playback-debug')) {
+          return {
+            ok: true,
+            json: async () => ({ enabled: false }),
+          } as Response;
+        }
+        if (url.includes('/api/search/tiered') && url.includes('tier=1')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              results: mode === 'tier1-empty' ? [] : [shortTier1],
+              tier1SiteKeys: ['fast'],
+              remainingSiteKeys: ['slowfull'],
+              tier2ChunkSize: 15,
+              totalSites: 2,
+              timedOut: false,
+              cacheStatus: 'miss',
+            }),
+          } as Response;
+        }
+        if (url.includes('/api/search/tiered') && url.includes('tier=2')) {
+          return makeNdjsonResponse([
+            { type: 'batch', siteKeys: ['slowfull'], results: [fullTier2] },
+            { type: 'done', completedSiteKeys: ['slowfull'], totalResults: 1 },
+          ]);
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+
+      render(<PlayPage />);
+      await screen.findByTestId('episode-selector-sources');
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Tier-2 fired urgently without waiting for startup critical window to clear.
+      expect(requestedUrls.some((u) => u.includes('tier=2'))).toBe(true);
+      expect(screen.getByTestId('episode-selector-sources')).toHaveTextContent(
+        '全集慢线'
+      );
+      expect(mockCreatedHlsInstances.at(-1)?.loadSource).toHaveBeenCalledWith(
+        mode === 'missing-requested-episode'
+          ? 'https://slowfull.example/ep3.m3u8'
+          : 'https://slowfull.example/ep1.m3u8'
+      );
+    }
+  );
+
+  it('gracefully falls back to legacy /api/search when /api/search/tiered returns HTTP 404', async () => {
+    const legacySource = createSource({
+      source: 'legacy',
+      id: '10',
+      title: '降级测试',
+      source_name: '兼容线路',
+      episodes: ['https://legacy.example/ep1.m3u8'],
+    });
+    mockSearchParams = new URLSearchParams(
+      'title=%E9%99%8D%E7%BA%A7%E6%B5%8B%E8%AF%95&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    const requestedUrls: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      requestedUrls.push(url);
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/search/tiered')) {
+        return { ok: false, status: 404, json: async () => ({}) } as Response;
+      }
+      if (url.startsWith('/api/search?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ results: [legacySource] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    expect(requestedUrls.some((u) => u.startsWith('/api/search/tiered'))).toBe(
+      true
+    );
+    expect(requestedUrls.some((u) => u.startsWith('/api/search?'))).toBe(true);
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'legacy'
+    );
+  });
+
+  it('prewarms Ep 2 L2a assets with zero QoE/history pollution, switches immediately at 0ms on video:ended without waiting on playrecords save, preserves ABR estimate, serves manifest/key/seg0 with back-dated stats, and avoids duplicate ad-skip lookup', async () => {
+    const seriesSource = createSource({
+      source: 'lineA',
+      id: '100',
+      title: '连播剧集',
+      source_name: '主线A',
+      episodes: [
+        'https://cdn.example/ep1/master.m3u8',
+        'https://cdn.example/ep2/master.m3u8',
+        'https://cdn.example/ep3/master.m3u8',
+      ],
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=lineA&id=100&title=%E8%BF%9E%E6%92%AD%E5%89%A7%E9%9B%86'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    let resolvePlayRecordSave!: () => void;
+    const pendingSavePromise = new Promise<void>((resolve) => {
+      resolvePlayRecordSave = resolve;
+    });
+    mockedSavePlayRecordKeys.mockImplementation(() => pendingSavePromise);
+
+    const ep2AdSkipConfig = {
+      source: 'lineA',
+      id: '100',
+      episodeIndex: 1,
+      windows: [
+        {
+          startTimeSeconds: 0,
+          endTimeSeconds: 18,
+          source: 'manual',
+          trustTier: 'confirmed',
+          confirmCount: 3,
+          undoCount: 0,
+        },
+      ],
+      updated_at: Date.now(),
+    };
+    mockedGetAdSkipConfig.mockImplementation(
+      async (_src: string, _id: string, epIdx: number) =>
+        epIdx === 1 ? ep2AdSkipConfig : null
+    );
+
+    const feedbackCalls: string[] = [];
+    const qualityCalls: string[] = [];
+    const prewarmFetchedUrls: string[] = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => seriesSource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [seriesSource] }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-feedback')) {
+        feedbackCalls.push(url);
+        return { ok: true, json: async () => ({}) } as Response;
+      }
+      if (url.startsWith('/api/playback-quality')) {
+        qualityCalls.push(url);
+        return { ok: true, json: async () => ({}) } as Response;
+      }
+      if (url === 'https://cdn.example/ep2/master.m3u8') {
+        prewarmFetchedUrls.push(url);
+        return makeTextResponse(masterPlaylistText, url);
+      }
+      if (url === 'https://cdn.example/ep2/720p/index.m3u8') {
+        prewarmFetchedUrls.push(url);
+        return makeTextResponse(mediaPlaylistText, url);
+      }
+      if (url === 'https://cdn.example/ep2/720p/enc.key') {
+        prewarmFetchedUrls.push(url);
+        return makeBinaryResponse(keyBytes, url);
+      }
+      if (url === 'https://cdn.example/ep2/720p/seg0.ts') {
+        prewarmFetchedUrls.push(url);
+        return makeBinaryResponse(seg0Bytes, url);
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+
+    const player = requirePlayer();
+    const ep1Hls = requireLatestHls();
+    ep1Hls.bandwidthEstimate = 4_200_000;
+
+    const qualityCallsBeforePrewarm = qualityCalls.length;
+    const feedbackCallsBeforePrewarm = feedbackCalls.length;
+    const adSkipCallsBeforePrewarm = mockedGetAdSkipConfig.mock.calls.length;
+
+    // Enter <= 25s prewarm window with >= 12s forward buffer.
+    player.currentTime = 222;
+    player.duration = 240;
+    player.video.currentTime = 222;
+    player.video.duration = 240;
+    player.video.paused = false;
+    setVideoBufferedRange(player.video, 0, 240);
+
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(12);
+    });
+
+    // Prewarm fetched Ep 2 master + 720p level (matching 4.2Mbps estimate!) + key + seg0.
+    expect(prewarmFetchedUrls).toEqual([
+      'https://cdn.example/ep2/master.m3u8',
+      'https://cdn.example/ep2/720p/index.m3u8',
+      'https://cdn.example/ep2/720p/enc.key',
+      'https://cdn.example/ep2/720p/seg0.ts',
+    ]);
+    // Prewarm fetched Ep 2 ad-skip config once, with ZERO Ep 2 history / QoE / feedback pollution.
+    expect(mockedGetAdSkipConfig.mock.calls.length).toBe(
+      adSkipCallsBeforePrewarm + 1
+    );
+    expect(mockedGetAdSkipConfig).toHaveBeenLastCalledWith('lineA', '100', 1);
+    const ep2HistoryCallsDuringPrewarm =
+      mockedSavePlayRecordKeys.mock.calls.filter(
+        ([, record]) => (record as { index?: number })?.index === 2
+      );
+    expect(ep2HistoryCallsDuringPrewarm).toHaveLength(0);
+    expect(qualityCalls.length).toBe(qualityCallsBeforePrewarm);
+    expect(feedbackCalls.length).toBe(feedbackCallsBeforePrewarm);
+
+    mockedSavePlayRecordKeys.mockClear();
+    const adSkipCallsBeforeEnded = mockedGetAdSkipConfig.mock.calls.length;
+
+    // Fire video:ended -> must advance immediately (0ms timer!) without waiting on playrecords POST.
+    player.currentTime = 240;
+    player.video.currentTime = 240;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:ended')?.();
+      await flushMicrotasks(6);
+    });
+
+    // 1. Sealed Ep 1 progress once non-blocking (save promise is still unresolved!).
+    expect(mockedSavePlayRecordKeys).toHaveBeenCalledTimes(1);
+    expect(mockedSavePlayRecordKeys.mock.calls[0][1]).toMatchObject({
+      index: 1,
+      play_time: 240,
+      total_time: 240,
+    });
+
+    // 2. Immediately switched to Ep 2 at 0ms (no jest.advanceTimersByTime(1000) needed!).
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '2'
+    );
+    expect(new URLSearchParams(window.location.search).get('episode')).toBe(
+      '2'
+    );
+    const ep2Hls = requireLatestHls();
+    expect(ep2Hls.loadSource).toHaveBeenCalledWith(
+      'https://cdn.example/ep2/master.m3u8'
+    );
+    // ABR continuity preserved across same-source switch.
+    expect(ep2Hls.config.abrEwmaDefaultEstimate).toBe(4_200_000);
+
+    // 3. Zero ghost history for Ep 2 before Ep 2 reaches canplay/ready!
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      mockArtPlayerEventHandlers.get('pause')?.();
+      await flushMicrotasks();
+    });
+    expect(mockedSavePlayRecordKeys).toHaveBeenCalledTimes(1);
+
+    // 4. CustomHlsJsLoader serves master, level, key, and seg0 from prewarm with back-dated stats.
+    const masterLoad = await loadViaCustomLoader(ep2Hls, {
+      type: 'manifest',
+      url: 'https://cdn.example/ep2/master.m3u8',
+      responseType: 'text',
+    });
+    expect(masterLoad.servedByPrewarm).toBe(true);
+    expect(masterLoad.response?.data).toBe(masterPlaylistText);
+
+    const levelLoad = await loadViaCustomLoader(ep2Hls, {
+      type: 'level',
+      url: 'https://cdn.example/ep2/720p/index.m3u8',
+      responseType: 'text',
+    });
+    expect(levelLoad.servedByPrewarm).toBe(true);
+    expect(levelLoad.response?.data).toBe(mediaPlaylistText);
+
+    const keyLoad = await loadViaCustomLoader(ep2Hls, {
+      type: 'key',
+      url: 'https://cdn.example/ep2/720p/enc.key',
+      responseType: 'arraybuffer',
+    });
+    expect(keyLoad.servedByPrewarm).toBe(true);
+    expect((keyLoad.response?.data as ArrayBuffer).byteLength).toBe(16);
+
+    const seg0Load = await loadViaCustomLoader(ep2Hls, {
+      type: 'fragment',
+      url: 'https://cdn.example/ep2/720p/seg0.ts',
+      responseType: 'arraybuffer',
+    });
+    expect(seg0Load.servedByPrewarm).toBe(true);
+    expect((seg0Load.response?.data as ArrayBuffer).byteLength).toBe(2048);
+    const loadingStats = seg0Load.stats?.loading as {
+      start: number;
+      first: number;
+      end: number;
+    };
+    expect(loadingStats.start).toBeLessThanOrEqual(loadingStats.first);
+    expect(loadingStats.first).toBeLessThan(loadingStats.end);
+    expect(seg0Load.stats?.loaded).toBe(2048);
+    expect(Number(seg0Load.stats?.bwEstimate)).toBeGreaterThan(0);
+
+    // Single-use eviction: re-requesting seg0 falls through to network base loader.
+    const seg0Repeat = await loadViaCustomLoader(ep2Hls, {
+      type: 'fragment',
+      url: 'https://cdn.example/ep2/720p/seg0.ts',
+      responseType: 'arraybuffer',
+    });
+    expect(seg0Repeat.servedByPrewarm).toBe(false);
+
+    // 5. ZERO duplicate getAdSkipConfig calls across updateVideoUrl + manifest/level load!
+    expect(mockedGetAdSkipConfig.mock.calls.length).toBe(
+      adSkipCallsBeforeEnded
+    );
+
+    // Cleanly resolve deferred save at end of test.
+    await act(async () => {
+      resolvePlayRecordSave();
+      await flushMicrotasks();
+    });
+  });
+
+  it('triggers prewarm early at tail Ad Skip Window boundary (effectiveRemaining <= 25s when raw remaining is 80s)', async () => {
+    mockDefaultPlayerDuration = 300;
+    const seriesSource = createSource({
+      source: 'tailSrc',
+      id: '200',
+      title: '尾广告测试',
+      source_name: '尾广告线',
+      episodes: [
+        'https://cdn.example/tail/ep1.m3u8',
+        'https://cdn.example/tail/ep2.m3u8',
+      ],
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=tailSrc&id=200&title=%E5%B0%BE%E5%B9%BF%E5%91%8A%E6%B5%8B%E8%AF%95'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    mockedGetAdSkipConfig.mockImplementation(
+      async (_src: string, _id: string, epIdx: number) =>
+        epIdx === 0
+          ? {
+              source: 'tailSrc',
+              id: '200',
+              episodeIndex: 0,
+              windows: [
+                {
+                  startTimeSeconds: 240,
+                  endTimeSeconds: 295,
+                  source: 'manual',
+                  trustTier: 'confirmed',
+                  confirmCount: 2,
+                  undoCount: 0,
+                },
+              ],
+              updated_at: Date.now(),
+            }
+          : null
+    );
+
+    const ep2Fetched: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => seriesSource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [seriesSource] }),
+        } as Response;
+      }
+      if (url === 'https://cdn.example/tail/ep2.m3u8') {
+        ep2Fetched.push(url);
+        return makeTextResponse(mediaPlaylistText, url);
+      }
+      if (url === 'https://cdn.example/tail/enc.key') {
+        ep2Fetched.push(url);
+        return makeBinaryResponse(keyBytes, url);
+      }
+      if (url === 'https://cdn.example/tail/seg0.ts') {
+        ep2Fetched.push(url);
+        return makeBinaryResponse(seg0Bytes, url);
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+
+    const player = requirePlayer();
+    player.currentTime = 220; // raw remaining = 80s (>25s), effective remaining = 240 - 220 = 20s (<=25s)!
+    player.duration = 300;
+    player.video.currentTime = 220;
+    player.video.duration = 300;
+    player.video.paused = false;
+    setVideoBufferedRange(player.video, 0, 260);
+
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(12);
+    });
+
+    expect(ep2Fetched).toEqual([
+      'https://cdn.example/tail/ep2.m3u8',
+      'https://cdn.example/tail/enc.key',
+      'https://cdn.example/tail/seg0.ts',
+    ]);
+  });
+
+  it.each([
+    'jump-arbitrary-episode',
+    'switch-source',
+    'seek-back-to-start',
+    'visibility-hidden',
+    'waiting-buffering-preemption',
+  ] as const)(
+    'aborts and evicts prewarm with 0B retained on interleaved preemption: %s',
+    async (interruption) => {
+      const primarySource = createSource({
+        source: 'primary',
+        id: '1',
+        title: '抢占测试',
+        source_name: '主源',
+        episodes: [
+          'https://cdn.example/p/ep1.m3u8',
+          'https://cdn.example/p/ep2.m3u8',
+          'https://cdn.example/p/ep3.m3u8',
+          'https://cdn.example/p/ep4.m3u8',
+        ],
+      });
+      const backupSource = createSource({
+        source: 'backup',
+        id: '2',
+        title: '抢占测试',
+        source_name: '备源',
+        episodes: [
+          'https://cdn.example/b/ep1.m3u8',
+          'https://cdn.example/b/ep2.m3u8',
+          'https://cdn.example/b/ep3.m3u8',
+          'https://cdn.example/b/ep4.m3u8',
+        ],
+      });
+
+      mockSearchParams = new URLSearchParams(
+        'source=primary&id=1&title=%E6%8A%A2%E5%8D%A0%E6%B5%8B%E8%AF%95'
+      );
+      window.history.replaceState(
+        {},
+        '',
+        `/play?${mockSearchParams.toString()}`
+      );
+
+      let inFlightSeg0Signal: AbortSignal | undefined;
+      let seg0FetchCount = 0;
+
+      global.fetch = jest.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = input.toString();
+          if (url.startsWith('/api/playback-debug')) {
+            return {
+              ok: true,
+              json: async () => ({ enabled: false }),
+            } as Response;
+          }
+          if (url.startsWith('/api/detail')) {
+            return { ok: true, json: async () => primarySource } as Response;
+          }
+          if (url.startsWith('/api/search')) {
+            return {
+              ok: true,
+              json: async () => ({ results: [primarySource, backupSource] }),
+            } as Response;
+          }
+          if (url === 'https://cdn.example/p/ep2.m3u8') {
+            return makeTextResponse(mediaPlaylistText, url);
+          }
+          if (url === 'https://cdn.example/p/enc.key') {
+            return makeBinaryResponse(keyBytes, url);
+          }
+          if (url === 'https://cdn.example/p/seg0.ts') {
+            seg0FetchCount += 1;
+            if (interruption === 'waiting-buffering-preemption') {
+              inFlightSeg0Signal = init?.signal ?? undefined;
+              return new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener(
+                  'abort',
+                  () => reject(new DOMException('Aborted', 'AbortError')),
+                  { once: true }
+                );
+              });
+            }
+            return makeBinaryResponse(seg0Bytes, url);
+          }
+          return { ok: true, json: async () => ({}) } as Response;
+        }
+      );
+
+      render(<PlayPage />);
+      await screen.findByTestId('episode-selector-sources');
+      await act(async () => {
+        mockManifestParsedHandlers.at(-1)?.();
+        mockArtPlayerEventHandlers.get('video:canplay')?.();
+        mockArtPlayerEventHandlers.get('video:playing')?.();
+        await flushMicrotasks();
+      });
+
+      const player = requirePlayer();
+      player.currentTime = 225;
+      player.duration = 240;
+      player.video.currentTime = 225;
+      player.video.duration = 240;
+      player.video.paused = false;
+      setVideoBufferedRange(player.video, 0, 240);
+
+      await act(async () => {
+        mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+        await flushMicrotasks(12);
+      });
+      expect(seg0FetchCount).toBe(1);
+
+      if (interruption === 'jump-arbitrary-episode') {
+        await act(async () => {
+          mockEpisodeChangeHandler?.(4);
+          await flushMicrotasks(8);
+        });
+        const ep4Hls = requireLatestHls();
+        expect(ep4Hls.loadSource).toHaveBeenCalledWith(
+          'https://cdn.example/p/ep4.m3u8'
+        );
+        const ep2Check = await loadViaCustomLoader(ep4Hls, {
+          type: 'manifest',
+          url: 'https://cdn.example/p/ep2.m3u8',
+          responseType: 'text',
+        });
+        expect(ep2Check.servedByPrewarm).toBe(false);
+      } else if (interruption === 'switch-source') {
+        await act(async () => {
+          await mockSourceChangeHandler?.('backup', '2', '抢占测试', {});
+          await flushMicrotasks(8);
+        });
+        const backupHls = requireLatestHls();
+        const ep2Check = await loadViaCustomLoader(backupHls, {
+          type: 'manifest',
+          url: 'https://cdn.example/p/ep2.m3u8',
+          responseType: 'text',
+        });
+        expect(ep2Check.servedByPrewarm).toBe(false);
+      } else if (interruption === 'seek-back-to-start') {
+        await act(async () => {
+          mockArtPlayerEventHandlers.get('seek')?.();
+          player.currentTime = 10;
+          player.video.currentTime = 10;
+          getVideoDomListener(player.video, 'seeking')?.();
+          getVideoDomListener(player.video, 'seeked')?.();
+          await flushMicrotasks(8);
+        });
+        const ep1Hls = requireLatestHls();
+        const ep2Check = await loadViaCustomLoader(ep1Hls, {
+          type: 'manifest',
+          url: 'https://cdn.example/p/ep2.m3u8',
+          responseType: 'text',
+        });
+        expect(ep2Check.servedByPrewarm).toBe(false);
+      } else if (interruption === 'visibility-hidden') {
+        await act(async () => {
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            value: 'hidden',
+          });
+          document.dispatchEvent(new Event('visibilitychange'));
+          await flushMicrotasks(8);
+        });
+        const ep1Hls = requireLatestHls();
+        const ep2Check = await loadViaCustomLoader(ep1Hls, {
+          type: 'manifest',
+          url: 'https://cdn.example/p/ep2.m3u8',
+          responseType: 'text',
+        });
+        expect(ep2Check.servedByPrewarm).toBe(false);
+      } else if (interruption === 'waiting-buffering-preemption') {
+        expect(inFlightSeg0Signal).toBeDefined();
+        expect(inFlightSeg0Signal?.aborted).toBe(false);
+
+        await act(async () => {
+          mockArtPlayerEventHandlers.get('video:waiting')?.();
+          await flushMicrotasks(8);
+        });
+
+        // Pre-R0 buffering critical window opened and aborted in-flight prewarm immediately.
+        expect(mockProbeCoordinator?.isCriticalWindowActive('buffering')).toBe(
+          true
+        );
+        expect(inFlightSeg0Signal?.aborted).toBe(true);
+
+        // Clearing buffering via video:playing must NOT auto-requeue the aborted prewarm.
+        await act(async () => {
+          mockArtPlayerEventHandlers.get('video:playing')?.();
+          await flushMicrotasks(8);
+        });
+        expect(mockProbeCoordinator?.isCriticalWindowActive('buffering')).toBe(
+          false
+        );
+        expect(seg0FetchCount).toBe(1);
+
+        // Evicted slot leaves 0B retained (manifest miss on loader).
+        const ep1Hls = requireLatestHls();
+        const ep2Check = await loadViaCustomLoader(ep1Hls, {
+          type: 'manifest',
+          url: 'https://cdn.example/p/ep2.m3u8',
+          responseType: 'text',
+        });
+        expect(ep2Check.servedByPrewarm).toBe(false);
+      }
+    }
+  );
+
+  it.each(['cellular-3g', 'save-data'] as const)(
+    'respects network policy downgrade for next-episode prewarm (%s)',
+    async (networkProfile) => {
+      if (networkProfile === 'cellular-3g') {
+        setNavigatorConnection({
+          type: 'cellular',
+          effectiveType: '3g',
+          saveData: false,
+        });
+      } else {
+        setNavigatorConnection({
+          type: 'wifi',
+          effectiveType: '4g',
+          saveData: true,
+        });
+      }
+
+      const seriesSource = createSource({
+        source: 'netSrc',
+        id: '300',
+        title: '网络策略测试',
+        source_name: '网络线',
+        episodes: [
+          'https://cdn.example/net/ep1.m3u8',
+          'https://cdn.example/net/ep2.m3u8',
+        ],
+      });
+      mockSearchParams = new URLSearchParams(
+        'source=netSrc&id=300&title=%E7%BD%91%E7%BB%9C%E7%AD%96%E7%95%A5%E6%B5%8B%E8%AF%95'
+      );
+      window.history.replaceState(
+        {},
+        '',
+        `/play?${mockSearchParams.toString()}`
+      );
+
+      const ep2Fetched: string[] = [];
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = input.toString();
+        if (url.startsWith('/api/playback-debug')) {
+          return {
+            ok: true,
+            json: async () => ({ enabled: false }),
+          } as Response;
+        }
+        if (url.startsWith('/api/detail')) {
+          return { ok: true, json: async () => seriesSource } as Response;
+        }
+        if (url.startsWith('/api/search')) {
+          return {
+            ok: true,
+            json: async () => ({ results: [seriesSource] }),
+          } as Response;
+        }
+        if (url.startsWith('https://cdn.example/net/')) {
+          ep2Fetched.push(url);
+          if (url.endsWith('.m3u8')) {
+            return makeTextResponse(mediaPlaylistText, url);
+          }
+          return makeBinaryResponse(seg0Bytes, url);
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+
+      render(<PlayPage />);
+      await screen.findByTestId('episode-selector-sources');
+      await act(async () => {
+        mockManifestParsedHandlers.at(-1)?.();
+        mockArtPlayerEventHandlers.get('video:canplay')?.();
+        mockArtPlayerEventHandlers.get('video:playing')?.();
+        await flushMicrotasks();
+      });
+
+      const player = requirePlayer();
+      player.currentTime = 225;
+      player.duration = 240;
+      player.video.currentTime = 225;
+      player.video.duration = 240;
+      player.video.paused = false;
+      setVideoBufferedRange(player.video, 0, 240);
+
+      await act(async () => {
+        mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+        await flushMicrotasks(12);
+      });
+
+      if (networkProfile === 'cellular-3g') {
+        // L1 manifest-only: playlist fetched, ZERO binary .key/.ts fetches!
+        expect(ep2Fetched).toEqual(['https://cdn.example/net/ep2.m3u8']);
+      } else {
+        // saveData: true -> prewarm completely disabled!
+        expect(ep2Fetched).toEqual([]);
+      }
+    }
+  );
 });
