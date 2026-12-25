@@ -1,4 +1,4 @@
-const VOLATILE_MEDIA_QUERY_PARAM_RE =
+export const VOLATILE_MEDIA_QUERY_PARAM_RE =
   /^(token|sign|signature|expires|expire|exp|auth_key|auth|wssecret|wstime|x-amz-signature|x-amz-date|x-amz-expires|key|t|ts|time|e|md5|hash|txsecret|txtime|verify)$/i;
 
 function extractSortedVolatileParams(url: URL): string {

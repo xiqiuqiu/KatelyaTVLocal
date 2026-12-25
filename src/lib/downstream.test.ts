@@ -232,4 +232,98 @@ describe('searchFromApi config usage', () => {
       ]);
     }
   );
+
+  it('returns empty immediately without fetching when external signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const results = await searchFromApi(apiSite, '示例', {
+      maxSearchPages: 1,
+      signal: controller.signal,
+    });
+
+    expect(results).toEqual([]);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('aborts in-flight fetch when external signal aborts and cleans up listeners without leaks', async () => {
+    const controller = new AbortController();
+    const addSpy = jest.spyOn(controller.signal, 'addEventListener');
+    const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
+
+    let capturedFetchSignal: AbortSignal | undefined;
+    jest.mocked(global.fetch).mockImplementationOnce((_input, init) => {
+      capturedFetchSignal = init?.signal as AbortSignal | undefined;
+      return new Promise((_resolve, reject) => {
+        capturedFetchSignal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const promise = searchFromApi(apiSite, '示例', {
+      maxSearchPages: 1,
+      signal: controller.signal,
+    });
+
+    expect(capturedFetchSignal).toBeDefined();
+    expect(capturedFetchSignal?.aborted).toBe(false);
+
+    controller.abort();
+    const results = await promise;
+
+    expect(results).toEqual([]);
+    expect(capturedFetchSignal?.aborted).toBe(true);
+    expect(addSpy).toHaveBeenCalledTimes(1);
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(removeSpy.mock.calls[0][1]).toBe(addSpy.mock.calls[0][1]);
+  });
+
+  it('cleans up external signal listeners on every page after successful fetch', async () => {
+    const controller = new AbortController();
+    const addSpy = jest.spyOn(controller.signal, 'addEventListener');
+    const removeSpy = jest.spyOn(controller.signal, 'removeEventListener');
+
+    const results = await searchFromApi(apiSite, '示例', {
+      maxSearchPages: 2,
+      signal: controller.signal,
+    });
+
+    expect(results.length).toBeGreaterThan(0);
+    expect(addSpy).toHaveBeenCalledTimes(2);
+    expect(removeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips extra pages if external signal aborts after page 1 completes', async () => {
+    const controller = new AbortController();
+
+    jest.mocked(global.fetch).mockImplementationOnce(async () => {
+      controller.abort();
+      return {
+        ok: true,
+        json: async () => ({
+          pagecount: 3,
+          list: [
+            {
+              vod_id: 1,
+              vod_name: '示例',
+              vod_pic: '',
+              vod_play_url: '第1集$https://video.example.com/1.m3u8',
+              vod_year: '2026',
+            },
+          ],
+        }),
+      } as Response;
+    });
+
+    const results = await searchFromApi(apiSite, '示例', {
+      maxSearchPages: 3,
+      signal: controller.signal,
+    });
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(1);
+  });
 });
