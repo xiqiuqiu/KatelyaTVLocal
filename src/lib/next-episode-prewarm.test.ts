@@ -1396,4 +1396,90 @@ describe('tryServePrewarmedHlsRequest & createPrewarmAwareLoaderClass', () => {
     ).not.toBeNull();
     expect(controller.getRetainedBytes()).toBe(0);
   });
+
+  it('fetches seg0 in parallel with D1 ad-skip lookup and preserves manifests on freezeManifestsForTargetSwitch', async () => {
+    let releaseAdSkip!: () => void;
+    const adSkipGate = new Promise<void>((resolve) => {
+      releaseAdSkip = resolve;
+    });
+    let seg0StartedWhileAdSkipPending = false;
+    let seg0Aborted = false;
+    let resolveSeg0Entered!: () => void;
+    const seg0Entered = new Promise<void>((resolve) => {
+      resolveSeg0Entered = resolve;
+    });
+
+    const identity: NextEpisodePrewarmIdentity = {
+      contentKey: 'c-par',
+      sourceKey: 's1',
+      episodeIndex: 1,
+      directUrl: 'https://cdn.example/par/master.m3u8',
+    };
+    const masterText = [
+      '#EXTM3U',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1500000',
+      'level.m3u8',
+    ].join('\n');
+    const levelText = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-TARGETDURATION:4',
+      '#EXTINF:4.0,',
+      'seg0.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+
+    const controller = createNextEpisodePrewarmController();
+    const runPromise = controller.startPrewarm({
+      identity,
+      mode: 'first-segment',
+      maxSegmentBytes: 4 * 1024 * 1024,
+      bandwidthEstimateBps: 5_000_000,
+      fetchAdSkipConfig: async () => {
+        await adSkipGate;
+        return null;
+      },
+      fetchImpl: jest.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith('master.m3u8')) {
+            return createTextResponse(masterText, { url });
+          }
+          if (url.endsWith('level.m3u8')) {
+            return createTextResponse(levelText, { url });
+          }
+          if (url.endsWith('seg0.ts')) {
+            seg0StartedWhileAdSkipPending = true;
+            resolveSeg0Entered();
+            return await new Promise<Response>((_res, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                seg0Aborted = true;
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            });
+          }
+          throw new Error(`Unexpected URL ${url}`);
+        }
+      ) as unknown as typeof fetch,
+    });
+
+    await seg0Entered;
+    expect(seg0StartedWhileAdSkipPending).toBe(true);
+
+    // Switching into the exact target episode freezes already-fetched manifests
+    // and cancels the slow seg0 fetch without wiping master/level/adSkip.
+    expect(controller.freezeManifestsForTargetSwitch(identity)).toBe(true);
+    expect(seg0Aborted).toBe(true);
+    releaseAdSkip();
+    await runPromise;
+
+    expect(controller.getRetainedBinaryBytes()).toBe(0);
+    expect(
+      controller.consumeResource('https://cdn.example/par/master.m3u8')
+    ).not.toBeNull();
+    expect(
+      controller.consumeResource('https://cdn.example/par/level.m3u8')
+    ).not.toBeNull();
+    expect(controller.consumeAdSkipResult(identity)).not.toBeNull();
+  });
 });

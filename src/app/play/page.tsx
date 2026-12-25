@@ -2153,6 +2153,15 @@ function usePlayPageSession() {
       !isSamePrewarmIdentity(state.identity, targetIdentity)
     ) {
       abortNextEpisodePrewarm(reason);
+      return;
+    }
+    if (state.status === 'prewarming') {
+      // Switching into the exact target episode while a slow seg0 download is
+      // still in-flight: cancel the in-flight segment cleanly while preserving
+      // already-downloaded manifests/ad-skip before startup critical window fires.
+      nextEpisodePrewarmRef.current.freezeManifestsForTargetSwitch(
+        targetIdentity
+      );
     }
   };
   const isVideoNearBufferedEnd = (video?: HTMLVideoElement | null): boolean => {

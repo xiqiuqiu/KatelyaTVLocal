@@ -1166,8 +1166,11 @@ export class NextEpisodePrewarmController {
           mediaPlaylistUrl = levelPlaylist.responseUrl;
         }
 
-        // Step 3: Run ad-candidate analysis + optional D1 Ad Skip lookup once.
+        // Step 3 & Step 4: Run synchronous ad-candidate analysis immediately, then
+        // fetch D1 Ad Skip config and L2a binary assets (key/map/1st segment)
+        // in parallel so D1 RTT never delays seg0 download.
         const hasMediaTimeline = isHlsMediaPlaylistContent(mediaPlaylistText);
+        let adSkipPromise: Promise<void> | null = null;
         if (hasMediaTimeline) {
           const analysis = analyzeM3U8AdCandidates(
             mediaPlaylistText,
@@ -1176,125 +1179,134 @@ export class NextEpisodePrewarmController {
           const skipWindows = toHlsAdSkipWindows(analysis.candidates);
           const signature = skipWindows.map(getHlsAdSkipWindowKey).join('|');
 
-          let mergedConfig: EpisodeAdSkipConfig | null = null;
-          if (options.fetchAdSkipConfig) {
-            try {
-              mergedConfig = await options.fetchAdSkipConfig({
-                identity,
-                playlistUrl: mediaPlaylistUrl,
-                candidates: analysis.candidates,
-                skipWindows,
-                signal: internalController.signal,
-              });
-            } catch {
-              if (!isRunActive()) {
-                clearIfCurrent('aborted');
-                return buildResult('aborted');
-              }
-              mergedConfig = null;
-            }
-          }
-
-          if (!isRunActive()) {
-            clearIfCurrent('aborted');
-            return buildResult('aborted');
-          }
-
           slot.adSkip = {
             playlistUrl: mediaPlaylistUrl,
             candidates: analysis.candidates,
             skipWindows,
-            mergedConfig,
+            mergedConfig: null,
             signature,
             storedAt: this.nowMs(),
           };
+
+          if (options.fetchAdSkipConfig) {
+            const fetchAdSkip = options.fetchAdSkipConfig;
+            adSkipPromise = (async () => {
+              try {
+                const mergedConfig = await fetchAdSkip({
+                  identity,
+                  playlistUrl: mediaPlaylistUrl,
+                  candidates: analysis.candidates,
+                  skipWindows,
+                  signal: internalController.signal,
+                });
+                if (isRunActive() && slot.adSkip) {
+                  slot.adSkip = {
+                    ...slot.adSkip,
+                    mergedConfig,
+                    storedAt: this.nowMs(),
+                  };
+                }
+              } catch {
+                // Silent failure per ADR 0007; keep local analyzer windows.
+              }
+            })();
+          }
         }
 
-        // Step 4: If L2a (`first-segment`), fetch key + map + 1st segment under byte cap.
+        // Step 4: If L2a (`first-segment`), fetch key + map + 1st segment under byte cap
+        // concurrently with D1 ad-skip lookup.
+        let binaryDegradeReason: string | undefined;
+        let binaryAborted = false;
         if (mode === 'first-segment' && hasMediaTimeline) {
           const effectiveBudget = Math.max(0, maxSegmentBytes);
           if (effectiveBudget <= 0) {
-            degradeSlotToManifestOnly();
-            return buildResult('degraded-manifest-only', 'zero-byte-budget');
-          }
+            binaryDegradeReason = 'zero-byte-budget';
+          } else {
+            const firstAsset = parseMediaPlaylistFirstAsset(
+              mediaPlaylistText,
+              mediaPlaylistUrl
+            );
+            if (firstAsset) {
+              let cumulativeBytes = 0;
 
-          const firstAsset = parseMediaPlaylistFirstAsset(
-            mediaPlaylistText,
-            mediaPlaylistUrl
-          );
-          if (firstAsset) {
-            let cumulativeBytes = 0;
+              if (firstAsset.key) {
+                const keyRes = await fetchBinaryResource({
+                  url: firstAsset.key.url,
+                  kind: 'key',
+                  remainingBudget: effectiveBudget - cumulativeBytes,
+                });
+                if (keyRes.status === 'aborted' || !isRunActive()) {
+                  binaryAborted = true;
+                } else if (keyRes.status !== 'ok') {
+                  binaryDegradeReason =
+                    keyRes.status === 'exceeded'
+                      ? 'key-exceeded-budget'
+                      : 'key-fetch-failed';
+                } else {
+                  cumulativeBytes += keyRes.byteLength;
+                }
+              }
 
-            if (firstAsset.key) {
-              const keyRes = await fetchBinaryResource({
-                url: firstAsset.key.url,
-                kind: 'key',
-                remainingBudget: effectiveBudget - cumulativeBytes,
-              });
-              if (keyRes.status === 'aborted' || !isRunActive()) {
-                clearIfCurrent('aborted');
-                return buildResult('aborted');
+              if (!binaryAborted && !binaryDegradeReason && firstAsset.map) {
+                const mapRes = await fetchBinaryResource({
+                  url: firstAsset.map.url,
+                  kind: 'map',
+                  byteRange: firstAsset.map.byteRange,
+                  remainingBudget: effectiveBudget - cumulativeBytes,
+                });
+                if (mapRes.status === 'aborted' || !isRunActive()) {
+                  binaryAborted = true;
+                } else if (mapRes.status !== 'ok') {
+                  binaryDegradeReason =
+                    mapRes.status === 'exceeded'
+                      ? 'map-exceeded-budget'
+                      : 'map-fetch-failed';
+                } else {
+                  cumulativeBytes += mapRes.byteLength;
+                }
               }
-              if (keyRes.status !== 'ok') {
-                degradeSlotToManifestOnly();
-                return buildResult(
-                  'degraded-manifest-only',
-                  keyRes.status === 'exceeded'
-                    ? 'key-exceeded-budget'
-                    : 'key-fetch-failed'
-                );
-              }
-              cumulativeBytes += keyRes.byteLength;
-            }
 
-            if (firstAsset.map) {
-              const mapRes = await fetchBinaryResource({
-                url: firstAsset.map.url,
-                kind: 'map',
-                byteRange: firstAsset.map.byteRange,
-                remainingBudget: effectiveBudget - cumulativeBytes,
-              });
-              if (mapRes.status === 'aborted' || !isRunActive()) {
-                clearIfCurrent('aborted');
-                return buildResult('aborted');
+              if (!binaryAborted && !binaryDegradeReason) {
+                const segRes = await fetchBinaryResource({
+                  url: firstAsset.segment.url,
+                  kind: 'segment',
+                  byteRange: firstAsset.segment.byteRange,
+                  remainingBudget: effectiveBudget - cumulativeBytes,
+                });
+                if (segRes.status === 'aborted' || !isRunActive()) {
+                  binaryAborted = true;
+                } else if (segRes.status !== 'ok') {
+                  binaryDegradeReason =
+                    segRes.status === 'exceeded'
+                      ? 'segment-exceeded-budget'
+                      : 'segment-fetch-failed';
+                }
               }
-              if (mapRes.status !== 'ok') {
-                degradeSlotToManifestOnly();
-                return buildResult(
-                  'degraded-manifest-only',
-                  mapRes.status === 'exceeded'
-                    ? 'map-exceeded-budget'
-                    : 'map-fetch-failed'
-                );
-              }
-              cumulativeBytes += mapRes.byteLength;
-            }
-
-            const segRes = await fetchBinaryResource({
-              url: firstAsset.segment.url,
-              kind: 'segment',
-              byteRange: firstAsset.segment.byteRange,
-              remainingBudget: effectiveBudget - cumulativeBytes,
-            });
-            if (segRes.status === 'aborted' || !isRunActive()) {
-              clearIfCurrent('aborted');
-              return buildResult('aborted');
-            }
-            if (segRes.status !== 'ok') {
-              degradeSlotToManifestOnly();
-              return buildResult(
-                'degraded-manifest-only',
-                segRes.status === 'exceeded'
-                  ? 'segment-exceeded-budget'
-                  : 'segment-fetch-failed'
-              );
             }
           }
         }
 
-        if (!isRunActive()) {
-          clearIfCurrent('aborted');
+        if (binaryAborted) {
+          if (this.slot === slot && !slot.completed) {
+            clearIfCurrent('aborted');
+          }
           return buildResult('aborted');
+        }
+
+        if (adSkipPromise) {
+          await adSkipPromise;
+        }
+
+        if (!isRunActive()) {
+          if (this.slot === slot && !slot.completed) {
+            clearIfCurrent('aborted');
+          }
+          return buildResult('aborted');
+        }
+
+        if (binaryDegradeReason) {
+          degradeSlotToManifestOnly();
+          return buildResult('degraded-manifest-only', binaryDegradeReason);
         }
 
         slot.completed = true;
@@ -1443,6 +1455,41 @@ export class NextEpisodePrewarmController {
     }
     this.slot.adSkip = null;
     return result;
+  }
+
+  freezeManifestsForTargetSwitch(
+    targetIdentity: NextEpisodePrewarmIdentity | null
+  ): boolean {
+    if (
+      !targetIdentity ||
+      !this.slot ||
+      this.slot.completed ||
+      !isSamePrewarmIdentity(this.slot.identity, targetIdentity)
+    ) {
+      return false;
+    }
+
+    if (!this.slot.resources.has(makeResourceKey(targetIdentity.directUrl))) {
+      return false;
+    }
+
+    this.slot.resources.forEach((entry, key) => {
+      if (entry.kind !== 'manifest' && entry.kind !== 'level') {
+        this.slot?.resources.delete(key);
+      }
+    });
+    this.slot.degradedToManifestOnly = true;
+    this.slot.completed = true;
+
+    this.activeGeneration += 1;
+    const controller = this.activeAbortController;
+    this.activeAbortController = null;
+    this.activePromise = null;
+    this.activeIdentity = null;
+    if (controller && !controller.signal.aborted) {
+      controller.abort();
+    }
+    return true;
   }
 
   abortAndClear(reason?: string): void {
