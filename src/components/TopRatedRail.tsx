@@ -34,8 +34,11 @@ export default function TopRatedRail({
   return (
     <section aria-label='豆瓣高分 Top 10' className='space-y-4'>
       <SectionHeader
-        subtitle='三个榜单合池，按豆瓣评分排序'
-        title='豆瓣高分 Top 10'
+        title={
+          <span title='综合热门电影、剧集与综艺的豆瓣评分'>
+            豆瓣高分 Top 10
+          </span>
+        }
       />
       <Row
         className={

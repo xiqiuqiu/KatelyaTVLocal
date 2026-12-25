@@ -116,9 +116,12 @@ describe('VideoCard favorites store integration', () => {
     const source = (await screen.findByText('源乙')).closest('article');
     expect(source).not.toBeNull();
     if (!source) throw new Error('source row missing');
-    fireEvent.click(
-      within(source).getByRole('button', { name: '查看并播放 测试剧集' })
-    );
+    const playButton = within(source).getByRole('button', {
+      name: '查看并播放 测试剧集',
+    });
+    expect(playButton).toHaveClass('ui-secondary-button');
+    expect(playButton).not.toHaveClass('ui-primary-button');
+    fireEvent.click(playButton);
     const href = mockPlaybackPreparationStart.mock.calls[0][0].href;
     const params = new URL(href, 'http://localhost').searchParams;
     expect(params.get('source')).toBe('source-1');
@@ -279,9 +282,9 @@ describe('VideoCard favorites store integration', () => {
     expect(
       screen.getByRole('img', { name: '续看 海报暂不可用' })
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('第 18 集 · 已看 40% · 测试源')
-    ).toBeInTheDocument();
+    expect(screen.getByText('第 18 集')).toBeInTheDocument();
+    expect(screen.queryByText(/测试源/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已看 40%/)).not.toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: '打开 续看 海报' })
     ).toHaveAttribute('tabindex', '-1');
@@ -317,12 +320,77 @@ describe('VideoCard favorites store integration', () => {
       />
     );
 
-    expect(
-      screen.getByRole('button', { name: '删除播放记录' })
-    ).toBeInTheDocument();
+    const deleteButton = screen.getByRole('button', { name: '删除播放记录' });
+    expect(deleteButton).toBeInTheDocument();
+    const deleteIcon = deleteButton.querySelector('svg');
+    expect(deleteIcon).not.toBeNull();
+    expect(deleteIcon?.getAttribute('class') ?? '').toContain('lucide-trash');
+    expect(deleteIcon?.getAttribute('class') ?? '').not.toContain(
+      'check-circle'
+    );
     expect(
       screen.getByRole('button', { name: '切换收藏' })
     ).toBeInTheDocument();
+  });
+
+  it('renders continue-watching landscape footer as a single action button without nested buttons', () => {
+    const { container } = render(
+      <VideoCard
+        layout='landscape'
+        id='1'
+        source='source-a'
+        title='续看'
+        from='playrecord'
+        currentEpisode={2}
+        episodes={12}
+        progress={35}
+      />
+    );
+
+    expect(container.querySelector('button button')).toBeNull();
+    const footerAction = screen.getByRole('button', { name: '继续播放 续看' });
+    expect(footerAction).toHaveAttribute('type', 'button');
+    expect(footerAction).toContainElement(screen.getByText('续看'));
+    expect(footerAction).toContainElement(screen.getByText('第 2 集'));
+    expect(footerAction).toContainElement(screen.getByText('共 12 集'));
+
+    fireEvent.click(footerAction);
+    expect(mockPlaybackPreparationStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '续看',
+      })
+    );
+  });
+
+  it('keeps desktop favorite removal actions visibly opaque during management mode', () => {
+    const { rerender } = render(
+      <VideoCard
+        id='1'
+        source='source-a'
+        title='收藏影片'
+        from='favorite'
+        showFavoriteAction={false}
+      />
+    );
+
+    expect(
+      screen.queryByRole('button', { name: '切换收藏' })
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <VideoCard
+        id='1'
+        source='source-a'
+        title='收藏影片'
+        from='favorite'
+        showFavoriteAction={true}
+      />
+    );
+
+    const heartButton = screen.getByRole('button', { name: '切换收藏' });
+    const actionsBar = heartButton.closest('.ui-video-card-actions');
+    expect(actionsBar).not.toBeNull();
+    expect(actionsBar).toHaveClass('!opacity-100');
   });
 
   it('updates only the matching card when favorites change through the shared store', async () => {

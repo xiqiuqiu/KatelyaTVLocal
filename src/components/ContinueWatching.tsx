@@ -108,7 +108,7 @@ export default function ContinueWatching({
             <ActionLink
               href={tvMode ? buildTvModeHref('/history', true) : '/history'}
             >
-              更多
+              全部历史
               <ChevronRight className='h-4 w-4' />
             </ActionLink>
           ) : null

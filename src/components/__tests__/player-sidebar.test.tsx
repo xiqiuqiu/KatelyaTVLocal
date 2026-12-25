@@ -121,7 +121,7 @@ describe('EpisodeSelector playback sidebar controls', () => {
           onSourceChange={onSourceChange}
         />
       );
-      fireEvent.click(screen.getByRole('tab', { name: '线路' }));
+      expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
       const selected = screen.getByRole('button', { name: '切换线路 b' });
       selected.focus();
       // DOM reordering in Chromium can leave body focused without relatedTarget.
@@ -618,7 +618,7 @@ describe('EpisodeSelector playback sidebar controls', () => {
       expect(rescuedButton).not.toBeDisabled();
     });
     expect(within(rescuedButton).getByText('1080p')).toBeInTheDocument();
-    expect(within(rescuedButton).getByText('可切换')).toBeInTheDocument();
+    expect(rescuedButton).not.toHaveAttribute('aria-disabled', 'true');
 
     fireEvent.click(rescuedButton);
 
@@ -702,7 +702,7 @@ describe('EpisodeSelector playback sidebar controls', () => {
       expect(rescuedButton).not.toBeDisabled();
     });
     expect(within(rescuedButton).getByText('可尝试')).toBeInTheDocument();
-    expect(within(rescuedButton).getByText('可切换')).toBeInTheDocument();
+    expect(rescuedButton).not.toHaveAttribute('aria-disabled', 'true');
     expect(
       within(rescuedButton).queryByText('该线路当前不可用')
     ).not.toBeInTheDocument();
@@ -1214,7 +1214,7 @@ describe('EpisodeSelector playback sidebar controls', () => {
 
     expect(probingButton).not.toBeDisabled();
     expect(within(probingButton).getByText('检测中')).toBeInTheDocument();
-    expect(within(probingButton).getByText('可切换')).toBeInTheDocument();
+    expect(probingButton).not.toHaveAttribute('aria-disabled', 'true');
 
     fireEvent.click(probingButton);
 

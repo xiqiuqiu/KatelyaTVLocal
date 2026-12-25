@@ -23,12 +23,12 @@ export default function PlayError({
 
   return (
     <PageLayout activePath='/play'>
-      <div className='flex min-h-[70vh] items-center justify-center px-3'>
+      <div className='ui-play-error flex min-h-[70vh] items-center justify-center px-3'>
         <Surface
           variant='plain'
           className='ui-loading-panel mx-auto w-full max-w-xl px-6 py-8 text-center sm:px-8 sm:py-10'
         >
-          <div className='mx-auto flex h-20 w-20 items-center justify-center rounded-ui-md bg-[rgba(var(--ui-critical),0.12)] text-[rgb(var(--ui-critical))]'>
+          <div className='mx-auto flex h-20 w-20 items-center justify-center rounded-ui-md bg-[rgb(var(--ui-critical)/0.12)] text-[rgb(var(--ui-critical))]'>
             <AlertCircle className='h-10 w-10' strokeWidth={1.6} />
           </div>
 
@@ -36,19 +36,10 @@ export default function PlayError({
             <h2 className='text-2xl font-semibold tracking-tight text-[rgb(var(--ui-text))] sm:text-3xl'>
               播放页加载失败
             </h2>
-            <p className='mx-auto max-w-md text-sm leading-6 text-[rgb(var(--ui-text-muted))]'>
-              播放页在渲染时遇到问题，可以尝试重新加载页面。
+            <p className='text-sm leading-6 text-[rgb(var(--ui-text-muted))]'>
+              页面加载出错，可以尝试重新加载。
             </p>
           </div>
-
-          {error.message ? (
-            <div className='mt-7 rounded-ui-md border border-[rgba(var(--ui-critical),0.22)] bg-[rgba(var(--ui-critical),0.08)] px-4 py-3 text-sm font-medium text-[rgb(var(--ui-text))]'>
-              <p className='font-semibold text-[rgb(var(--ui-critical))]'>
-                页面渲染异常
-              </p>
-              <p className='mt-1'>{error.message}</p>
-            </div>
-          ) : null}
 
           <div className='mt-8 grid gap-3 sm:grid-cols-2'>
             <button
@@ -57,7 +48,7 @@ export default function PlayError({
               className='ui-primary-button'
             >
               <RefreshCw className='h-4 w-4' />
-              重试
+              重新加载
             </button>
 
             <button
@@ -66,7 +57,7 @@ export default function PlayError({
               className='ui-secondary-button'
             >
               <ArrowLeft className='h-4 w-4' />
-              返回上页
+              返回上一页
             </button>
           </div>
         </Surface>

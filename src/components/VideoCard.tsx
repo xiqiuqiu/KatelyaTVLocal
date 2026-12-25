@@ -1,8 +1,7 @@
-import { CheckCircle, Film, Heart, Link, Loader2, Play } from 'lucide-react';
+import { Film, Heart, Link, Loader2, Play, Trash2 } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import React, {
-  Fragment,
   useCallback,
   useMemo,
   useRef,
@@ -248,7 +247,7 @@ function buildVideoCardFacts({
       showProgress: true,
       showPlayButton: true,
       showHeart: true,
-      showCheckCircle: true,
+      showDeleteRecord: true,
       showDoubanLink: false,
       showRating: false,
     },
@@ -257,7 +256,7 @@ function buildVideoCardFacts({
       showProgress: false,
       showPlayButton: true,
       showHeart: true,
-      showCheckCircle: false,
+      showDeleteRecord: false,
       showDoubanLink: false,
       showRating: false,
     },
@@ -266,7 +265,7 @@ function buildVideoCardFacts({
       showProgress: false,
       showPlayButton: true,
       showHeart: !isAggregate,
-      showCheckCircle: false,
+      showDeleteRecord: false,
       showDoubanLink: !!actualDoubanId,
       showRating: false,
     },
@@ -275,22 +274,23 @@ function buildVideoCardFacts({
       showProgress: false,
       showPlayButton: true,
       showHeart: false,
-      showCheckCircle: false,
+      showDeleteRecord: false,
       showDoubanLink: true,
       showRating: !!rate,
     },
-  }[from] || {
-    showSourceName: true,
-    showProgress: false,
-    showPlayButton: true,
-    showHeart: !isAggregate,
-    showCheckCircle: false,
-    showDoubanLink: !!actualDoubanId,
-    showRating: false,
-  };
+  }[from];
   const isSmall = size === 'small';
   const isLandscape = layout === 'landscape';
   const isResult = layout === 'result';
+  const showHeartButton = !!(
+    config.showHeart &&
+    showFavoriteAction &&
+    favoriteStorageKey &&
+    actualSource &&
+    actualId
+  );
+  const alwaysShowFavoriteBar =
+    tvMode || (from === 'favorite' && showFavoriteAction);
   const defaultImageSize = isSmall
     ? { width: 240, height: 360, quality: 76 }
     : { width: 360, height: 540, quality: 78 };
@@ -321,11 +321,11 @@ function buildVideoCardFacts({
     displayYear,
     doubanLinkClass: videoCardDoubanLinkClass,
     episodeBadgeText: currentEpisode
-      ? `${currentEpisode}/${actualEpisodes}`
-      : `${actualEpisodes ?? ''}`,
+      ? `第 ${currentEpisode} 集`
+      : `共 ${actualEpisodes ?? ''} 集`,
     favoriteBarClass: `ui-video-card-actions ${
       isLandscape ? 'ui-video-card-actions-top' : ''
-    } ${tvMode ? '!opacity-100' : ''}`.trim(),
+    } ${alwaysShowFavoriteBar ? '!opacity-100' : ''}`.trim(),
     favoriteStorageKey,
     hasImageError,
     hasImageLoaded,
@@ -342,11 +342,9 @@ function buildVideoCardFacts({
     isSmall,
     items,
     remainingLabel,
-    landscapeStatusText: buildLandscapeStatusText({
+    landscapeStatusParts: buildLandscapeStatusParts({
       currentEpisode,
-      sourceName: source_name,
       totalEpisodes: actualEpisodes,
-      progressPercent: cappedProgress,
     }),
     linkIconSize: isSmall ? 14 : 16,
     metaClass: `ui-video-meta text-left ${
@@ -362,7 +360,6 @@ function buildVideoCardFacts({
           source_name || '',
         ].filter(Boolean),
     showInlineProgress: config.showProgress && !isResult,
-    playIconSize: isSmall ? 34 : 52,
     playOverlayClass: `pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-opacity duration-150 ease ${
       showOpeningState
         ? 'opacity-100'
@@ -384,20 +381,14 @@ function buildVideoCardFacts({
     }`,
     showAggregateCount: isResult && isAggregate,
     showAggregateToggle: isResult && isAggregate,
-    showCheckCircle: config.showCheckCircle,
+    showDeleteRecord: config.showDeleteRecord,
     footerIsAction: isLandscape && !tvMode,
     showContinue: isLandscape && tvMode,
     showDoubanLink: !tvMode && config.showDoubanLink && !!actualDoubanId,
-    showEpisodeBadge: !!actualEpisodes && actualEpisodes > 1,
+    showEpisodeBadge: !isLandscape && !!actualEpisodes && actualEpisodes > 1,
     showFavoriteBar:
-      !(tvMode && isLandscape) && (config.showHeart || config.showCheckCircle),
-    showHeartButton: !!(
-      config.showHeart &&
-      showFavoriteAction &&
-      favoriteStorageKey &&
-      actualSource &&
-      actualId
-    ),
+      !(tvMode && isLandscape) && (showHeartButton || config.showDeleteRecord),
+    showHeartButton,
     showLandscapeStatus: isLandscape,
     showOpeningState,
     showPlayOverlay: config.showPlayButton || showOpeningState,
@@ -814,14 +805,14 @@ function VideoCardFavoriteActions({ model }: { model: VideoCardModel }) {
   if (!model.showFavoriteBar) return null;
   return (
     <CardActions className={model.favoriteBarClass}>
-      {model.showCheckCircle ? (
+      {model.showDeleteRecord ? (
         <button
           aria-label='删除播放记录'
           className={model.iconButtonClass}
           onClick={model.handleDeleteRecord}
           type='button'
         >
-          <CheckCircle size={model.smallIconSize} />
+          <Trash2 aria-hidden size={model.smallIconSize} />
         </button>
       ) : null}
       {model.showHeartButton &&
@@ -895,7 +886,33 @@ function VideoCardProgress({
   );
 }
 
-function VideoCardTitle({ model }: { model: VideoCardModel }) {
+function VideoCardTitle({
+  asButton = true,
+  model,
+}: {
+  asButton?: boolean;
+  model: VideoCardModel;
+}) {
+  const content = (
+    <span className='inline-flex min-w-0 items-center gap-1.5'>
+      {model.showOpeningState ? (
+        <Loader2 className='shrink-0 animate-spin' size={14} />
+      ) : null}
+      <span>{model.actualTitle}</span>
+    </span>
+  );
+
+  if (!asButton) {
+    return (
+      <span
+        className='ui-video-title block w-full text-base font-semibold text-[rgb(var(--ui-text))] transition-colors duration-150'
+        title={model.actualTitle}
+      >
+        {content}
+      </span>
+    );
+  }
+
   return (
     <button
       tabIndex={model.titleTabIndex}
@@ -906,12 +923,7 @@ function VideoCardTitle({ model }: { model: VideoCardModel }) {
       title={model.actualTitle}
       type='button'
     >
-      <span className='inline-flex min-w-0 items-center gap-1.5'>
-        {model.showOpeningState ? (
-          <Loader2 className='shrink-0 animate-spin' size={14} />
-        ) : null}
-        <span>{model.actualTitle}</span>
-      </span>
+      {content}
     </button>
   );
 }
@@ -933,13 +945,7 @@ function VideoCardSearchMeta({ model }: { model: VideoCardModel }) {
 
 function VideoCardSourceChip({ model }: { model: VideoCardModel }) {
   if (!model.showSourceChip) return null;
-  return (
-    <span className={model.sourceChipClass}>
-      <span className='inline-flex items-center rounded-full border border-white/10 bg-white/5 px-2.5 py-1 transition-colors duration-300 group-hover:border-[rgba(var(--ui-success),0.3)] group-hover:text-[rgb(var(--ui-success))]'>
-        {model.source_name}
-      </span>
-    </span>
-  );
+  return <span className={model.sourceChipClass}>{model.source_name}</span>;
 }
 
 function VideoCardResultPanel({ model }: { model: VideoCardModel }) {
@@ -963,7 +969,7 @@ function VideoCardResultPanel({ model }: { model: VideoCardModel }) {
           onClick={model.handleClick}
           data-tv-focus-key={`play:${model.playbackCardKey}`}
           data-tv-card-primary={model.tvCardPrimary}
-          className='ui-primary-button'
+          className='ui-secondary-button'
         >
           {model.showOpeningState ? (
             <Loader2 aria-hidden className='h-4 w-4 animate-spin' />
@@ -1041,55 +1047,49 @@ function buildRemainingLabel(input: {
   )}`;
 }
 
-/** 横卡（继续观看）的进度说明：集数显示「第 N 集 / 共 M 集」，保留观看百分比。 */
-function buildLandscapeStatusText({
+/** 横卡（继续观看）的集数说明：自然中文分项，避免重复进度百分比与来源名。 */
+function buildLandscapeStatusParts({
   currentEpisode,
-  progressPercent,
-  sourceName,
   totalEpisodes,
 }: {
   currentEpisode?: number;
-  progressPercent: number;
-  sourceName?: string;
   totalEpisodes?: number;
-}): string {
-  const episodeLabel = currentEpisode
-    ? totalEpisodes && totalEpisodes > 1
-      ? `第 ${currentEpisode} 集 / 共 ${totalEpisodes} 集`
-      : `第 ${currentEpisode} 集`
-    : '';
-  return [
-    episodeLabel,
-    `已看 ${Math.round(progressPercent)}%`,
-    sourceName || '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+}): string[] {
+  if (!currentEpisode) return [];
+  if (totalEpisodes && totalEpisodes > 1) {
+    return [`第 ${currentEpisode} 集`, `共 ${totalEpisodes} 集`];
+  }
+  return [`第 ${currentEpisode} 集`];
 }
 
 function VideoCardMeta({ model }: { model: VideoCardModel }) {
-  const footerContent = (
-    <>
-      <div className='ui-video-footer-head'>
-        <VideoCardTitle model={model} />
-        {model.showRating ? (
-          <span className='ui-video-score'>{model.rate}</span>
+  const renderFooterContent = (insideButton: boolean) => {
+    const HeadTag = insideButton ? 'span' : 'div';
+    const MetaTag = insideButton ? 'span' : 'p';
+    const metaClassName =
+      'ui-video-footer-meta flex flex-wrap items-center gap-x-2 gap-y-0.5';
+    const metaParts = model.isLandscape
+      ? model.landscapeStatusParts
+      : model.footerMetaParts;
+
+    return (
+      <>
+        <HeadTag className='ui-video-footer-head'>
+          <VideoCardTitle asButton={!insideButton} model={model} />
+          {model.showRating ? (
+            <span className='ui-video-score'>{model.rate}</span>
+          ) : null}
+        </HeadTag>
+        {metaParts.length ? (
+          <MetaTag className={metaClassName}>
+            {metaParts.map((part, index) => (
+              <span key={`${part}-${index}`}>{part}</span>
+            ))}
+          </MetaTag>
         ) : null}
-      </div>
-      {model.isLandscape ? (
-        <p className='ui-video-footer-meta'>{model.landscapeStatusText}</p>
-      ) : model.footerMetaParts.length ? (
-        <p className='ui-video-footer-meta'>
-          {model.footerMetaParts.map((part, index) => (
-            <Fragment key={`${part}-${index}`}>
-              {index > 0 ? ' · ' : null}
-              <span>{part}</span>
-            </Fragment>
-          ))}
-        </p>
-      ) : null}
-    </>
-  );
+      </>
+    );
+  };
 
   if (!model.isResult) {
     return (
@@ -1097,15 +1097,19 @@ function VideoCardMeta({ model }: { model: VideoCardModel }) {
         {model.footerIsAction ? (
           // 网页与手机没有脚部按钮，整块文案就是点按区域
           <button
+            aria-busy={model.showOpeningState}
             aria-label={`继续播放 ${model.actualTitle}`}
             className='ui-video-footer-text ui-video-footer-action'
+            disabled={model.showOpeningState}
             onClick={model.handleClick}
             type='button'
           >
-            {footerContent}
+            {renderFooterContent(true)}
           </button>
         ) : (
-          <div className='ui-video-footer-text'>{footerContent}</div>
+          <div className='ui-video-footer-text'>
+            {renderFooterContent(false)}
+          </div>
         )}
         <VideoCardContinue model={model} />
       </div>

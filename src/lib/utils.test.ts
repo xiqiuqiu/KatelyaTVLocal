@@ -201,7 +201,9 @@ describe('source status behavior', () => {
 
     expect(status.kind).toBe('playable');
     expect(getSourceStatusLabel(status)).toBe('可尝试');
-    expect(getSourceStatusDescription(status)).toBe('可尝试播放，失败时可换源');
+    expect(getSourceStatusDescription(status)).toBe(
+      '可尝试播放，失败时可切换线路'
+    );
     expect(isSourceStatusClickable(status)).toBe(true);
   });
 
@@ -227,7 +229,7 @@ describe('source status behavior', () => {
       getSourceStatusLabel({
         kind: 'direct',
       })
-    ).toBe('推荐·直连');
+    ).toBe('推荐直连');
     expect(
       getSourceStatusDescription({
         kind: 'unavailable',

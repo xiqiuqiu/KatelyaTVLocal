@@ -61,9 +61,42 @@ export default function SettingsRow({
 
   if (href) {
     return (
-      <Link aria-label={accessibleLabel} className={baseClass} href={href}>
+      <Link
+        aria-label={accessibleLabel}
+        className={baseClass}
+        href={href}
+        onClick={onClick}
+      >
         {content}
       </Link>
+    );
+  }
+
+  if (control) {
+    return (
+      <div
+        className={`ui-settings-row ${
+          danger ? 'ui-settings-row-danger' : ''
+        } ui-settings-row-action cursor-pointer ${className}`.trim()}
+        onClick={(event) => {
+          if (
+            (event.target as HTMLElement).closest(
+              'button, a, input, select, textarea, [role="switch"]'
+            )
+          ) {
+            return;
+          }
+          if (onClick) {
+            onClick();
+            return;
+          }
+          event.currentTarget
+            .querySelector<HTMLElement>('[role="switch"]')
+            ?.click();
+        }}
+      >
+        {content}
+      </div>
     );
   }
 

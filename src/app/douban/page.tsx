@@ -3,9 +3,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { Suspense } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { getDoubanCategories } from '@/lib/douban.client';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
@@ -14,86 +13,61 @@ import {
   catalogNavigationItems,
   isNavigationItemActive,
 } from '@/lib/ui/navigation';
-import { getDoubanPageMeta, pageSectionLabels } from '@/lib/ui/page-meta';
+import { getDoubanPageMeta } from '@/lib/ui/page-meta';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
-import DoubanCardSkeleton from '@/components/DoubanCardSkeleton';
-import DoubanSelector from '@/components/DoubanSelector';
+import DoubanSelector, {
+  resolveDoubanSelections,
+} from '@/components/DoubanSelector';
 import PageLayout from '@/components/PageLayout';
-import { LoadingRing } from '@/components/ui/LoadingPrimitives';
+import {
+  LoadingRing,
+  SkeletonPosterCard,
+} from '@/components/ui/LoadingPrimitives';
 import PageHeader from '@/components/ui/PageHeader';
 import PosterGrid from '@/components/ui/PosterGrid';
-import SectionHeader from '@/components/ui/SectionHeader';
 import Surface from '@/components/ui/Surface';
 import VideoCard from '@/components/VideoCard';
 
 export const runtime = 'edge';
 
 function DoubanPageClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const tvMode = isTvMode(searchParams);
+  const type = searchParams.get('type') || 'movie';
+  const tagParam = searchParams.get('tag');
+  const regionParam = searchParams.get('region');
+  const initialSelections = resolveDoubanSelections(
+    type,
+    tagParam,
+    regionParam
+  );
+
   const [error, setError] = useState('');
   const [doubanData, setDoubanData] = useState<DoubanItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [currentPage, setCurrentPage] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [selectorsReady, setSelectorsReady] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
+  const listContainerRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef<HTMLDivElement>(null);
-  const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  const type = searchParams.get('type') || 'movie';
+  const [primarySelection, setPrimarySelection] = useState<string>(
+    initialSelections.primary
+  );
+  const [secondarySelection, setSecondarySelection] = useState<string>(
+    initialSelections.secondary
+  );
 
-  // 选择器状态 - 完全独立，不依赖URL参数
-  const [primarySelection, setPrimarySelection] = useState<string>(() => {
-    return type === 'movie' ? '热门' : '';
-  });
-  const [secondarySelection, setSecondarySelection] = useState<string>(() => {
-    if (type === 'movie') return '全部';
-    if (type === 'tv') return 'tv';
-    if (type === 'show') return 'show';
-    return '全部';
-  });
-
-  // 初始化时标记选择器为准备好状态
+  // URL 参数变化时同步筛选状态（切换类型或浏览器前进/后退）
   useEffect(() => {
-    // 短暂延迟确保初始状态设置完成
-    const timer = setTimeout(() => {
-      setSelectorsReady(true);
-    }, 50);
-
-    return () => clearTimeout(timer);
-  }, []); // 只在组件挂载时执行一次
-
-  // type变化时立即重置selectorsReady（最高优先级）
-  useEffect(() => {
-    setSelectorsReady(false);
-    setLoading(true); // 立即显示loading状态
-  }, [type]);
-
-  // 当type变化时重置选择器状态
-  useEffect(() => {
-    // 批量更新选择器状态
-    if (type === 'movie') {
-      setPrimarySelection('热门');
-      setSecondarySelection('全部');
-    } else if (type === 'tv') {
-      setPrimarySelection('');
-      setSecondarySelection('tv');
-    } else if (type === 'show') {
-      setPrimarySelection('');
-      setSecondarySelection('show');
-    } else {
-      setPrimarySelection('');
-      setSecondarySelection('全部');
-    }
-
-    // 使用短暂延迟确保状态更新完成后标记选择器准备好
-    const timer = setTimeout(() => {
-      setSelectorsReady(true);
-    }, 50);
-
-    return () => clearTimeout(timer);
-  }, [type]);
+    const resolved = resolveDoubanSelections(type, tagParam, regionParam);
+    setPrimarySelection(resolved.primary);
+    setSecondarySelection(resolved.secondary);
+    setCurrentPage(0);
+  }, [type, tagParam, regionParam]);
 
   // 生成骨架屏数据
   const skeletonData = Array.from({ length: 25 }, (_, index) => index);
@@ -124,142 +98,138 @@ function DoubanPageClient() {
     [type, primarySelection, secondarySelection]
   );
 
-  // 防抖的数据加载函数
-  const loadInitialData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError('');
-      const data = await getDoubanCategories(getRequestParams(0));
-
-      if (data.code === 200) {
-        setDoubanData(data.list);
-        setHasMore(data.list.length === 25);
-        setLoading(false);
-      } else {
-        throw new Error(data.message || '获取数据失败');
-      }
-    } catch (err) {
-      console.error(err);
-      setError('内容暂时加载失败，请重试。');
-    } finally {
-      setLoading(false);
-    }
-  }, [type, primarySelection, secondarySelection, getRequestParams]);
-
-  // 只在选择器准备好后才加载数据
+  // 条件变化时加载首页数据
   useEffect(() => {
-    // 只有在选择器准备好时才开始加载
-    if (!selectorsReady) {
-      return;
-    }
-
-    // 重置页面状态
+    let cancelled = false;
     setDoubanData([]);
     setCurrentPage(0);
     setHasMore(true);
     setIsLoadingMore(false);
+    setLoading(true);
+    setError('');
 
-    // 清除之前的防抖定时器
-    if (debounceTimeoutRef.current) {
-      clearTimeout(debounceTimeoutRef.current);
-    }
+    const load = async () => {
+      try {
+        const data = await getDoubanCategories(getRequestParams(0));
+        if (cancelled) return;
 
-    // 使用防抖机制加载数据，避免连续状态更新触发多次请求
-    debounceTimeoutRef.current = setTimeout(() => {
-      loadInitialData();
-    }, 100); // 100ms 防抖延迟
-
-    // 清理函数
-    return () => {
-      if (debounceTimeoutRef.current) {
-        clearTimeout(debounceTimeoutRef.current);
+        if (data.code === 200) {
+          setDoubanData(data.list);
+          setHasMore(data.list.length === 25);
+        } else {
+          throw new Error(data.message || '获取数据失败');
+        }
+      } catch (err) {
+        if (cancelled) return;
+        console.error(err);
+        setError('内容暂时加载失败，请重试。');
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
-  }, [
-    selectorsReady,
-    type,
-    primarySelection,
-    secondarySelection,
-    loadInitialData,
-  ]);
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getRequestParams, retryToken]);
 
   // 单独处理 currentPage 变化（加载更多）
   useEffect(() => {
-    if (currentPage > 0) {
-      const fetchMoreData = async () => {
-        try {
-          setIsLoadingMore(true);
+    if (currentPage <= 0) return;
 
-          const data = await getDoubanCategories(
-            getRequestParams(currentPage * 25)
-          );
+    let cancelled = false;
+    const fetchMoreData = async () => {
+      try {
+        setIsLoadingMore(true);
 
-          if (data.code === 200) {
-            setDoubanData((prev) => [...prev, ...data.list]);
-            setHasMore(data.list.length === 25);
-          } else {
-            throw new Error(data.message || '获取数据失败');
-          }
-        } catch (err) {
+        const data = await getDoubanCategories(
+          getRequestParams(currentPage * 25)
+        );
+        if (cancelled) return;
+
+        if (data.code === 200) {
+          setDoubanData((prev) => [...prev, ...data.list]);
+          setHasMore(data.list.length === 25);
+        } else {
+          throw new Error(data.message || '获取数据失败');
+        }
+      } catch (err) {
+        if (!cancelled) {
           console.error(err);
-        } finally {
+        }
+      } finally {
+        if (!cancelled) {
           setIsLoadingMore(false);
         }
-      };
-
-      fetchMoreData();
-    }
-  }, [currentPage, type, primarySelection, secondarySelection]);
-
-  // 设置滚动监听
-  useEffect(() => {
-    // 如果没有更多数据或正在加载，则不设置监听
-    if (tvMode || error || !hasMore || isLoadingMore || loading) {
-      return;
-    }
-
-    // 确保 loadingRef 存在
-    if (!loadingRef.current) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && hasMore && !isLoadingMore) {
-          setCurrentPage((prev) => prev + 1);
-        }
-      },
-      { threshold: 0.1 }
-    );
-
-    observer.observe(loadingRef.current);
-
-    return () => {
-      observer.disconnect();
+      }
     };
-  }, [tvMode, error, hasMore, isLoadingMore, loading]);
+
+    void fetchMoreData();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentPage, getRequestParams]);
+
+  const loadNextPage = useCallback(() => {
+    setCurrentPage((prev) => prev + 1);
+  }, []);
+
+  // 统一懒加载：网页滚动与电视遥控聚焦末尾行均自动加载下一页
+  useInfiniteLoadMore({
+    enabled: !error && !loading,
+    hasMore,
+    itemCount: doubanData.length,
+    loading: isLoadingMore,
+    onLoadMore: loadNextPage,
+    tvMode,
+    tvPrefetchTailCount: 5,
+    containerRef: listContainerRef,
+    sentinelRef: loadingRef,
+  });
+
+  const syncSelectionsToUrl = useCallback(
+    (nextPrimary: string, nextSecondary: string) => {
+      const params = new URLSearchParams();
+      params.set('type', type);
+      if (type === 'movie' && nextPrimary) {
+        params.set('tag', nextPrimary);
+      }
+      if (nextSecondary) {
+        params.set('region', nextSecondary);
+      }
+      if (tvMode) {
+        params.set('tv', '1');
+      }
+      router.replace?.(`/douban?${params.toString()}`, { scroll: false });
+    },
+    [router, tvMode, type]
+  );
 
   // 处理选择器变化
   const handlePrimaryChange = useCallback(
     (value: string) => {
-      // 只有当值真正改变时才设置loading状态
       if (value !== primarySelection) {
-        setLoading(true);
+        setCurrentPage(0);
         setPrimarySelection(value);
+        syncSelectionsToUrl(value, secondarySelection);
       }
     },
-    [primarySelection]
+    [primarySelection, secondarySelection, syncSelectionsToUrl]
   );
 
   const handleSecondaryChange = useCallback(
     (value: string) => {
-      // 只有当值真正改变时才设置loading状态
       if (value !== secondarySelection) {
-        setLoading(true);
+        setCurrentPage(0);
         setSecondarySelection(value);
+        syncSelectionsToUrl(primarySelection, value);
       }
     },
-    [secondarySelection]
+    [primarySelection, secondarySelection, syncSelectionsToUrl]
   );
 
   const getActivePath = () => {
@@ -283,11 +253,10 @@ function DoubanPageClient() {
       <div className='ui-discovery-page ui-library-page space-y-8'>
         <PageHeader
           className='ui-library-header'
-          subtitle={pageHeaderMeta.subtitle}
           title={pageHeaderMeta.title}
           action={
             tvMode ? undefined : (
-              <nav aria-label='影片分类' className='ui-kind-switch'>
+              <nav aria-label='影片分类' className='ui-kind-switch md:hidden'>
                 {catalogNavigationItems.map((item) => (
                   <Link
                     key={item.key}
@@ -320,18 +289,19 @@ function DoubanPageClient() {
           </Surface>
         </section>
 
-        <div className='ui-library-posters min-w-0'>
-          <SectionHeader
-            className='mb-4'
-            subtitle='来自豆瓣的精选内容'
-            title={pageSectionLabels.doubanCatalog}
-          />
+        <div className='ui-library-posters min-w-0' ref={listContainerRef}>
           {/* 内容网格 */}
           <PosterGrid className='grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
-            {loading || !selectorsReady
+            {loading
               ? // 显示骨架屏
                 skeletonData.map((index) => (
-                  <DoubanCardSkeleton key={index} index={index} />
+                  <SkeletonPosterCard
+                    key={index}
+                    className='w-full'
+                    delayIndex={index}
+                    lines={2}
+                    widths={['76%', '52%']}
+                  />
                 ))
               : // 显示实际数据
                 doubanData.map((item, index) => (
@@ -357,29 +327,10 @@ function DoubanPageClient() {
                 ))}
           </PosterGrid>
 
-          {/* 加载更多指示器 */}
+          {/* 加载更多哨兵与状态 */}
           {hasMore && !loading && !error && (
-            <div
-              ref={(el) => {
-                if (el && el.offsetParent !== null) {
-                  (
-                    loadingRef as React.MutableRefObject<HTMLDivElement | null>
-                  ).current = el;
-                }
-              }}
-              className='flex justify-center mt-12 py-8'
-            >
-              {tvMode ? (
-                <button
-                  type='button'
-                  className='ui-secondary-button'
-                  disabled={isLoadingMore}
-                  data-tv-focus-key='discovery-more'
-                  onClick={() => setCurrentPage((prev) => prev + 1)}
-                >
-                  {isLoadingMore ? '加载中…' : '加载更多'}
-                </button>
-              ) : isLoadingMore ? (
+            <div ref={loadingRef} className='mt-12 flex justify-center py-8'>
+              {isLoadingMore ? (
                 <div
                   role='status'
                   className='flex items-center gap-3 text-[rgb(var(--ui-text-muted))]'
@@ -408,13 +359,13 @@ function DoubanPageClient() {
               <button
                 type='button'
                 className='ui-primary-button'
-                onClick={loadInitialData}
+                onClick={() => setRetryToken((prev) => prev + 1)}
               >
                 重新加载
               </button>
             </div>
           )}
-          {!loading && selectorsReady && !error && doubanData.length === 0 && (
+          {!loading && !error && doubanData.length === 0 && (
             <Surface className='ui-empty-state mt-8' variant='plain'>
               暂无相关内容
             </Surface>
@@ -431,7 +382,6 @@ const DoubanFallback = () => {
       <div className='ui-discovery-page ui-library-page space-y-8'>
         <PageHeader
           className='ui-library-header'
-          subtitle={getDoubanPageMeta('movie').subtitle}
           title={getDoubanPageMeta('movie').title}
         />
         <div
@@ -441,7 +391,13 @@ const DoubanFallback = () => {
         >
           <PosterGrid className='grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
             {Array.from({ length: 25 }, (_, index) => index).map((index) => (
-              <DoubanCardSkeleton key={index} index={index} />
+              <SkeletonPosterCard
+                key={index}
+                className='w-full'
+                delayIndex={index}
+                lines={2}
+                widths={['76%', '52%']}
+              />
             ))}
           </PosterGrid>
         </div>

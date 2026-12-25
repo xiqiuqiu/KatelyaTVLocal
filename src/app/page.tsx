@@ -3,8 +3,15 @@
 'use client';
 
 import { ChevronRight } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 // 客户端收藏 API
 import {
@@ -21,13 +28,13 @@ import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 import { DoubanItem } from '@/lib/types';
 import { catalogNavigationItems } from '@/lib/ui/navigation';
 import { homeTabMeta, pageSectionLabels } from '@/lib/ui/page-meta';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 import { useMediaQuery } from '@/lib/ui/use-media-query';
 
 import CapsuleSwitch from '@/components/CapsuleSwitch';
 import ContinueWatching from '@/components/ContinueWatching';
-import HomeHero from '@/components/HomeHero';
+import HomeHero, { HomeHeroSkeleton } from '@/components/HomeHero';
 import PageLayout from '@/components/PageLayout';
-import { useSite } from '@/components/SiteProvider';
 import TopRatedRail from '@/components/TopRatedRail';
 import ActionLink from '@/components/ui/ActionLink';
 import { SkeletonPosterCard } from '@/components/ui/LoadingPrimitives';
@@ -38,17 +45,6 @@ import useHomeSignals from '@/components/useHomeSignals';
 import VideoCard from '@/components/VideoCard';
 
 export const runtime = 'edge';
-
-// 底部 Logo 组件
-const BottomKatelyaLogo = () => {
-  const { siteName } = useSite();
-  return (
-    <footer className='ui-home-footer text-sm text-[rgb(var(--ui-text-muted))]'>
-      <div className='font-semibold'>{siteName}</div>
-      <div>影视聚合搜索与在线播放</div>
-    </footer>
-  );
-};
 
 function HomeCategoryLinks() {
   return (
@@ -64,6 +60,7 @@ function HomeCategoryLinks() {
 }
 
 function HomePosterSection({
+  actionLabel = pageSectionLabels.viewMore,
   href,
   items,
   loading,
@@ -71,6 +68,7 @@ function HomePosterSection({
   tvMode,
   type,
 }: {
+  actionLabel?: string;
   href: string;
   items: DoubanItem[];
   loading: boolean;
@@ -88,7 +86,7 @@ function HomePosterSection({
         action={
           tvMode ? null : (
             <ActionLink href={href}>
-              {pageSectionLabels.viewMore}
+              {actionLabel}
               <ChevronRight className='h-4 w-4' />
             </ActionLink>
           )
@@ -160,40 +158,11 @@ type FavoriteItem = {
   search_title?: string;
 };
 
-function HomeFavoritesHeader({
-  currentHeaderMeta,
-  favoriteItems,
-  managingFavorites,
-  setManagingFavorites,
-}: {
-  currentHeaderMeta: { title: string };
-  favoriteItems: FavoriteItem[];
-  managingFavorites: boolean;
-  setManagingFavorites: (value: boolean) => void;
-}) {
-  return (
-    <PageHeader
-      className='ui-library-header'
-      subtitle={
-        favoriteItems.length
-          ? `${favoriteItems.length} 部已收藏影片`
-          : undefined
-      }
-      title={currentHeaderMeta.title}
-      action={
-        favoriteItems.length > 0 && (
-          <button
-            type='button'
-            aria-pressed={managingFavorites}
-            onClick={() => setManagingFavorites(!managingFavorites)}
-            className='ui-secondary-button'
-          >
-            {managingFavorites ? '完成管理' : '管理收藏'}
-          </button>
-        )
-      }
-    />
-  );
+const FAVORITES_PAGE_SIZE = 24;
+
+function parseFavoriteCategory(value: string | null): 'all' | 'movie' | 'tv' {
+  if (value === 'movie' || value === 'tv') return value;
+  return 'all';
 }
 
 function HomeFavorites({
@@ -205,133 +174,190 @@ function HomeFavorites({
   favoritesLoading,
   filteredFavorites,
   managingFavorites,
-  setFavoriteCategory,
+  onFavoriteCategoryChange,
   setFavoriteItems,
   setFavoritesAttempt,
   setManagingFavorites,
   tvMode,
 }: {
   currentHeaderMeta: { title: string };
-  favoriteCategory: string;
+  favoriteCategory: 'all' | 'movie' | 'tv';
   favoriteItems: FavoriteItem[];
   favoritesAttempt: number;
   favoritesError: string;
   favoritesLoading: boolean;
   filteredFavorites: FavoriteItem[];
   managingFavorites: boolean;
-  setFavoriteCategory: (value: string) => void;
+  onFavoriteCategoryChange: (value: 'all' | 'movie' | 'tv') => void;
   setFavoriteItems: (items: FavoriteItem[]) => void;
   setFavoritesAttempt: (value: number) => void;
   setManagingFavorites: (value: boolean) => void;
   tvMode: boolean;
 }) {
+  const [visibleCount, setVisibleCount] = useState(FAVORITES_PAGE_SIZE);
+  const listContainerRef = useRef<HTMLElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVisibleCount(FAVORITES_PAGE_SIZE);
+  }, [favoriteCategory]);
+
+  const visibleFavorites = filteredFavorites.slice(0, visibleCount);
+  const hasMoreFavorites = filteredFavorites.length > visibleCount;
+
+  useInfiniteLoadMore({
+    enabled: !favoritesLoading && !favoritesError,
+    hasMore: hasMoreFavorites,
+    itemCount: visibleFavorites.length,
+    onLoadMore: () => setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE),
+    tvMode,
+    tvPrefetchTailCount: 5,
+    containerRef: listContainerRef,
+    sentinelRef,
+  });
+
+  const handleClearAll = async () => {
+    const { default: Swal } = await import('sweetalert2');
+    const result = await Swal.fire({
+      title: '清空全部收藏？',
+      text: '清空后需要重新收藏影片。',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: '清空全部收藏',
+      cancelButtonText: '取消',
+      focusCancel: true,
+      customClass: {
+        popup: tvMode ? 'tv-history-confirm' : '',
+      },
+    });
+    if (!result.isConfirmed) return;
+    await clearAllFavorites();
+    setFavoriteItems([]);
+  };
+
   return (
     <div className='ui-home-content ui-favorites-page ui-library-page'>
-      <HomeFavoritesHeader
-        currentHeaderMeta={currentHeaderMeta}
-        favoriteItems={favoriteItems}
-        managingFavorites={managingFavorites}
-        setManagingFavorites={setManagingFavorites}
+      <PageHeader
+        className='ui-library-header'
+        title={currentHeaderMeta.title}
       />
       <div className='ui-home-content'>
-        <>
-          <section className='ui-library-posters space-y-4'>
-            <SectionHeader
-              action={
-                managingFavorites && favoriteItems.length > 0 ? (
-                  <ActionLink
-                    onClick={async () => {
-                      const { default: Swal } = await import('sweetalert2');
-                      const result = await Swal.fire({
-                        title: '清空全部收藏？',
-                        text: '清空后需要重新收藏影片。',
-                        icon: 'warning',
-                        showCancelButton: true,
-                        confirmButtonText: '清空收藏',
-                        cancelButtonText: '取消',
-                        focusCancel: true,
-                        customClass: {
-                          popup: tvMode ? 'tv-history-confirm' : '',
-                        },
-                      });
-                      if (!result.isConfirmed) return;
-                      await clearAllFavorites();
-                      setFavoriteItems([]);
-                    }}
-                  >
-                    清空
-                  </ActionLink>
-                ) : null
-              }
-              title={pageSectionLabels.favoriteItems}
-            />
-            {favoriteItems.length > 0 && (
+        <section
+          aria-label='收藏片单'
+          className='ui-library-posters space-y-4'
+          ref={listContainerRef}
+        >
+          {favoriteItems.length > 0 && (
+            <div className='flex flex-wrap items-center justify-between gap-3'>
               <CapsuleSwitch
                 aria-label='收藏分类'
                 active={favoriteCategory}
-                onChange={setFavoriteCategory}
+                onChange={(value) =>
+                  onFavoriteCategoryChange(parseFavoriteCategory(value))
+                }
                 options={[
                   { value: 'all', label: '全部' },
                   { value: 'movie', label: '电影' },
                   { value: 'tv', label: '剧集' },
                 ]}
               />
-            )}
-            <PosterGrid
-              className={
-                tvMode
-                  ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5'
-                  : 'grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'
-              }
-            >
-              {favoritesLoading
-                ? Array.from({ length: 6 }, (_, index) => (
-                    <SkeletonPosterCard key={index} widths={['78%', '54%']} />
-                  ))
-                : filteredFavorites.map((item) => (
-                    <div key={item.id + item.source} className='w-full'>
-                      <VideoCard
-                        query={item.search_title}
-                        {...item}
-                        from='favorite'
-                        tvMode={tvMode}
-                        showFavoriteAction={managingFavorites}
-                        type={item.episodes > 1 ? 'tv' : ''}
-                      />
-                    </div>
-                  ))}
-              {!favoritesLoading &&
-                (favoritesError || filteredFavorites.length === 0) && (
-                  <div className='ui-empty-state col-span-full'>
-                    <p role={favoritesError ? 'alert' : 'status'}>
-                      {favoritesError ||
-                        (favoriteItems.length
-                          ? '该分类下暂无收藏'
-                          : '暂无收藏内容')}
-                    </p>
-                    {favoritesError ? (
-                      <button
-                        type='button'
-                        className='ui-secondary-button'
-                        onClick={() =>
-                          setFavoritesAttempt(favoritesAttempt + 1)
-                        }
-                      >
-                        重试加载
-                      </button>
-                    ) : (
-                      <ActionLink href={buildTvModeHref('/search', tvMode)}>
-                        去搜索影片
-                      </ActionLink>
-                    )}
+              <div className='flex flex-wrap items-center gap-2'>
+                {managingFavorites ? (
+                  <button
+                    type='button'
+                    className='ui-secondary-button ui-history-danger'
+                    onClick={() => void handleClearAll()}
+                  >
+                    清空全部收藏
+                  </button>
+                ) : null}
+                <button
+                  type='button'
+                  aria-pressed={managingFavorites}
+                  onClick={() => setManagingFavorites(!managingFavorites)}
+                  className='ui-secondary-button'
+                >
+                  {managingFavorites ? '完成管理' : '管理收藏'}
+                </button>
+              </div>
+            </div>
+          )}
+          <PosterGrid
+            className={
+              tvMode
+                ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5'
+                : 'grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'
+            }
+          >
+            {favoritesLoading
+              ? Array.from({ length: 6 }, (_, index) => (
+                  <SkeletonPosterCard key={index} widths={['78%', '54%']} />
+                ))
+              : visibleFavorites.map((item) => (
+                  <div key={item.id + item.source} className='w-full'>
+                    <VideoCard
+                      query={item.search_title}
+                      {...item}
+                      from='favorite'
+                      tvMode={tvMode}
+                      showFavoriteAction={managingFavorites}
+                      type={item.episodes > 1 ? 'tv' : ''}
+                    />
                   </div>
-                )}
-            </PosterGrid>
-          </section>
-
-          {/* 收藏夹页面底部 Logo */}
-          <BottomKatelyaLogo />
-        </>
+                ))}
+            {!favoritesLoading &&
+              (favoritesError || filteredFavorites.length === 0) && (
+                <div className='ui-empty-state col-span-full'>
+                  <p role={favoritesError ? 'alert' : 'status'}>
+                    {favoritesError ||
+                      (favoriteItems.length
+                        ? '该分类下暂无收藏'
+                        : '暂无收藏内容')}
+                  </p>
+                  {favoritesError ? (
+                    <button
+                      type='button'
+                      className='ui-secondary-button'
+                      onClick={() => setFavoritesAttempt(favoritesAttempt + 1)}
+                    >
+                      重试加载
+                    </button>
+                  ) : favoriteItems.length > 0 ? (
+                    <button
+                      type='button'
+                      className='ui-secondary-button'
+                      onClick={() => onFavoriteCategoryChange('all')}
+                    >
+                      查看全部收藏
+                    </button>
+                  ) : (
+                    <ActionLink href={buildTvModeHref('/search', tvMode)}>
+                      去搜索影片
+                    </ActionLink>
+                  )}
+                </div>
+              )}
+          </PosterGrid>
+          {!favoritesLoading && hasMoreFavorites ? (
+            <div
+              className='flex justify-center pt-2'
+              data-tv-focus-band='true'
+              ref={sentinelRef}
+            >
+              {!tvMode ? (
+                <button
+                  type='button'
+                  className='ui-secondary-button'
+                  onClick={() =>
+                    setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE)
+                  }
+                >
+                  显示更多收藏
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
       </div>
     </div>
   );
@@ -402,6 +428,7 @@ function HomeCatalog({
       <TopRatedRail entries={topRated} tvMode={tvMode} />
 
       <HomePosterSection
+        actionLabel='全部电影'
         href='/douban?type=movie'
         items={hotMovies.slice(0, 12)}
         loading={loading}
@@ -410,31 +437,33 @@ function HomeCatalog({
         type='movie'
       />
       <HomePosterSection
+        actionLabel='全部剧集'
         href='/douban?type=tv'
-        items={hotTvShows.slice(0, 10)}
+        items={hotTvShows.slice(0, 12)}
         loading={loading}
         title={pageSectionLabels.popularShows}
         tvMode={tvMode}
+        type='tv'
       />
       <HomePosterSection
+        actionLabel='全部综艺'
         href='/douban?type=show'
-        items={hotVarietyShows.slice(0, 10)}
+        items={hotVarietyShows.slice(0, 12)}
         loading={loading}
         title={pageSectionLabels.popularVariety}
         tvMode={tvMode}
       />
-
-      {/* 首页底部 Logo */}
-      <BottomKatelyaLogo />
     </div>
   );
 }
 
 function HomeClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const activeTab =
     searchParams.get('tab') === 'favorites' ? 'favorites' : 'home';
   const tvMode = isTvMode(searchParams);
+  const categoryFromUrl = parseFavoriteCategory(searchParams.get('category'));
   const [hotMovies, setHotMovies] = useState<DoubanItem[]>([]);
   const [hotTvShows, setHotTvShows] = useState<DoubanItem[]>([]);
   const [hotVarietyShows, setHotVarietyShows] = useState<DoubanItem[]>([]);
@@ -443,11 +472,34 @@ function HomeClient() {
   // 收藏夹数据
 
   const [favoriteItems, setFavoriteItems] = useState<FavoriteItem[]>([]);
-  const [favoriteCategory, setFavoriteCategory] = useState('all');
+  const [favoriteCategory, setFavoriteCategory] = useState<
+    'all' | 'movie' | 'tv'
+  >(categoryFromUrl);
   const [managingFavorites, setManagingFavorites] = useState(false);
   const [favoritesLoading, setFavoritesLoading] = useState(true);
   const [favoritesError, setFavoritesError] = useState('');
   const [favoritesAttempt, setFavoritesAttempt] = useState(0);
+
+  useEffect(() => {
+    setFavoriteCategory(categoryFromUrl);
+  }, [categoryFromUrl]);
+
+  const handleFavoriteCategoryChange = useCallback(
+    (nextCategory: 'all' | 'movie' | 'tv') => {
+      setFavoriteCategory(nextCategory);
+      const params = new URLSearchParams();
+      params.set('tab', 'favorites');
+      if (nextCategory !== 'all') {
+        params.set('category', nextCategory);
+      }
+      if (tvMode) {
+        params.set('tv', '1');
+      }
+      router.replace?.(`/?${params.toString()}`, { scroll: false });
+    },
+    [router, tvMode]
+  );
+
   const filteredFavorites = favoriteItems.filter(
     (item) =>
       favoriteCategory === 'all' ||
@@ -570,7 +622,7 @@ function HomeClient() {
           favoritesLoading={favoritesLoading}
           filteredFavorites={filteredFavorites}
           managingFavorites={managingFavorites}
-          setFavoriteCategory={setFavoriteCategory}
+          onFavoriteCategoryChange={handleFavoriteCategoryChange}
           setFavoriteItems={setFavoriteItems}
           setFavoritesAttempt={setFavoritesAttempt}
           setManagingFavorites={setManagingFavorites}
@@ -598,6 +650,7 @@ const HomeFallback = () => {
   return (
     <PageLayout activePath='/'>
       <div className='ui-home-content ui-home-catalog'>
+        <HomeHeroSkeleton />
         <h1 className='sr-only'>首页</h1>
         <ContinueWatching />
 
@@ -620,8 +673,6 @@ const HomeFallback = () => {
             </PosterGrid>
           </section>
         ))}
-
-        <BottomKatelyaLogo />
       </div>
     </PageLayout>
   );

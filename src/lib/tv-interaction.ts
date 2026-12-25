@@ -104,18 +104,44 @@ export function resolveTvBrowseFocusTarget(input: {
       ? input.getCandidateRect(candidate)
       : candidate.getBoundingClientRect();
     if (next.width <= 0 && next.height <= 0) continue;
+    const focusBand = !horizontal
+      ? candidate.closest<HTMLElement>('[data-tv-focus-band="true"]')
+      : null;
+    const enteringBand = Boolean(
+      focusBand && !focusBand.contains(input.current)
+    );
+    const bandRect =
+      enteringBand && focusBand
+        ? input.getCandidateRect
+          ? input.getCandidateRect(focusBand)
+          : focusBand.getBoundingClientRect()
+        : null;
+    const hasBandSpan = Boolean(bandRect && bandRect.width > 0);
+    const spanLeft = hasBandSpan && bandRect ? bandRect.left : next.left;
+    const spanRight = hasBandSpan && bandRect ? bandRect.right : next.right;
     const dx = next.left + next.width / 2 - x;
     const dy = next.top + next.height / 2 - y;
     const forward = (horizontal ? dx : dy) * sign;
     if (forward <= 1) continue;
-    const cross = Math.abs(horizontal ? dy : dx);
-    const overlaps = horizontal
+    const directOverlaps = horizontal
       ? next.top < rect.bottom && next.bottom > rect.top
       : next.left < rect.right && next.right > rect.left;
+    const overlaps = horizontal
+      ? directOverlaps
+      : spanLeft < rect.right && spanRight > rect.left;
+    const cross = Math.abs(horizontal ? dy : dx);
     // Measure alignment to the target's span so wide inputs aren't skipped.
-    const crossGap = horizontal
+    const rawCrossGap = horizontal
       ? Math.max(next.top - y, y - next.bottom, 0)
       : Math.max(next.left - x, x - next.right, 0);
+    const crossGap =
+      enteringBand && overlaps
+        ? directOverlaps
+          ? rawCrossGap
+          : candidate.hasAttribute('data-tv-primary')
+          ? 0
+          : Math.min(rawCrossGap, 40) + 12
+        : rawCrossGap;
 
     if (!overlaps && cross > forward) {
       if (!horizontal) {

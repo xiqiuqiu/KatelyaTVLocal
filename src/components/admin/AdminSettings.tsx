@@ -23,13 +23,11 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronDown, ChevronUp, Copy, GripVertical } from 'lucide-react';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import Swal from 'sweetalert2';
 
 import { AdminConfig, AdminConfigResult } from '@/lib/admin.types';
 import { getRuntimeCurrentUser } from '@/lib/auth';
 import { playbackQoeMessages } from '@/lib/playback-qoe.client';
 import { buildRegistrationInviteLink } from '@/lib/registration/invite-link';
-import { isTvMode } from '@/lib/tv-interaction';
 import { managementSettingsGroups } from '@/lib/ui/settings';
 
 import PlaybackQualityMetrics from '@/components/admin/PlaybackQualityMetrics';
@@ -51,32 +49,109 @@ function useStableNow(): number {
   );
 }
 
-const adminDialogAppearance = () => ({
-  customClass: {
-    popup: isTvMode(new URLSearchParams(window.location.search))
-      ? 'ui-admin-dialog ui-admin-dialog-tv'
-      : 'ui-admin-dialog',
-  },
-});
+type FeedbackState = {
+  tone: 'success' | 'error';
+  message: string;
+  details?: string[];
+} | null;
 
-// 统一弹窗方法（必须在首次使用前定义）
-const showError = (message: string) =>
-  Swal.fire({
-    ...adminDialogAppearance(),
-    icon: 'error',
-    title: '错误',
-    text: message,
-  });
+const InlineFeedback = ({
+  feedback,
+  onDismiss,
+}: {
+  feedback: FeedbackState;
+  onDismiss: () => void;
+}) => {
+  if (!feedback) return null;
+  const isError = feedback.tone === 'error';
+  return (
+    <div
+      role={isError ? 'alert' : 'status'}
+      className={`rounded-lg border px-4 py-3 text-sm ${
+        isError
+          ? 'border-[rgb(var(--ui-critical)/0.5)] bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))]'
+          : 'border-[rgb(var(--ui-success)/0.45)] bg-[rgb(var(--ui-success)/0.1)] text-[rgb(var(--ui-success))]'
+      }`}
+    >
+      <div className='flex items-start justify-between gap-3'>
+        <div className='min-w-0 flex-1 space-y-1'>
+          <p>{feedback.message}</p>
+          {feedback.details && feedback.details.length > 0 && (
+            <details className='text-xs text-[rgb(var(--ui-text-muted))]'>
+              <summary className='cursor-pointer'>
+                查看错误详情（{feedback.details.length} 条）
+              </summary>
+              <ul className='mt-2 max-h-32 space-y-1 overflow-y-auto'>
+                {feedback.details.map((item, index) => (
+                  <li key={index}>{item}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+        <button
+          type='button'
+          aria-label='关闭提示'
+          onClick={onDismiss}
+          className='ui-secondary-button ui-admin-compact shrink-0'
+        >
+          关闭
+        </button>
+      </div>
+    </div>
+  );
+};
 
-const showSuccess = (message: string) =>
-  Swal.fire({
-    ...adminDialogAppearance(),
-    icon: 'success',
-    title: '成功',
-    text: message,
-    timer: 2000,
-    showConfirmButton: false,
-  });
+const InlineConfirmBar = ({
+  title,
+  description,
+  confirmLabel,
+  confirmVariant = 'danger',
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  confirmVariant?: 'danger' | 'primary';
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) => (
+  <div
+    role='region'
+    aria-label={title}
+    className='flex flex-col gap-3 rounded-lg border border-[rgb(var(--ui-critical)/0.45)] bg-[rgb(var(--ui-critical)/0.08)] p-4 sm:flex-row sm:items-center sm:justify-between'
+  >
+    <div className='space-y-1 text-sm'>
+      <p className='font-medium text-[rgb(var(--ui-text))]'>{title}</p>
+      <p className='text-xs text-[rgb(var(--ui-text-muted))]'>{description}</p>
+    </div>
+    <div className='flex shrink-0 items-center gap-2'>
+      <button
+        type='button'
+        disabled={busy}
+        onClick={onCancel}
+        className='ui-secondary-button ui-admin-compact'
+      >
+        取消
+      </button>
+      <button
+        type='button'
+        disabled={busy}
+        onClick={onConfirm}
+        className={
+          confirmVariant === 'danger'
+            ? 'ui-admin-compact ui-admin-danger-button'
+            : 'ui-primary-button ui-admin-compact'
+        }
+      >
+        {confirmLabel}
+      </button>
+    </div>
+  </div>
+);
 
 // 新增站点配置类型
 interface SiteConfig {
@@ -192,6 +267,12 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     username: '',
     password: '',
   });
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    type: 'deleteUser' | 'ban';
+    username: string;
+  } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   // 当前登录用户名
   const currentUsername = getRuntimeCurrentUser()?.username || null;
@@ -211,6 +292,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
   // 切换允许注册设置
   const toggleAllowRegister = async (value: boolean) => {
     try {
+      setFeedback(null);
       // 先更新本地 UI
       setUserSettings((prev) => ({ ...prev, enableRegistration: value }));
 
@@ -230,14 +312,18 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
 
       await refreshConfig();
     } catch (err) {
-      showError(err instanceof Error ? err.message : '操作失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '操作失败',
+      });
       // revert toggle UI
       setUserSettings((prev) => ({ ...prev, enableRegistration: !value }));
     }
   };
 
-  const handleBanUser = async (uname: string) => {
-    await handleUserAction('ban', uname);
+  const handleBanUser = (uname: string) => {
+    setFeedback(null);
+    setPendingAction({ type: 'ban', username: uname });
   };
 
   const handleUnbanUser = async (uname: string) => {
@@ -276,22 +362,21 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     setShowAddUserForm(false); // 关闭添加用户表单
   };
 
-  const handleDeleteUser = async (username: string) => {
-    const { isConfirmed } = await Swal.fire({
-      ...adminDialogAppearance(),
-      title: '确认删除用户',
-      text: `删除用户 ${username} 将同时删除其搜索历史、播放记录和收藏夹，此操作不可恢复！`,
-      icon: 'warning',
-      showCancelButton: true,
-      focusCancel: true,
-      confirmButtonText: '确认删除',
-      cancelButtonText: '取消',
-      confirmButtonColor: '#dc2626',
-    });
+  const handleDeleteUser = (username: string) => {
+    setFeedback(null);
+    setPendingAction({ type: 'deleteUser', username });
+  };
 
-    if (!isConfirmed) return;
-
-    await handleUserAction('deleteUser', username);
+  const handleConfirmPendingAction = async () => {
+    if (!pendingAction) return;
+    const { type, username } = pendingAction;
+    setActionBusy(true);
+    try {
+      await handleUserAction(type, username);
+      setPendingAction(null);
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   // 通用请求函数
@@ -308,6 +393,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     targetPassword?: string
   ) => {
     try {
+      setFeedback(null);
       const res = await fetch('/api/admin/user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -326,7 +412,10 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
       // 成功后刷新配置（无需整页刷新）
       await refreshConfig();
     } catch (err) {
-      showError(err instanceof Error ? err.message : '操作失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '操作失败',
+      });
     }
   };
 
@@ -340,18 +429,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
 
   return (
     <div className='space-y-6'>
-      {/* 用户统计 */}
-      <div>
-        <h4 className='text-sm font-medium text-[rgb(var(--ui-text))] mb-3'>
-          用户统计
-        </h4>
-        <div className='ui-admin-user-count'>
-          <span className='text-[rgb(var(--ui-text-muted))]'>总用户数</span>
-          <strong className='font-semibold tabular-nums'>
-            {config.UserConfig.Users.length}
-          </strong>
-        </div>
-      </div>
+      <InlineFeedback feedback={feedback} onDismiss={() => setFeedback(null)} />
 
       {/* 注册设置 */}
       <div>
@@ -396,6 +474,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
             用户列表
           </h4>
           <button
+            type='button'
             onClick={() => {
               setShowAddUserForm(!showAddUserForm);
               if (showChangePasswordForm) {
@@ -408,6 +487,29 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
             {showAddUserForm ? '取消' : '添加用户'}
           </button>
         </div>
+
+        {pendingAction && (
+          <div className='mb-4'>
+            <InlineConfirmBar
+              title={
+                pendingAction.type === 'deleteUser'
+                  ? '确认删除用户'
+                  : '确认封禁用户'
+              }
+              description={
+                pendingAction.type === 'deleteUser'
+                  ? `删除用户 ${pendingAction.username} 将同时删除其搜索历史、播放记录和收藏夹，此操作不可恢复。`
+                  : `封禁用户 ${pendingAction.username} 后，该账号将无法继续登录。`
+              }
+              confirmLabel={
+                pendingAction.type === 'deleteUser' ? '确认删除' : '确认封禁'
+              }
+              busy={actionBusy}
+              onConfirm={() => void handleConfirmPendingAction()}
+              onCancel={() => setPendingAction(null)}
+            />
+          </div>
+        )}
 
         {/* 添加用户表单 */}
         {showAddUserForm && (
@@ -434,11 +536,12 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                 className='flex-1 px-3 py-2 border border-[rgb(var(--ui-border))] rounded-lg bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent'
               />
               <button
+                type='button'
                 onClick={handleAddUser}
                 disabled={!newUser.username || !newUser.password}
                 className='ui-primary-button ui-admin-compact w-full sm:w-auto'
               >
-                添加
+                添加用户
               </button>
             </div>
           </div>
@@ -473,18 +576,20 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                 className='flex-1 px-3 py-2 border border-[rgb(var(--ui-border))] rounded-lg bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent'
               />
               <button
+                type='button'
                 onClick={handleChangePassword}
                 disabled={!changePasswordUser.password}
-                className='w-full sm:w-auto px-4 py-2 bg-[rgb(var(--ui-accent))] hover:bg-[rgb(var(--ui-accent))] disabled:bg-[rgb(var(--ui-surface-strong))] text-[rgb(var(--ui-on-accent))] rounded-lg transition-colors'
+                className='ui-primary-button ui-admin-compact w-full sm:w-auto'
               >
                 修改密码
               </button>
               <button
+                type='button'
                 onClick={() => {
                   setShowChangePasswordForm(false);
                   setChangePasswordUser({ username: '', password: '' });
                 }}
-                className='w-full sm:w-auto px-4 py-2 bg-[rgb(var(--ui-surface-strong))] hover:bg-[rgb(var(--ui-surface-strong))] text-[rgb(var(--ui-text))] rounded-lg transition-colors'
+                className='ui-secondary-button ui-admin-compact w-full sm:w-auto'
               >
                 取消
               </button>
@@ -504,25 +609,25 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
               <tr>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'
                 >
                   用户名
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'
                 >
                   角色
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'
                 >
                   状态
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'
+                  className='px-6 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
                 >
                   操作
                 </th>
@@ -570,33 +675,31 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                         <td className='px-6 py-4 whitespace-nowrap text-sm font-medium text-[rgb(var(--ui-text))]'>
                           {user.username}
                         </td>
-                        <td className='px-6 py-4 whitespace-nowrap'>
-                          <span
-                            className={`px-2 py-1 text-xs rounded-full ${
-                              user.role === 'owner'
-                                ? 'bg-[rgb(var(--ui-accent-warm)/0.1)] text-[rgb(var(--ui-accent-warm))]'
-                                : user.role === 'admin'
-                                ? 'bg-[rgb(var(--ui-accent)/0.1)]  text-[rgb(var(--ui-accent))] '
-                                : 'bg-[rgb(var(--ui-surface))]  text-[rgb(var(--ui-text))] '
-                            }`}
-                          >
-                            {user.role === 'owner'
-                              ? '站长'
-                              : user.role === 'admin'
-                              ? '管理员'
-                              : '普通用户'}
-                          </span>
+                        <td className='px-6 py-4 whitespace-nowrap text-sm'>
+                          {user.role === 'owner' ? (
+                            <span className='px-2 py-1 text-xs rounded-full bg-[rgb(var(--ui-accent-warm)/0.1)] text-[rgb(var(--ui-accent-warm))]'>
+                              站长
+                            </span>
+                          ) : user.role === 'admin' ? (
+                            <span className='px-2 py-1 text-xs rounded-full bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))]'>
+                              管理员
+                            </span>
+                          ) : (
+                            <span className='text-[rgb(var(--ui-text-muted))]'>
+                              普通用户
+                            </span>
+                          )}
                         </td>
-                        <td className='px-6 py-4 whitespace-nowrap'>
-                          <span
-                            className={`px-2 py-1 text-xs rounded-full ${
-                              !user.banned
-                                ? 'bg-[rgb(var(--ui-success)/0.1)]  text-[rgb(var(--ui-success))] '
-                                : 'bg-[rgb(var(--ui-critical)/0.1)]  text-[rgb(var(--ui-critical))] '
-                            }`}
-                          >
-                            {!user.banned ? '正常' : '已封禁'}
-                          </span>
+                        <td className='px-6 py-4 whitespace-nowrap text-sm'>
+                          {user.banned ? (
+                            <span className='px-2 py-1 text-xs rounded-full bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))]'>
+                              已封禁
+                            </span>
+                          ) : (
+                            <span className='text-[rgb(var(--ui-text-muted))]'>
+                              正常
+                            </span>
+                          )}
                         </td>
                         <td className='px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2'>
                           {/* 修改密码按钮 */}
@@ -605,7 +708,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                               onClick={() =>
                                 handleShowChangePasswordForm(user.username)
                               }
-                              className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))] hover:bg-[rgb(var(--ui-accent)/0.1)] transition-colors'
+                              className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))] hover:bg-[rgb(var(--ui-accent)/0.18)] transition-colors'
                             >
                               修改密码
                             </button>
@@ -616,7 +719,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                               {user.role === 'user' && (
                                 <button
                                   onClick={() => handleSetAdmin(user.username)}
-                                  className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))] hover:bg-[rgb(var(--ui-accent)/0.1)] transition-colors'
+                                  className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))] hover:bg-[rgb(var(--ui-accent)/0.18)] transition-colors'
                                 >
                                   设为管理
                                 </button>
@@ -635,7 +738,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                                 (!user.banned ? (
                                   <button
                                     onClick={() => handleBanUser(user.username)}
-                                    className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))] hover:bg-[rgb(var(--ui-critical)/0.1)] transition-colors'
+                                    className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))] hover:bg-[rgb(var(--ui-critical)/0.18)] transition-colors'
                                   >
                                     封禁
                                   </button>
@@ -644,7 +747,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                                     onClick={() =>
                                       handleUnbanUser(user.username)
                                     }
-                                    className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-success)/0.1)] text-[rgb(var(--ui-success))] hover:bg-[rgb(var(--ui-success)/0.1)] transition-colors'
+                                    className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-success)/0.1)] text-[rgb(var(--ui-success))] hover:bg-[rgb(var(--ui-success)/0.18)] transition-colors'
                                   >
                                     解封
                                   </button>
@@ -655,7 +758,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                           {canDeleteUser && (
                             <button
                               onClick={() => handleDeleteUser(user.username)}
-                              className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-critical)/0.12)] text-[rgb(var(--ui-critical))] hover:bg-[rgb(var(--ui-critical)/0.12)] transition-colors'
+                              className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-critical)/0.12)] text-[rgb(var(--ui-critical))] hover:bg-[rgb(var(--ui-critical)/0.2)] transition-colors'
                             >
                               删除用户
                             </button>
@@ -676,9 +779,14 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
 
 const InviteConfig = () => {
   const [invites, setInvites] = useState<RegistrationInvite[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [loading, setLoading] = useState(false);
   const [maxUses, setMaxUses] = useState(1);
   const [validDays, setValidDays] = useState(0);
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const [pendingDisableCode, setPendingDisableCode] = useState<string | null>(
+    null
+  );
   const now = useStableNow();
 
   const fetchInvites = useCallback(async () => {
@@ -697,9 +805,13 @@ const InviteConfig = () => {
 
       setInvites(data.invites || []);
     } catch (err) {
-      showError(err instanceof Error ? err.message : '获取邀请码失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '获取邀请码失败',
+      });
     } finally {
       setLoading(false);
+      setInitialLoading(false);
     }
   }, []);
 
@@ -715,6 +827,7 @@ const InviteConfig = () => {
   const handleCreateInvite = async () => {
     try {
       setLoading(true);
+      setFeedback(null);
       const expiresAt =
         validDays > 0 ? Date.now() + validDays * 24 * 60 * 60 * 1000 : null;
       const response = await fetch('/api/admin/registration-invites', {
@@ -737,29 +850,27 @@ const InviteConfig = () => {
       }
 
       await fetchInvites();
-      showSuccess(`邀请码已生成：${data.invite?.code || ''}`);
+      setFeedback({
+        tone: 'success',
+        message: `邀请码已生成：${data.invite?.code || ''}`,
+      });
     } catch (err) {
-      showError(err instanceof Error ? err.message : '生成邀请码失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '生成邀请码失败',
+      });
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDisableInvite = async (code: string) => {
-    const { isConfirmed } = await Swal.fire({
-      ...adminDialogAppearance(),
-      title: '确认禁用邀请码',
-      text: `邀请码 ${code} 禁用后不能再用于注册。`,
-      icon: 'warning',
-      showCancelButton: true,
-      focusCancel: true,
-      confirmButtonText: '确认',
-      cancelButtonText: '取消',
-    });
-    if (!isConfirmed) return;
+  const handleConfirmDisableInvite = async () => {
+    if (!pendingDisableCode) return;
+    const code = pendingDisableCode;
 
     try {
       setLoading(true);
+      setFeedback(null);
       const response = await fetch('/api/admin/registration-invites', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -774,27 +885,40 @@ const InviteConfig = () => {
         throw new Error(data.details || data.error || '禁用邀请码失败');
       }
 
+      setPendingDisableCode(null);
       await fetchInvites();
-      showSuccess('邀请码已禁用');
+      setFeedback({ tone: 'success', message: '邀请码已禁用' });
     } catch (err) {
-      showError(err instanceof Error ? err.message : '禁用邀请码失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '禁用邀请码失败',
+      });
     } finally {
       setLoading(false);
     }
   };
 
   const handleCopyInvite = async (code: string) => {
-    const inviteLink = buildRegistrationInviteLink({
-      code,
-      origin: window.location.origin,
-    });
+    try {
+      const inviteLink = buildRegistrationInviteLink({
+        code,
+        origin: window.location.origin,
+      });
 
-    await navigator.clipboard.writeText(inviteLink);
-    showSuccess('邀请链接已复制');
+      await navigator.clipboard.writeText(inviteLink);
+      setFeedback({ tone: 'success', message: '邀请链接已复制' });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '复制邀请链接失败',
+      });
+    }
   };
 
   return (
     <div className='space-y-5'>
+      <InlineFeedback feedback={feedback} onDismiss={() => setFeedback(null)} />
+
       <div className='grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-3'>
         <div>
           <label
@@ -845,6 +969,7 @@ const InviteConfig = () => {
         </div>
         <div className='flex items-end gap-2'>
           <button
+            type='button'
             onClick={handleCreateInvite}
             disabled={loading}
             className='ui-primary-button ui-admin-compact'
@@ -852,113 +977,145 @@ const InviteConfig = () => {
             生成邀请码
           </button>
           <button
+            type='button'
             onClick={fetchInvites}
             disabled={loading}
             className='ui-secondary-button ui-admin-compact'
           >
-            刷新
+            刷新邀请码
           </button>
         </div>
       </div>
 
-      <div
-        className='ui-admin-table-region border border-[rgb(var(--ui-border))] rounded-lg overflow-x-auto'
-        role='region'
-        aria-label='管理数据表格，可横向滚动'
-        tabIndex={0}
-      >
-        <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
-          <thead className='bg-[rgb(var(--ui-surface))]'>
-            <tr>
-              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
-                邀请码
-              </th>
-              <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
-                使用
-              </th>
-              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
-                有效期
-              </th>
-              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
-                状态
-              </th>
-              <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
-                操作
-              </th>
-            </tr>
-          </thead>
-          <tbody className='divide-y divide-[rgb(var(--ui-border))]'>
-            {invites.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={5}
-                  className='px-4 py-6 text-center text-sm text-[rgb(var(--ui-text-muted))]'
-                >
-                  暂无邀请码
-                </td>
-              </tr>
-            ) : (
-              invites.map((invite) => {
-                const exhausted = invite.usedCount >= invite.maxUses;
-                const expired =
-                  invite.expiresAt !== null && invite.expiresAt <= now;
-                const active = !invite.disabled && !exhausted && !expired;
+      {pendingDisableCode && (
+        <InlineConfirmBar
+          title='确认禁用邀请码'
+          description={`邀请码 ${pendingDisableCode} 禁用后不能再用于注册。`}
+          confirmLabel='确认禁用'
+          busy={loading}
+          onConfirm={() => void handleConfirmDisableInvite()}
+          onCancel={() => setPendingDisableCode(null)}
+        />
+      )}
 
-                return (
-                  <tr key={invite.code}>
-                    <td className='px-4 py-3 text-sm font-mono text-[rgb(var(--ui-text))]'>
-                      {invite.code}
-                    </td>
-                    <td className='px-4 py-3 text-sm text-right text-[rgb(var(--ui-text))]'>
-                      {invite.usedCount}/{invite.maxUses}
-                    </td>
-                    <td className='px-4 py-3 text-sm text-[rgb(var(--ui-text))]'>
-                      {formatTime(invite.expiresAt)}
-                    </td>
-                    <td className='px-4 py-3 text-sm'>
-                      <span
-                        className={`inline-flex rounded-full px-2 py-1 text-xs ${
-                          active
-                            ? 'bg-[rgb(var(--ui-success)/0.1)] text-[rgb(var(--ui-success))]  '
-                            : 'bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))]  '
-                        }`}
-                      >
-                        {active
-                          ? '可用'
-                          : invite.disabled
-                          ? '已禁用'
-                          : exhausted
-                          ? '已用完'
-                          : '已过期'}
-                      </span>
-                    </td>
-                    <td className='px-4 py-3 text-right'>
-                      <div className='inline-flex gap-2'>
-                        <button
-                          onClick={() => handleCopyInvite(invite.code)}
-                          className='inline-flex items-center gap-1 px-2 py-1 text-xs bg-[rgb(var(--ui-accent))] hover:bg-[rgb(var(--ui-accent))] text-[rgb(var(--ui-on-accent))] rounded-md transition-colors'
-                        >
-                          <Copy className='h-3 w-3' />
-                          复制链接
-                        </button>
-                        {!invite.disabled && (
-                          <button
-                            onClick={() => handleDisableInvite(invite.code)}
-                            disabled={loading}
-                            className='px-2 py-1 text-xs bg-[rgb(var(--ui-critical)/0.12)] hover:bg-[rgb(var(--ui-critical)/0.12)] disabled:bg-[rgb(var(--ui-surface-strong))] text-[rgb(var(--ui-critical))] rounded-md transition-colors'
+      {initialLoading ? (
+        <div className='space-y-2' role='status' aria-label='正在加载邀请码'>
+          {Array.from({ length: 3 }, (_, index) => (
+            <div
+              key={index}
+              className='h-11 animate-pulse rounded-lg bg-[rgb(var(--ui-surface-strong))]'
+            />
+          ))}
+        </div>
+      ) : (
+        <div
+          className='ui-admin-table-region border border-[rgb(var(--ui-border))] rounded-lg overflow-x-auto'
+          role='region'
+          aria-label='管理数据表格，可横向滚动'
+          tabIndex={0}
+        >
+          <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
+            <thead className='bg-[rgb(var(--ui-surface))]'>
+              <tr>
+                <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                  邀请码
+                </th>
+                <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                  使用
+                </th>
+                <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                  有效期
+                </th>
+                <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                  状态
+                </th>
+                <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                  操作
+                </th>
+              </tr>
+            </thead>
+            <tbody className='divide-y divide-[rgb(var(--ui-border))]'>
+              {invites.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className='px-4 py-6 text-center text-sm text-[rgb(var(--ui-text-muted))]'
+                  >
+                    暂无邀请码
+                  </td>
+                </tr>
+              ) : (
+                invites.map((invite) => {
+                  const exhausted = invite.usedCount >= invite.maxUses;
+                  const expired =
+                    invite.expiresAt !== null && invite.expiresAt <= now;
+                  const active = !invite.disabled && !exhausted && !expired;
+
+                  return (
+                    <tr key={invite.code}>
+                      <td className='px-4 py-3 text-sm font-mono text-[rgb(var(--ui-text))]'>
+                        {invite.code}
+                      </td>
+                      <td className='px-4 py-3 text-sm text-right tabular-nums text-[rgb(var(--ui-text))]'>
+                        {invite.usedCount}/{invite.maxUses}
+                      </td>
+                      <td className='px-4 py-3 text-sm text-[rgb(var(--ui-text))]'>
+                        {formatTime(invite.expiresAt)}
+                      </td>
+                      <td className='px-4 py-3 text-sm'>
+                        {active ? (
+                          <span className='text-[rgb(var(--ui-text-muted))]'>
+                            可用
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full px-2 py-1 text-xs ${
+                              invite.disabled
+                                ? 'bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))]'
+                                : 'bg-[rgb(var(--ui-accent-warm)/0.12)] text-[rgb(var(--ui-accent-warm))]'
+                            }`}
                           >
-                            禁用
-                          </button>
+                            {invite.disabled
+                              ? '已禁用'
+                              : exhausted
+                              ? '已用完'
+                              : '已过期'}
+                          </span>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+                      </td>
+                      <td className='px-4 py-3 text-right'>
+                        <div className='inline-flex gap-2'>
+                          <button
+                            type='button'
+                            onClick={() => void handleCopyInvite(invite.code)}
+                            className='ui-secondary-button ui-admin-compact'
+                          >
+                            <Copy className='h-3 w-3' aria-hidden='true' />
+                            复制链接
+                          </button>
+                          {!invite.disabled && (
+                            <button
+                              type='button'
+                              onClick={() => {
+                                setFeedback(null);
+                                setPendingDisableCode(invite.code);
+                              }}
+                              disabled={loading}
+                              className='px-2 py-1 text-xs bg-[rgb(var(--ui-critical)/0.12)] hover:bg-[rgb(var(--ui-critical)/0.2)] disabled:bg-[rgb(var(--ui-surface-strong))] text-[rgb(var(--ui-critical))] rounded-md transition-colors'
+                            >
+                              禁用邀请码
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };
@@ -1049,7 +1206,7 @@ const DraggableRow = ({
         <div className='flex items-center space-x-2'>
           <span>{source.name}</span>
           {source.from === 'config' && (
-            <span className='inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-[rgb(var(--ui-accent-warm)/0.1)] text-[rgb(var(--ui-accent-warm))]  '>
+            <span className='text-xs text-[rgb(var(--ui-text-muted))]'>
               示例源
             </span>
           )}
@@ -1070,39 +1227,35 @@ const DraggableRow = ({
       >
         {source.detail || '-'}
       </td>
-      <td className='px-6 py-4 whitespace-nowrap max-w-[1rem]'>
-        <span
-          className={`px-2 py-1 text-xs rounded-full ${
-            !source.disabled
-              ? 'bg-[rgb(var(--ui-success)/0.1)]  text-[rgb(var(--ui-success))] '
-              : 'bg-[rgb(var(--ui-critical)/0.1)]  text-[rgb(var(--ui-critical))] '
-          }`}
-        >
-          {!source.disabled ? '启用中' : '已禁用'}
-        </span>
+      <td className='px-6 py-4 whitespace-nowrap text-sm'>
+        {source.disabled ? (
+          <span className='px-2 py-1 text-xs rounded-full bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))]'>
+            已禁用
+          </span>
+        ) : (
+          <span className='text-[rgb(var(--ui-text-muted))]'>启用中</span>
+        )}
       </td>
       <td className='px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2'>
         <button
+          type='button'
           onClick={() => onToggleEnable(source.key)}
           className={`inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium ${
             !source.disabled
-              ? 'bg-[rgb(var(--ui-critical)/0.1)]  text-[rgb(var(--ui-critical))]  hover:bg-[rgb(var(--ui-critical)/0.1)] '
-              : 'bg-[rgb(var(--ui-success)/0.1)]  text-[rgb(var(--ui-success))]  hover:bg-[rgb(var(--ui-success)/0.1)] '
+              ? 'bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))] hover:bg-[rgb(var(--ui-critical)/0.18)]'
+              : 'bg-[rgb(var(--ui-success)/0.1)] text-[rgb(var(--ui-success))] hover:bg-[rgb(var(--ui-success)/0.18)]'
           } transition-colors`}
         >
           {!source.disabled ? '禁用' : '启用'}
         </button>
-        {source.from !== 'config' ? (
+        {source.from !== 'config' && (
           <button
+            type='button'
             onClick={() => onDelete(source.key)}
             className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] hover:bg-[rgb(var(--ui-surface-strong))] transition-colors'
           >
             删除
           </button>
-        ) : (
-          <span className='inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-[rgb(var(--ui-surface-strong))] text-[rgb(var(--ui-text-muted))]'>
-            不可删除
-          </span>
         )}
       </td>
     </tr>
@@ -1132,6 +1285,16 @@ const VideoSourceConfig = ({
     disabled: false,
     from: 'config',
   });
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const [pendingDeleteSource, setPendingDeleteSource] = useState<{
+    key: string;
+    name: string;
+  } | null>(null);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    entries: [string, unknown][];
+  } | null>(null);
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
 
   // dnd-kit 传感器
   const sensors = useSensors(
@@ -1158,7 +1321,10 @@ const VideoSourceConfig = ({
   }, [config]);
 
   // 通用 API 请求
-  const callSourceApi = async (body: Record<string, any>) => {
+  const callSourceApi = async (
+    body: Record<string, any>,
+    options?: { silentError?: boolean }
+  ) => {
     try {
       const resp = await fetch('/api/admin/source', {
         method: 'POST',
@@ -1174,7 +1340,12 @@ const VideoSourceConfig = ({
       // 成功后刷新配置
       await refreshConfig();
     } catch (err) {
-      showError(err instanceof Error ? err.message : '操作失败');
+      if (!options?.silentError) {
+        setFeedback({
+          tone: 'error',
+          message: err instanceof Error ? err.message : '操作失败',
+        });
+      }
       throw err; // 向上抛出方便调用处判断
     }
   };
@@ -1182,6 +1353,7 @@ const VideoSourceConfig = ({
   const handleToggleEnable = (key: string) => {
     const target = sources.find((s) => s.key === key);
     if (!target) return;
+    setFeedback(null);
     const action = target.disabled ? 'enable' : 'disable';
     callSourceApi({ action, key }).catch(() => {
       console.error('操作失败', action, key);
@@ -1192,17 +1364,36 @@ const VideoSourceConfig = ({
     // 检查是否为示例源
     const source = sources.find((s) => s.key === key);
     if (source?.from === 'config') {
-      showError('示例源不可删除，这些源用于演示功能');
+      setFeedback({
+        tone: 'error',
+        message: '示例源不可删除，这些源用于演示功能',
+      });
       return;
     }
 
-    callSourceApi({ action: 'delete', key }).catch(() => {
+    setFeedback(null);
+    setConfirmBatchDelete(false);
+    setPendingImport(null);
+    setPendingDeleteSource({ key, name: source?.name || key });
+  };
+
+  const handleConfirmDeleteSource = async () => {
+    if (!pendingDeleteSource) return;
+    const { key } = pendingDeleteSource;
+    setBusyMessage('正在删除视频源…');
+    try {
+      await callSourceApi({ action: 'delete', key });
+      setPendingDeleteSource(null);
+    } catch {
       console.error('操作失败', 'delete', key);
-    });
+    } finally {
+      setBusyMessage(null);
+    }
   };
 
   const handleAddSource = () => {
     if (!newSource.name || !newSource.key || !newSource.api) return;
+    setFeedback(null);
     callSourceApi({
       action: 'add',
       key: newSource.key,
@@ -1230,6 +1421,7 @@ const VideoSourceConfig = ({
   const handleToggleBatchMode = () => {
     setBatchMode(!batchMode);
     setSelectedSources(new Set()); // 切换模式时清空选择
+    setConfirmBatchDelete(false);
   };
 
   const handleSelectSource = (key: string, checked: boolean) => {
@@ -1254,51 +1446,38 @@ const VideoSourceConfig = ({
     }
   };
 
-  const handleBatchDelete = async () => {
+  const handleRequestBatchDelete = () => {
     if (selectedSources.size === 0) {
-      showError('请先选择要删除的视频源');
+      setFeedback({ tone: 'error', message: '请先选择要删除的视频源' });
+      return;
+    }
+    setFeedback(null);
+    setPendingDeleteSource(null);
+    setPendingImport(null);
+    setConfirmBatchDelete(true);
+  };
+
+  const handleConfirmBatchDelete = async () => {
+    const selectedArray = Array.from(selectedSources);
+    if (selectedArray.length === 0) {
+      setConfirmBatchDelete(false);
       return;
     }
 
-    const selectedArray = Array.from(selectedSources);
-    const result = await Swal.fire({
-      ...adminDialogAppearance(),
-      title: '确认批量删除',
-      text: `即将删除 ${selectedArray.length} 个视频源，此操作不可撤销！`,
-      icon: 'warning',
-      showCancelButton: true,
-      focusCancel: true,
-      confirmButtonText: '确认删除',
-      cancelButtonText: '取消',
-      confirmButtonColor: '#ef4444',
-      cancelButtonColor: '#6b7280',
-    });
-
-    if (!result.isConfirmed) return;
-
-    // 批量删除逐个进行，显示进度
     let successCount = 0;
     let errorCount = 0;
     const errors: string[] = [];
+    const failedKeys = new Set<string>();
 
     for (let i = 0; i < selectedArray.length; i++) {
       const key = selectedArray[i];
+      setBusyMessage(`正在删除（${i + 1}/${selectedArray.length}）…`);
       try {
-        await callSourceApi({ action: 'delete', key });
+        await callSourceApi({ action: 'delete', key }, { silentError: true });
         successCount++;
-
-        // 显示进度
-        if (selectedArray.length > 1) {
-          Swal.update({
-            title: '正在删除...',
-            text: `进度: ${i + 1}/${selectedArray.length}`,
-            showConfirmButton: false,
-            showCancelButton: false,
-            allowOutsideClick: false,
-          });
-        }
       } catch (error) {
         errorCount++;
+        failedKeys.add(key);
         const sourceName = sources.find((s) => s.key === key)?.name || key;
         errors.push(
           `${sourceName}: ${
@@ -1308,48 +1487,22 @@ const VideoSourceConfig = ({
       }
     }
 
-    // 显示删除结果
-    if (errorCount === 0) {
-      showSuccess(`成功删除 ${successCount} 个视频源`);
-      setSelectedSources(new Set()); // 清空选择
-      setBatchMode(false); // 退出批量模式
-    } else {
-      await Swal.fire({
-        ...adminDialogAppearance(),
-        title: '删除完成',
-        html: `
-          <div class="text-left">
-            <p class="text-[rgb(var(--ui-success))] mb-2">✅ 成功删除: ${successCount} 个</p>
-            <p class="text-[rgb(var(--ui-critical))] mb-2">❌ 删除失败: ${errorCount} 个</p>
-            ${
-              errors.length > 0
-                ? `
-              <details class="mt-3">
-                <summary class="cursor-pointer text-[rgb(var(--ui-text-muted))]">查看错误详情</summary>
-                <div class="mt-2 text-sm text-[rgb(var(--ui-text-muted))] max-h-32 overflow-y-auto">
-                  ${errors
-                    .map((err) => `<div class="py-1">${err}</div>`)
-                    .join('')}
-                </div>
-              </details>
-            `
-                : ''
-            }
-          </div>
-        `,
-        icon: successCount > 0 ? 'warning' : 'error',
-        confirmButtonText: '确定',
-      });
+    setBusyMessage(null);
+    setConfirmBatchDelete(false);
 
-      // 清空已成功删除的选择项
-      const failedKeys = new Set(
-        errors
-          .map((err) => {
-            const keyMatch = err.split(':')[0];
-            return sources.find((s) => s.name === keyMatch)?.key;
-          })
-          .filter((key): key is string => Boolean(key))
-      );
+    if (errorCount === 0) {
+      setFeedback({
+        tone: 'success',
+        message: `成功删除 ${successCount} 个视频源`,
+      });
+      setSelectedSources(new Set());
+      setBatchMode(false);
+    } else {
+      setFeedback({
+        tone: 'error',
+        message: `删除完成：成功 ${successCount} 个，失败 ${errorCount} 个`,
+        details: errors,
+      });
       setSelectedSources(failedKeys);
     }
 
@@ -1389,11 +1542,13 @@ const VideoSourceConfig = ({
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      showSuccess('配置文件已导出到下载文件夹');
+      setFeedback({ tone: 'success', message: '配置文件已导出到下载文件夹' });
     } catch (error) {
-      showError(
-        '导出失败: ' + (error instanceof Error ? error.message : '未知错误')
-      );
+      setFeedback({
+        tone: 'error',
+        message:
+          '导出失败: ' + (error instanceof Error ? error.message : '未知错误'),
+      });
     }
   };
 
@@ -1404,12 +1559,13 @@ const VideoSourceConfig = ({
 
     // 检查文件类型
     if (!file.name.toLowerCase().endsWith('.json')) {
-      showError('请选择JSON文件');
+      setFeedback({ tone: 'error', message: '请选择 JSON 文件' });
+      event.target.value = '';
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = async (e) => {
+    reader.onload = (e) => {
       try {
         const content = e.target?.result as string;
         const importConfig = JSON.parse(content);
@@ -1419,117 +1575,98 @@ const VideoSourceConfig = ({
           !importConfig.api_site ||
           typeof importConfig.api_site !== 'object'
         ) {
-          showError('配置文件格式错误：缺少 api_site 字段');
+          setFeedback({
+            tone: 'error',
+            message: '配置文件格式错误：缺少 api_site 字段',
+          });
           return;
         }
 
-        // 确认导入
-        const result = await Swal.fire({
-          ...adminDialogAppearance(),
-          title: '确认导入',
-          text: `检测到 ${
-            Object.keys(importConfig.api_site).length
-          } 个视频源，是否继续导入？`,
-          icon: 'question',
-          showCancelButton: true,
-          focusCancel: true,
-          confirmButtonText: '确认导入',
-          cancelButtonText: '取消',
-          confirmButtonColor: '#059669',
-          cancelButtonColor: '#6b7280',
+        setFeedback(null);
+        setPendingDeleteSource(null);
+        setConfirmBatchDelete(false);
+        setPendingImport({
+          entries: Object.entries(importConfig.api_site),
         });
-
-        if (!result.isConfirmed) return;
-
-        // 批量导入视频源
-        let successCount = 0;
-        let errorCount = 0;
-        const errors: string[] = [];
-
-        for (const [key, source] of Object.entries(importConfig.api_site)) {
-          try {
-            // 类型检查和验证
-            if (
-              !source ||
-              typeof source !== 'object' ||
-              Array.isArray(source)
-            ) {
-              throw new Error(`${key}: 无效的配置对象`);
-            }
-
-            const sourceObj = source as {
-              api?: string;
-              name?: string;
-              detail?: string;
-            };
-
-            if (!sourceObj.api || !sourceObj.name) {
-              throw new Error(`${key}: 缺少必要字段 api 或 name`);
-            }
-
-            await callSourceApi({
-              action: 'add',
-              key: key,
-              name: sourceObj.name,
-              api: sourceObj.api,
-              detail: sourceObj.detail || '',
-            });
-            successCount++;
-          } catch (error) {
-            errorCount++;
-            errors.push(
-              `${key}: ${error instanceof Error ? error.message : '未知错误'}`
-            );
-          }
-        }
-
-        // 显示导入结果
-        if (errorCount === 0) {
-          showSuccess(`成功导入 ${successCount} 个视频源`);
-        } else {
-          await Swal.fire({
-            ...adminDialogAppearance(),
-            title: '导入完成',
-            html: `
-              <div class="text-left">
-                <p class="text-[rgb(var(--ui-success))] mb-2">✅ 成功导入: ${successCount} 个</p>
-                <p class="text-[rgb(var(--ui-critical))] mb-2">❌ 导入失败: ${errorCount} 个</p>
-                ${
-                  errors.length > 0
-                    ? `
-                  <details class="mt-3">
-                    <summary class="cursor-pointer text-[rgb(var(--ui-text-muted))]">查看错误详情</summary>
-                    <div class="mt-2 text-sm text-[rgb(var(--ui-text-muted))] max-h-32 overflow-y-auto">
-                      ${errors
-                        .map((err) => `<div class="py-1">${err}</div>`)
-                        .join('')}
-                    </div>
-                  </details>
-                `
-                    : ''
-                }
-              </div>
-            `,
-            icon: successCount > 0 ? 'warning' : 'error',
-            confirmButtonText: '确定',
-          });
-        }
       } catch (error) {
-        showError(
-          '配置文件解析失败: ' +
-            (error instanceof Error ? error.message : '文件格式错误')
-        );
+        setFeedback({
+          tone: 'error',
+          message:
+            '配置文件解析失败: ' +
+            (error instanceof Error ? error.message : '文件格式错误'),
+        });
       }
     };
 
     reader.onerror = () => {
-      showError('文件读取失败');
+      setFeedback({ tone: 'error', message: '文件读取失败' });
     };
 
     reader.readAsText(file);
 
     // 清空input，允许重复选择同一文件
     event.target.value = '';
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport) return;
+    const { entries } = pendingImport;
+    let successCount = 0;
+    let errorCount = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < entries.length; i++) {
+      const [key, source] = entries[i];
+      setBusyMessage(`正在导入（${i + 1}/${entries.length}）…`);
+      try {
+        if (!source || typeof source !== 'object' || Array.isArray(source)) {
+          throw new Error(`${key}: 无效的配置对象`);
+        }
+
+        const sourceObj = source as {
+          api?: string;
+          name?: string;
+          detail?: string;
+        };
+
+        if (!sourceObj.api || !sourceObj.name) {
+          throw new Error(`${key}: 缺少必要字段 api 或 name`);
+        }
+
+        await callSourceApi(
+          {
+            action: 'add',
+            key,
+            name: sourceObj.name,
+            api: sourceObj.api,
+            detail: sourceObj.detail || '',
+          },
+          { silentError: true }
+        );
+        successCount++;
+      } catch (error) {
+        errorCount++;
+        errors.push(
+          `${key}: ${error instanceof Error ? error.message : '未知错误'}`
+        );
+      }
+    }
+
+    setBusyMessage(null);
+    setPendingImport(null);
+
+    if (errorCount === 0) {
+      setFeedback({
+        tone: 'success',
+        message: `成功导入 ${successCount} 个视频源`,
+      });
+    } else {
+      setFeedback({
+        tone: 'error',
+        message: `导入完成：成功 ${successCount} 个，失败 ${errorCount} 个`,
+        details: errors,
+      });
+    }
   };
 
   const handleMoveSource = (from: number, to: number) => {
@@ -1557,6 +1694,10 @@ const VideoSourceConfig = ({
       });
   };
 
+  const selectableSources = sources.filter(
+    (source) => source.from !== 'config'
+  );
+
   if (!config) {
     return (
       <div className='text-center text-[rgb(var(--ui-text-muted))]'>
@@ -1567,6 +1708,13 @@ const VideoSourceConfig = ({
 
   return (
     <div className='space-y-6'>
+      <InlineFeedback feedback={feedback} onDismiss={() => setFeedback(null)} />
+      {busyMessage && (
+        <p role='status' className='text-sm text-[rgb(var(--ui-text-muted))]'>
+          {busyMessage}
+        </p>
+      )}
+
       {/* 视频源管理工具栏 */}
       <div className='flex items-center justify-between flex-wrap gap-3'>
         <h4 className='text-sm font-medium text-[rgb(var(--ui-text))]'>
@@ -1579,10 +1727,11 @@ const VideoSourceConfig = ({
             <>
               {/* 普通模式按钮 */}
               <button
+                type='button'
                 onClick={handleToggleBatchMode}
                 className='ui-secondary-button ui-admin-compact'
               >
-                ☑️ 批量选择
+                批量选择
               </button>
 
               {/* 导入导出按钮 */}
@@ -1597,30 +1746,35 @@ const VideoSourceConfig = ({
                     className='absolute inset-0 w-full h-full opacity-0 cursor-pointer'
                   />
                   <span className='ui-secondary-button ui-admin-compact cursor-pointer'>
-                    导入
+                    导入视频源
                   </span>
                 </label>
 
                 <button
+                  type='button'
                   onClick={handleExportConfig}
                   className='ui-secondary-button ui-admin-compact'
                 >
-                  导出
+                  导出视频源
                 </button>
               </div>
 
               {/* 添加视频源按钮 */}
               <button
+                type='button'
                 onClick={() => setShowAddForm(!showAddForm)}
-                className='ui-primary-button ui-admin-compact'
+                className={`${
+                  showAddForm ? 'ui-secondary-button' : 'ui-primary-button'
+                } ui-admin-compact`}
               >
-                {showAddForm ? '取消' : '添加'}
+                {showAddForm ? '取消' : '添加视频源'}
               </button>
             </>
           ) : (
             <>
               {/* 批量模式按钮 */}
               <button
+                type='button'
                 onClick={handleToggleBatchMode}
                 className='ui-secondary-button ui-admin-compact'
               >
@@ -1633,17 +1787,52 @@ const VideoSourceConfig = ({
                 </span>
 
                 <button
-                  onClick={handleBatchDelete}
-                  disabled={selectedSources.size === 0}
+                  type='button'
+                  onClick={handleRequestBatchDelete}
+                  disabled={selectedSources.size === 0 || Boolean(busyMessage)}
                   className='ui-admin-compact ui-admin-danger-button'
                 >
-                  🗑️ 批量删除
+                  批量删除
                 </button>
               </div>
             </>
           )}
         </div>
       </div>
+
+      {pendingDeleteSource && (
+        <InlineConfirmBar
+          title='确认删除视频源'
+          description={`删除视频源「${pendingDeleteSource.name}」后将无法恢复。`}
+          confirmLabel='确认删除'
+          busy={Boolean(busyMessage)}
+          onConfirm={() => void handleConfirmDeleteSource()}
+          onCancel={() => setPendingDeleteSource(null)}
+        />
+      )}
+
+      {confirmBatchDelete && (
+        <InlineConfirmBar
+          title='确认批量删除'
+          description={`即将删除 ${selectedSources.size} 个视频源，此操作不可撤销。`}
+          confirmLabel='确认删除'
+          busy={Boolean(busyMessage)}
+          onConfirm={() => void handleConfirmBatchDelete()}
+          onCancel={() => setConfirmBatchDelete(false)}
+        />
+      )}
+
+      {pendingImport && (
+        <InlineConfirmBar
+          title='确认导入视频源'
+          description={`检测到 ${pendingImport.entries.length} 个视频源，是否继续导入？`}
+          confirmLabel='确认导入'
+          confirmVariant='primary'
+          busy={Boolean(busyMessage)}
+          onConfirm={() => void handleConfirmImport()}
+          onCancel={() => setPendingImport(null)}
+        />
+      )}
 
       {showAddForm && (
         <div className='p-4 bg-[rgb(var(--ui-surface))] rounded-lg border border-[rgb(var(--ui-border))] space-y-4'>
@@ -1691,11 +1880,12 @@ const VideoSourceConfig = ({
           </div>
           <div className='flex justify-end'>
             <button
+              type='button'
               onClick={handleAddSource}
               disabled={!newSource.name || !newSource.key || !newSource.api}
               className='ui-primary-button ui-admin-compact w-full sm:w-auto'
             >
-              添加
+              添加视频源
             </button>
           </div>
         </div>
@@ -1730,31 +1920,34 @@ const VideoSourceConfig = ({
                       type='checkbox'
                       aria-label='选择全部可管理视频源'
                       checked={
-                        selectedSources.size > 0 &&
-                        selectedSources.size === sources.length
+                        selectableSources.length > 0 &&
+                        selectableSources.every((source) =>
+                          selectedSources.has(source.key)
+                        )
                       }
+                      disabled={selectableSources.length === 0}
                       onChange={(e) => handleSelectAll(e.target.checked)}
-                      className='w-4 h-4 text-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-surface))] border-[rgb(var(--ui-border))] rounded focus:ring-[rgb(var(--ui-accent))] focus:ring-2'
+                      className='w-4 h-4 text-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-surface))] border-[rgb(var(--ui-border))] rounded focus:ring-[rgb(var(--ui-accent))] focus:ring-2 disabled:opacity-50'
                     />
                   </th>
                 )}
 
-                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                   名称
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                   Key
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                   API 地址
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                   Detail 地址
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                   状态
                 </th>
-                <th className='px-6 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                <th className='px-6 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                   操作
                 </th>
               </tr>
@@ -1811,10 +2004,12 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
   });
   // 保存状态
   const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
 
   const storageType = useRuntimeStorageType();
   const isD1Storage = storageType === 'd1';
   const isUpstashStorage = storageType === 'upstash';
+  const isEnvManaged = isD1Storage || isUpstashStorage;
 
   useEffect(() => {
     if (config?.SiteConfig) {
@@ -1831,6 +2026,7 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
   const handleSave = async () => {
     try {
       setSaving(true);
+      setFeedback(null);
       const resp = await fetch('/api/admin/site', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1842,9 +2038,12 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
         throw new Error(data.error || `保存失败: ${resp.status}`);
       }
 
-      showSuccess('保存成功, 请刷新页面');
+      setFeedback({ tone: 'success', message: '保存成功，请刷新页面' });
     } catch (err) {
-      showError(err instanceof Error ? err.message : '保存失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '保存失败',
+      });
     } finally {
       setSaving(false);
     }
@@ -1860,27 +2059,26 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
 
   return (
     <div className='space-y-6'>
+      <InlineFeedback feedback={feedback} onDismiss={() => setFeedback(null)} />
+
+      {isEnvManaged && (
+        <p className='rounded-lg border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-3 text-xs text-[rgb(var(--ui-text-muted))]'>
+          当前为 {isD1Storage ? 'D1' : 'Upstash'}{' '}
+          存储环境，站点名称、站点公告、图片代理及豆瓣代理请通过环境变量修改。
+        </p>
+      )}
+
       <fieldset className='ui-admin-field-group space-y-4'>
         <legend>站点信息</legend>
         {/* 站点名称 */}
         <div>
           <label
             htmlFor='admin-site-name'
-            className={`block text-sm font-medium text-[rgb(var(--ui-text))]  mb-2 ${
-              isD1Storage || isUpstashStorage ? 'opacity-50' : ''
+            className={`block text-sm font-medium text-[rgb(var(--ui-text))] mb-2 ${
+              isEnvManaged ? 'opacity-50' : ''
             }`}
           >
             站点名称
-            {isD1Storage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (D1 环境下请通过环境变量修改)
-              </span>
-            )}
-            {isUpstashStorage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (Upstash 环境下请通过环境变量修改)
-              </span>
-            )}
           </label>
           <input
             type='text'
@@ -1888,15 +2086,12 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
             aria-label='站点名称'
             value={siteSettings.SiteName}
             onChange={(e) =>
-              !isD1Storage &&
-              !isUpstashStorage &&
+              !isEnvManaged &&
               setSiteSettings((prev) => ({ ...prev, SiteName: e.target.value }))
             }
-            disabled={isD1Storage || isUpstashStorage}
-            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))]  rounded-lg bg-[rgb(var(--ui-surface))]  text-[rgb(var(--ui-text))]  focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
-              isD1Storage || isUpstashStorage
-                ? 'opacity-50 cursor-not-allowed'
-                : ''
+            disabled={isEnvManaged}
+            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))] rounded-lg bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
+              isEnvManaged ? 'opacity-50 cursor-not-allowed' : ''
             }`}
           />
         </div>
@@ -1905,40 +2100,27 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
         <div>
           <label
             htmlFor='admin-site-announcement'
-            className={`block text-sm font-medium text-[rgb(var(--ui-text))]  mb-2 ${
-              isD1Storage || isUpstashStorage ? 'opacity-50' : ''
+            className={`block text-sm font-medium text-[rgb(var(--ui-text))] mb-2 ${
+              isEnvManaged ? 'opacity-50' : ''
             }`}
           >
             站点公告
-            {isD1Storage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (D1 环境下请通过环境变量修改)
-              </span>
-            )}
-            {isUpstashStorage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (Upstash 环境下请通过环境变量修改)
-              </span>
-            )}
           </label>
           <textarea
             id='admin-site-announcement'
             aria-label='站点公告'
             value={siteSettings.Announcement}
             onChange={(e) =>
-              !isD1Storage &&
-              !isUpstashStorage &&
+              !isEnvManaged &&
               setSiteSettings((prev) => ({
                 ...prev,
                 Announcement: e.target.value,
               }))
             }
-            disabled={isD1Storage || isUpstashStorage}
+            disabled={isEnvManaged}
             rows={3}
-            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))]  rounded-lg bg-[rgb(var(--ui-surface))]  text-[rgb(var(--ui-text))]  focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
-              isD1Storage || isUpstashStorage
-                ? 'opacity-50 cursor-not-allowed'
-                : ''
+            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))] rounded-lg bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
+              isEnvManaged ? 'opacity-50 cursor-not-allowed' : ''
             }`}
           />
         </div>
@@ -1999,21 +2181,11 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
         <div>
           <label
             htmlFor='admin-image-proxy'
-            className={`block text-sm font-medium text-[rgb(var(--ui-text))]  mb-2 ${
-              isD1Storage || isUpstashStorage ? 'opacity-50' : ''
+            className={`block text-sm font-medium text-[rgb(var(--ui-text))] mb-2 ${
+              isEnvManaged ? 'opacity-50' : ''
             }`}
           >
             图片代理前缀
-            {isD1Storage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (D1 环境下请通过环境变量修改)
-              </span>
-            )}
-            {isUpstashStorage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (Upstash 环境下请通过环境变量修改)
-              </span>
-            )}
           </label>
           <input
             type='text'
@@ -2022,18 +2194,15 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
             aria-label='图片代理'
             value={siteSettings.ImageProxy}
             onChange={(e) =>
-              !isD1Storage &&
-              !isUpstashStorage &&
+              !isEnvManaged &&
               setSiteSettings((prev) => ({
                 ...prev,
                 ImageProxy: e.target.value,
               }))
             }
-            disabled={isD1Storage || isUpstashStorage}
-            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))]  rounded-lg bg-[rgb(var(--ui-surface))]  text-[rgb(var(--ui-text))]  focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
-              isD1Storage || isUpstashStorage
-                ? 'opacity-50 cursor-not-allowed'
-                : ''
+            disabled={isEnvManaged}
+            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))] rounded-lg bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
+              isEnvManaged ? 'opacity-50 cursor-not-allowed' : ''
             }`}
           />
           <p className='mt-1 text-xs text-[rgb(var(--ui-text-muted))]'>
@@ -2045,21 +2214,11 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
         <div>
           <label
             htmlFor='admin-douban-proxy'
-            className={`block text-sm font-medium text-[rgb(var(--ui-text))]  mb-2 ${
-              isD1Storage || isUpstashStorage ? 'opacity-50' : ''
+            className={`block text-sm font-medium text-[rgb(var(--ui-text))] mb-2 ${
+              isEnvManaged ? 'opacity-50' : ''
             }`}
           >
             豆瓣代理地址
-            {isD1Storage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (D1 环境下请通过环境变量修改)
-              </span>
-            )}
-            {isUpstashStorage && (
-              <span className='ml-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-                (Upstash 环境下请通过环境变量修改)
-              </span>
-            )}
           </label>
           <input
             type='text'
@@ -2068,18 +2227,15 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
             aria-label='豆瓣代理'
             value={siteSettings.DoubanProxy}
             onChange={(e) =>
-              !isD1Storage &&
-              !isUpstashStorage &&
+              !isEnvManaged &&
               setSiteSettings((prev) => ({
                 ...prev,
                 DoubanProxy: e.target.value,
               }))
             }
-            disabled={isD1Storage || isUpstashStorage}
-            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))]  rounded-lg bg-[rgb(var(--ui-surface))]  text-[rgb(var(--ui-text))]  focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
-              isD1Storage || isUpstashStorage
-                ? 'opacity-50 cursor-not-allowed'
-                : ''
+            disabled={isEnvManaged}
+            className={`w-full px-3 py-2 border border-[rgb(var(--ui-border))] rounded-lg bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] focus:ring-2 focus:ring-[rgb(var(--ui-accent))] focus:border-transparent ${
+              isEnvManaged ? 'opacity-50 cursor-not-allowed' : ''
             }`}
           />
           <p className='mt-1 text-xs text-[rgb(var(--ui-text-muted))]'>
@@ -2090,11 +2246,12 @@ const SiteConfigComponent = ({ config }: { config: AdminConfig | null }) => {
       {/* 操作按钮 */}
       <div className='flex justify-end'>
         <button
+          type='button'
           onClick={handleSave}
           disabled={saving}
           className='ui-primary-button ui-admin-compact'
         >
-          {saving ? '保存中…' : '保存'}
+          {saving ? '保存中…' : '保存站点配置'}
         </button>
       </div>
     </div>
@@ -2168,16 +2325,16 @@ const AiUsageMonitor = () => {
         <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
           <thead className='bg-[rgb(var(--ui-surface))]'>
             <tr>
-              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                 对象
               </th>
-              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                 接口
               </th>
-              <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+              <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                 今天次数
               </th>
-              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+              <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                 最近更新
               </th>
             </tr>
@@ -2228,16 +2385,20 @@ const AiUsageMonitor = () => {
           </p>
         </div>
         <button
+          type='button'
           onClick={fetchUsage}
           disabled={loading}
           className='ui-secondary-button ui-admin-compact'
         >
-          {loading ? '刷新中…' : '刷新'}
+          {loading ? '刷新中…' : '刷新用量'}
         </button>
       </div>
 
       {error && (
-        <div className='rounded-lg border border-[rgb(var(--ui-critical))] bg-[rgb(var(--ui-critical)/0.1)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'>
+        <div
+          role='alert'
+          className='rounded-lg border border-[rgb(var(--ui-critical))] bg-[rgb(var(--ui-critical)/0.1)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
+        >
           {error}
         </div>
       )}
@@ -2250,33 +2411,6 @@ const AiUsageMonitor = () => {
 
       {report && (
         <>
-          <div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
-            <div className='rounded-lg border border-[rgb(var(--ui-border))] p-4'>
-              <div className='text-xs text-[rgb(var(--ui-text-muted))]'>
-                今天 AI 识别
-              </div>
-              <div className='mt-2 text-2xl font-semibold text-[rgb(var(--ui-text))]'>
-                {report.today.find.total}
-              </div>
-            </div>
-            <div className='rounded-lg border border-[rgb(var(--ui-border))] p-4'>
-              <div className='text-xs text-[rgb(var(--ui-text-muted))]'>
-                今天结果加载
-              </div>
-              <div className='mt-2 text-2xl font-semibold text-[rgb(var(--ui-text))]'>
-                {report.today.group.total}
-              </div>
-            </div>
-            <div className='rounded-lg border border-[rgb(var(--ui-border))] p-4'>
-              <div className='text-xs text-[rgb(var(--ui-text-muted))]'>
-                更新时间
-              </div>
-              <div className='mt-2 text-sm font-medium text-[rgb(var(--ui-text))]'>
-                {formatTime(report.generatedAt)}
-              </div>
-            </div>
-          </div>
-
           <div
             className='ui-admin-table-region border border-[rgb(var(--ui-border))] rounded-lg overflow-x-auto'
             role='region'
@@ -2286,16 +2420,16 @@ const AiUsageMonitor = () => {
             <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
               <thead className='bg-[rgb(var(--ui-surface))]'>
                 <tr>
-                  <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                  <th className='px-4 py-3 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                     日期
                   </th>
-                  <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                  <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                     AI 识别
                   </th>
-                  <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                  <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                     结果加载
                   </th>
-                  <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))] uppercase tracking-wider'>
+                  <th className='px-4 py-3 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                     合计
                   </th>
                 </tr>
@@ -2303,16 +2437,16 @@ const AiUsageMonitor = () => {
               <tbody className='divide-y divide-[rgb(var(--ui-border))]'>
                 {report.days.map((day) => (
                   <tr key={day.dayKey}>
-                    <td className='px-4 py-3 text-sm text-[rgb(var(--ui-text))]'>
+                    <td className='px-4 py-3 text-sm tabular-nums text-[rgb(var(--ui-text))]'>
                       {day.dayKey}
                     </td>
-                    <td className='px-4 py-3 text-sm text-right text-[rgb(var(--ui-text))]'>
+                    <td className='px-4 py-3 text-sm text-right tabular-nums text-[rgb(var(--ui-text))]'>
                       {day.find}
                     </td>
-                    <td className='px-4 py-3 text-sm text-right text-[rgb(var(--ui-text))]'>
+                    <td className='px-4 py-3 text-sm text-right tabular-nums text-[rgb(var(--ui-text))]'>
                       {day.group}
                     </td>
-                    <td className='px-4 py-3 text-sm text-right font-medium text-[rgb(var(--ui-text))]'>
+                    <td className='px-4 py-3 text-sm text-right tabular-nums font-medium text-[rgb(var(--ui-text))]'>
                       {day.total}
                     </td>
                   </tr>
@@ -2321,7 +2455,7 @@ const AiUsageMonitor = () => {
             </table>
           </div>
 
-          <div className='grid grid-cols-1 xl:grid-cols-2 gap-4'>
+          <div className='space-y-5'>
             {renderSubjectTable({
               title: '用户用量排行',
               emptyText: '今天还没有用户用量记录',
@@ -2413,11 +2547,13 @@ const PlaybackQualityDashboard = ({
   const [loading, setLoading] = useState(false);
   const [copying, setCopying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
 
   const [saving, setSaving] = useState(false);
 
   async function toggleDebug() {
     setSaving(true);
+    setFeedback(null);
     try {
       const nextEnabled = !enabled;
       const response = await fetch('/api/admin/playback-debug', {
@@ -2428,7 +2564,10 @@ const PlaybackQualityDashboard = ({
       if (!response.ok) throw new Error('保存调试开关失败');
       onEnabledChange(nextEnabled);
     } catch (err) {
-      showError(err instanceof Error ? err.message : '保存调试开关失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '保存调试开关失败',
+      });
     } finally {
       setSaving(false);
     }
@@ -2468,11 +2607,18 @@ const PlaybackQualityDashboard = ({
 
     try {
       setCopying(true);
+      setFeedback(null);
       const text = formatPlaybackDebugLogsForExport(logs, enabled);
       await navigator.clipboard.writeText(text);
-      showSuccess(`已复制 ${logs.length} 条播放调试日志`);
+      setFeedback({
+        tone: 'success',
+        message: `已复制 ${logs.length} 条播放调试日志`,
+      });
     } catch (err) {
-      showError(err instanceof Error ? err.message : '复制日志失败');
+      setFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '复制日志失败',
+      });
     } finally {
       setCopying(false);
     }
@@ -2494,17 +2640,27 @@ const PlaybackQualityDashboard = ({
         <summary className='cursor-pointer font-semibold'>
           播放调试日志（采集{enabled ? '已开启' : '已关闭'}）
         </summary>
+        <InlineFeedback
+          feedback={feedback}
+          onDismiss={() => setFeedback(null)}
+        />
         <div className='flex flex-wrap items-center justify-between gap-3'>
           <div>
-            <label className='flex items-center gap-2 text-sm'>
-              <input
-                type='checkbox'
+            <div className='flex items-center gap-3 text-sm'>
+              <Switch
+                id='admin-playback-debug'
                 checked={enabled}
                 disabled={loading || saving}
-                onChange={() => void toggleDebug()}
+                label='记录管理员播放调试日志'
+                onCheckedChange={() => void toggleDebug()}
               />
-              记录管理员播放调试日志
-            </label>
+              <label
+                htmlFor='admin-playback-debug'
+                className='cursor-pointer text-[rgb(var(--ui-text))]'
+              >
+                记录管理员播放调试日志
+              </label>
+            </div>
             <p className='mt-1 text-xs text-[rgb(var(--ui-text-muted))]'>
               近 7 天最多 100
               条管理员日志，包含所有会话分组。关闭详细日志后仍统计播放质量。
@@ -2515,7 +2671,7 @@ const PlaybackQualityDashboard = ({
               type='button'
               onClick={() => void handleCopyLogs()}
               disabled={loading || copying || logs.length === 0}
-              className='rounded-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-2 text-sm font-medium text-[rgb(var(--ui-text))] transition-colors hover:bg-[rgb(var(--ui-surface))] disabled:cursor-not-allowed disabled:opacity-50'
+              className='rounded-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-2 text-sm font-medium text-[rgb(var(--ui-text))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] disabled:cursor-not-allowed disabled:opacity-50'
             >
               {copying ? '复制中…' : '复制日志'}
             </button>
@@ -2662,6 +2818,9 @@ export function AdminSettings({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<'owner' | 'admin' | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<FeedbackState>(null);
   const [mountedSections, setMountedSections] = useState<
     Record<string, boolean>
   >({});
@@ -2699,7 +2858,6 @@ export function AdminSettings({
       setRole(data.Role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '获取配置失败';
-      showError(msg);
       setError(msg);
     } finally {
       if (showLoading) {
@@ -2713,28 +2871,24 @@ export function AdminSettings({
     fetchConfig(true);
   }, [fetchConfig]);
 
-  // 新增: 重置配置处理函数
-  const handleResetConfig = async () => {
-    const { isConfirmed } = await Swal.fire({
-      ...adminDialogAppearance(),
-      title: '确认重置配置',
-      text: '此操作将重置用户封禁和管理员设置、自定义视频源，站点配置将重置为默认值，是否继续？',
-      icon: 'warning',
-      showCancelButton: true,
-      focusCancel: true,
-      confirmButtonText: '确认',
-      cancelButtonText: '取消',
-    });
-    if (!isConfirmed) return;
-
+  // 重置配置处理函数
+  const handleConfirmResetConfig = async () => {
+    setResetting(true);
+    setResetFeedback(null);
     try {
       const response = await fetch(`/api/admin/reset`);
       if (!response.ok) {
         throw new Error(`重置失败: ${response.status}`);
       }
-      showSuccess('重置成功，请刷新页面！');
+      setConfirmReset(false);
+      setResetFeedback({ tone: 'success', message: '重置成功，请刷新页面！' });
     } catch (err) {
-      showError(err instanceof Error ? err.message : '重置失败');
+      setResetFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '重置失败',
+      });
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -2819,13 +2973,31 @@ export function AdminSettings({
         <h3 className='text-lg font-semibold'>{group.label}</h3>
         {config && role === 'owner' && (
           <button
-            onClick={handleResetConfig}
+            type='button'
+            onClick={() => {
+              setResetFeedback(null);
+              setConfirmReset(true);
+            }}
             className='ui-admin-sort-button text-[rgb(var(--ui-critical))]'
           >
-            重置配置
+            重置全部配置
           </button>
         )}
       </div>
+      <InlineFeedback
+        feedback={resetFeedback}
+        onDismiss={() => setResetFeedback(null)}
+      />
+      {confirmReset && (
+        <InlineConfirmBar
+          title='确认重置全部配置'
+          description='此操作将重置用户封禁和管理员设置、自定义视频源，站点配置将重置为默认值，是否继续？'
+          confirmLabel='确认重置'
+          busy={resetting}
+          onConfirm={() => void handleConfirmResetConfig()}
+          onCancel={() => setConfirmReset(false)}
+        />
+      )}
       <div
         role='tablist'
         aria-label={group.label}
@@ -2860,6 +3032,7 @@ export function AdminSettings({
             id={`admin-tab-${item.id}`}
             role='tab'
             aria-selected={activeSection === item.id}
+            data-active={activeSection === item.id ? 'true' : undefined}
             aria-controls={`admin-${item.id}`}
             tabIndex={tvMode || activeSection === item.id ? 0 : -1}
             type='button'

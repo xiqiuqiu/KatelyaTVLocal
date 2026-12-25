@@ -84,7 +84,7 @@ describe('ContinueWatching actions', () => {
   it('links to the full history page instead of exposing clear-all on the home section', async () => {
     render(<ContinueWatching />);
 
-    const moreLink = await screen.findByRole('link', { name: /更多/i });
+    const moreLink = await screen.findByRole('link', { name: /全部历史/i });
 
     expect(moreLink).toHaveAttribute('href', '/history');
     expect(

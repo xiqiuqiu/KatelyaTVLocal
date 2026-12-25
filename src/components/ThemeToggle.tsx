@@ -2,66 +2,41 @@
 
 import { Moon, Sun } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+
+import {
+  applyThemeWithTransition,
+  syncThemeColorMeta,
+} from '@/lib/ui/preferences';
 
 export function ThemeToggle() {
   const [mounted, setMounted] = useState(false);
   const { setTheme, resolvedTheme } = useTheme();
 
-  const setThemeColor = useCallback(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    const rootStyle = window.getComputedStyle(document.documentElement);
-    const themeColor =
-      rootStyle.getPropertyValue('--ui-browser-bg').trim() ||
-      `rgb(${rootStyle.getPropertyValue('--ui-bg').trim()})`;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (!meta) {
-      const meta = document.createElement('meta');
-      meta.name = 'theme-color';
-      meta.content = themeColor;
-      document.head.appendChild(meta);
-    } else {
-      meta.setAttribute('content', themeColor);
-    }
-  }, []);
-
   useEffect(() => {
     setMounted(true);
-    setThemeColor();
-  }, [resolvedTheme, setThemeColor]);
+    syncThemeColorMeta();
+  }, [resolvedTheme]);
 
   if (!mounted) {
-    // 渲染一个占位符以避免布局偏移
-    return <div className='h-9 w-9' />;
+    return (
+      <span
+        aria-hidden
+        className='ui-icon-button pointer-events-none invisible'
+      />
+    );
   }
 
   const toggleTheme = () => {
-    // 检查当前主题，如果 resolvedTheme 为 undefined，默认切换到 dark
     const currentTheme = resolvedTheme || 'light';
     const targetTheme = currentTheme === 'dark' ? 'light' : 'dark';
-
-    setThemeColor();
-
-    // 使用更好的类型定义
-    const documentWithTransition = document as Document & {
-      startViewTransition?: (callback: () => void) => void;
-    };
-
-    if (!documentWithTransition.startViewTransition) {
-      setTheme(targetTheme);
-      return;
-    }
-
-    documentWithTransition.startViewTransition(() => {
-      setTheme(targetTheme);
-    });
+    syncThemeColorMeta();
+    applyThemeWithTransition(setTheme, targetTheme);
   };
 
   return (
     <button
+      type='button'
       onClick={toggleTheme}
       className='ui-icon-button'
       aria-label={

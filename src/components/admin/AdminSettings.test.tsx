@@ -5,7 +5,6 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import Swal from 'sweetalert2';
 
 import { AdminConfig } from '@/lib/admin.types';
 
@@ -13,10 +12,6 @@ import { AdminSettings } from './AdminSettings';
 let mockRole: 'owner' | 'admin' = 'admin';
 jest.mock('@/lib/auth', () => ({
   getRuntimeCurrentUser: () => ({ username: 'admin-self', role: mockRole }),
-}));
-jest.mock('sweetalert2', () => ({
-  __esModule: true,
-  default: { fire: jest.fn().mockResolvedValue({ isConfirmed: false }) },
 }));
 const config: AdminConfig = {
   SiteConfig: {
@@ -45,6 +40,7 @@ const config: AdminConfig = {
 beforeEach(() => {
   mockRole = 'admin';
   window.RUNTIME_CONFIG = { STORAGE_TYPE: 'localstorage' };
+  window.history.replaceState(null, '', '/');
   jest.clearAllMocks();
   global.fetch = jest.fn().mockImplementation(async () => ({
     ok: true,
@@ -88,7 +84,7 @@ it('keeps owner and peer administrator operations hidden from an administrator',
   await screen.findByRole('tab', { name: '用户配置' });
 
   expect(
-    screen.queryByRole('button', { name: '重置配置' })
+    screen.queryByRole('button', { name: '重置全部配置' })
   ).not.toBeInTheDocument();
   const ownerRow = screen.getByText('site-owner').closest('tr');
   const peerRow = screen.getByText('admin-other').closest('tr');
@@ -108,16 +104,15 @@ it('keeps owner and peer administrator operations hidden from an administrator',
 it('cancels a destructive reset without sending a mutation request', async () => {
   mockRole = 'owner';
   render(<AdminSettings groupId='content' tvMode />);
-  fireEvent.click(await screen.findByRole('button', { name: '重置配置' }));
-  await waitFor(() =>
-    expect(Swal.fire).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: '确认重置配置',
-        focusCancel: true,
-        showCancelButton: true,
-      })
-    )
-  );
+  fireEvent.click(await screen.findByRole('button', { name: '重置全部配置' }));
+  const confirmRegion = screen.getByRole('region', {
+    name: '确认重置全部配置',
+  });
+  expect(confirmRegion).toBeVisible();
+  fireEvent.click(within(confirmRegion).getByRole('button', { name: '取消' }));
+  expect(
+    screen.queryByRole('region', { name: '确认重置全部配置' })
+  ).not.toBeInTheDocument();
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -193,10 +188,48 @@ it('opens the requested panel inside its management group', async () => {
 it('switches settings tabs with desktop arrow keys', async () => {
   render(<AdminSettings groupId='content' />);
   const first = await screen.findByRole('tab', { name: '站点配置' });
+  const second = screen.getByRole('tab', { name: '视频源配置' });
+  expect(first).toHaveAttribute('data-active', 'true');
+  expect(second).not.toHaveAttribute('data-active');
   first.focus();
   fireEvent.keyDown(first, { key: 'ArrowRight' });
-  expect(screen.getByRole('tab', { name: '视频源配置' })).toHaveFocus();
+  expect(second).toHaveFocus();
+  expect(second).toHaveAttribute('data-active', 'true');
+  expect(first).not.toHaveAttribute('data-active');
   expect(screen.getByRole('tabpanel', { name: '视频源配置' })).toBeVisible();
+});
+
+it('checks the select-all checkbox when all selectable non-config sources are selected', async () => {
+  const mixedConfig: AdminConfig = {
+    ...config,
+    SourceConfig: [
+      {
+        key: 'preset',
+        name: '示例源',
+        api: 'https://p.example/api',
+        from: 'config',
+      },
+      ...config.SourceConfig,
+    ],
+  };
+  (global.fetch as jest.Mock).mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ Config: mixedConfig, Role: mockRole }),
+  });
+
+  render(<AdminSettings groupId='content' initialSection='videoSource' />);
+  fireEvent.click(await screen.findByRole('button', { name: '批量选择' }));
+
+  const selectAll = screen.getByRole('checkbox', {
+    name: '选择全部可管理视频源',
+  });
+  expect(selectAll).not.toBeChecked();
+
+  fireEvent.click(selectAll);
+  expect(selectAll).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '选择 示例源' })).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: '选择 来源甲' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '选择 来源乙' })).toBeChecked();
 });
 
 it('separates cohorts and distinguishes missing samples, zero success and unavailable storage', async () => {
@@ -295,8 +328,160 @@ it('separates cohorts and distinguishes missing samples, zero success and unavai
   expect(
     await screen.findByRole('row', { name: /故障恢复成功.*测试会话/ })
   ).toBeVisible();
-  const toggle = screen.getByLabelText('记录管理员播放调试日志');
+  const toggle = screen.getByRole('switch', {
+    name: '记录管理员播放调试日志',
+  });
+  expect(screen.getByLabelText('记录管理员播放调试日志')).toBe(toggle);
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle).toBeChecked());
   expect(enabled).toBe(true);
+});
+
+it('syncs playback metrics filters to URL, collapses visits past 5, and preserves stats while refreshing', async () => {
+  window.history.replaceState(null, '', '/?settings=diagnostics');
+  const deferredRefresh: { resolve?: () => void } = {};
+  let metricsCallCount = 0;
+
+  (fetch as jest.Mock).mockImplementation(async (url: string) => {
+    if (url.includes('view=ranking-experiment')) {
+      return {
+        ok: true,
+        json: async () => ({
+          available: true,
+          experiment: [
+            {
+              policyVersion: 'control_no_cron_ranking_v1',
+              accounts: 2,
+              starts: 5,
+              firstSourceSuccesses: 4,
+              decidedStarts: 5,
+              clickP95Ms: 1200,
+              clickSamples: 4,
+              uninterruptedVisits: 3,
+              observedVisits: 4,
+              recovered: 1,
+              failed: 0,
+            },
+          ],
+        }),
+      };
+    }
+    if (url.includes('playback-quality')) {
+      metricsCallCount += 1;
+      const makePayload = () => ({
+        available: true,
+        playback: {
+          total: 7,
+          successful: 6,
+          visits: Array.from({ length: 7 }, (_, i) => ({
+            owner: `user-${i + 1}`,
+            startedAt: Date.parse(`2026-11-20T11:3${i}:00+08:00`),
+            contentKey: `测试影片${i + 1}::2026`,
+            episodeIndex: i,
+            sourceKey: `src-${i + 1}`,
+            started: 1,
+            startupStatus: 'started',
+          })),
+        },
+        banner: { impressions: 10, clicks: 4, watched: 2 },
+        qoe: {
+          observedVisits: 4,
+          uninterruptedVisits: 3,
+          recovered: 1,
+          failed: 0,
+          uninterruptedRate: 0.75,
+          recoverySuccessRate: 1,
+        },
+      });
+      if (metricsCallCount === 2) {
+        return new Promise((resolve) => {
+          deferredRefresh.resolve = () =>
+            resolve({ ok: true, json: async () => makePayload() });
+        });
+      }
+      return { ok: true, json: async () => makePayload() };
+    }
+    return { ok: true, json: async () => ({ Config: config, Role: mockRole }) };
+  });
+
+  render(
+    <AdminSettings groupId='diagnostics' initialSection='playbackDebug' />
+  );
+
+  expect(await screen.findByText('75%')).toBeVisible();
+  expect(screen.getByText('user-5')).toBeVisible();
+  expect(screen.queryByText('user-6')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /显示更多/ }));
+  expect(screen.getByText('user-7')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: '刷新统计' }));
+  // Previous stats stay visible while refresh is in-flight
+  expect(screen.getByText('75%')).toBeVisible();
+  expect(deferredRefresh.resolve).toBeDefined();
+  deferredRefresh.resolve?.();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: '刷新统计' })).toBeEnabled()
+  );
+
+  fireEvent.change(screen.getByLabelText(/会话分组/), {
+    target: { value: 'test' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '查看线路排名对比' }));
+
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get('settings')).toBe('diagnostics');
+  expect(params.get('cohort')).toBe('test');
+  expect(params.get('showRanking')).toBe('1');
+  expect(await screen.findByText('对照组（默认排序）')).toBeVisible();
+});
+
+it('shows loading skeleton before invites resolve and confirms invite disable inline', async () => {
+  const deferredInvites: { resolve?: () => void } = {};
+  (fetch as jest.Mock).mockImplementation(async (url: string) => {
+    if (url.includes('registration-invites')) {
+      return new Promise((resolve) => {
+        deferredInvites.resolve = () =>
+          resolve({
+            ok: true,
+            json: async () => ({
+              invites: [
+                {
+                  code: 'INV-001',
+                  maxUses: 5,
+                  usedCount: 1,
+                  disabled: false,
+                  expiresAt: null,
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                },
+              ],
+            }),
+          });
+      });
+    }
+    return { ok: true, json: async () => ({ Config: config, Role: mockRole }) };
+  });
+
+  render(<AdminSettings groupId='access' initialSection='inviteConfig' />);
+
+  expect(
+    await screen.findByRole('status', { name: '正在加载邀请码' })
+  ).toBeVisible();
+  expect(screen.queryByText('暂无邀请码')).not.toBeInTheDocument();
+
+  deferredInvites.resolve?.();
+  expect(await screen.findByText('INV-001')).toBeVisible();
+  expect(screen.getByRole('button', { name: '刷新邀请码' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '复制链接' })).toHaveClass(
+    'ui-secondary-button'
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: '禁用邀请码' }));
+  const confirmRegion = screen.getByRole('region', { name: '确认禁用邀请码' });
+  expect(confirmRegion).toBeVisible();
+  fireEvent.click(within(confirmRegion).getByRole('button', { name: '取消' }));
+  expect(
+    screen.queryByRole('region', { name: '确认禁用邀请码' })
+  ).not.toBeInTheDocument();
 });

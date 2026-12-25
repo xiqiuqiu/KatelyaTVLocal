@@ -98,7 +98,6 @@ export default function SkipController({
   const checkSkipSegmentRef = useRef<(time: number) => void>(() => undefined);
   const lastSettingDisplaySecondRef = useRef(-1);
 
-  const lastSkipTimeRef = useRef<number>(0);
   const skipTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const autoSkipTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -159,19 +158,12 @@ export default function SkipController({
   // 使用useMemo缓存计算结果，提升性能
   const activeEndingSegments = useMemo(() => {
     if (!skipConfig?.segments?.length) {
-      console.log('SkipController: 没有找到跳过片段配置');
       return [];
     }
 
     const endingSegments = skipConfig.segments
       .filter((s) => s.type === 'ending' && s.autoNextEpisode !== false)
       .sort((a, b) => a.start - b.start); // 按开始时间排序
-
-    console.log('SkipController: 计算片尾片段', {
-      totalSegments: skipConfig.segments.length,
-      endingSegments: endingSegments.length,
-      segments: endingSegments,
-    });
 
     return endingSegments;
   }, [skipConfig]);
@@ -225,7 +217,6 @@ export default function SkipController({
 
       const targetTime = segment.end + 1;
       artPlayerRef.current.currentTime = targetTime;
-      lastSkipTimeRef.current = Date.now();
 
       // 显示跳过提示
       if (artPlayerRef.current.notice) {
@@ -241,13 +232,6 @@ export default function SkipController({
   // 开始片尾倒计时 - 支持预告计时和目标时间跳转
   const startEndingCountdown = useCallback(
     (seconds: number, targetTime?: number, isWarning = false) => {
-      console.log('SkipController: startEndingCountdown 被调用', {
-        seconds,
-        targetTime,
-        isWarning,
-        hasNextEpisode: !!onNextEpisode,
-      });
-
       // 清理所有相关状态
       if (countdownIntervalRef.current) {
         clearInterval(countdownIntervalRef.current);
@@ -295,16 +279,12 @@ export default function SkipController({
           if (targetTime && artPlayerRef.current) {
             artPlayerRef.current.currentTime = targetTime;
           } else if (onNextEpisode) {
-            console.log('SkipController: 准备调用 onNextEpisode 跳转到下一集');
             try {
               onNextEpisode();
-              console.log('SkipController: onNextEpisode 调用成功');
             } catch (error) {
               console.error('跳转下一集失败:', error);
               setShowCountdown(false);
             }
-          } else {
-            console.log('SkipController: onNextEpisode 回调函数不存在');
           }
         }
       }, 1000);
@@ -316,18 +296,12 @@ export default function SkipController({
   const checkEndingCountdown = useCallback(
     (time: number) => {
       if (!skipConfig?.segments?.length || !duration || !onNextEpisode) {
-        console.log('SkipController: checkEndingCountdown 条件不满足', {
-          hasSegments: !!skipConfig?.segments?.length,
-          duration,
-          hasNextEpisode: !!onNextEpisode,
-        });
         return;
       }
 
       // 使用缓存的片尾片段
       const endingSegments = activeEndingSegments;
       if (!endingSegments.length) {
-        console.log('SkipController: 没有找到片尾片段');
         return;
       }
 
@@ -349,12 +323,6 @@ export default function SkipController({
           time < actualStartTime &&
           !showCountdownRef.current
         ) {
-          console.log('SkipController: 启动片尾预告倒计时', {
-            currentTime: time,
-            warningTime,
-            actualStartTime,
-            showCountdown: showCountdownRef.current,
-          });
           startEndingCountdown(5, undefined, true); // 5秒倒计时，直接跳转下一集，预告模式
           break;
         }
@@ -436,7 +404,6 @@ export default function SkipController({
 
     const targetTime = currentSkipSegment.end + 1; // 跳到片段结束后1秒
     artPlayerRef.current.currentTime = targetTime;
-    lastSkipTimeRef.current = Date.now();
 
     setShowSkipButton(false);
     setCurrentSkipSegment(null);
@@ -2033,33 +2000,5 @@ export default function SkipController({
         }
       `}</style>
     </div>
-  );
-}
-
-// 导出跳过控制器的设置按钮组件 - 重新设计
-export function SkipSettingsButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className='flex items-center space-x-2 rounded-xl border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--ui-text))] shadow-md transition-colors duration-200 hover:bg-[rgb(var(--ui-surface-strong))]'
-      title='设置跳过片头片尾'
-    >
-      <div className='flex h-5 w-5 items-center justify-center rounded-lg bg-[rgb(var(--ui-accent))]'>
-        <svg
-          className='w-3 h-3 text-white'
-          fill='none'
-          stroke='currentColor'
-          viewBox='0 0 24 24'
-        >
-          <path
-            strokeLinecap='round'
-            strokeLinejoin='round'
-            strokeWidth={2}
-            d='M13 5l7 7-7 7M5 5l7 7-7 7'
-          />
-        </svg>
-      </div>
-      <span>智能跳过</span>
-    </button>
   );
 }

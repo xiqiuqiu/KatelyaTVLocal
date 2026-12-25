@@ -47,14 +47,13 @@ interface HomeHeroProps {
   testSession?: boolean;
 }
 
-function HomeHeroSkeleton() {
+export function HomeHeroSkeleton() {
   return (
     <section aria-busy='true' aria-label='为你推荐' className='ui-home-feature'>
       <div className='ui-home-feature-stage'>
         <div className='ui-skeleton-block ui-home-feature-stage-fill' />
         <div className='ui-home-feature-body'>
           <div className='ui-home-feature-copy'>
-            <div className='ui-skeleton-block h-3 w-24 rounded-ui-sm' />
             <div className='ui-skeleton-block h-9 w-3/4 rounded-ui-sm' />
             <div className='ui-skeleton-block h-4 w-1/2 rounded-ui-sm' />
             <div className='ui-skeleton-block h-11 w-28 rounded-ui-sm' />
@@ -72,6 +71,7 @@ export default function HomeHero({
   testSession = false,
 }: HomeHeroProps) {
   const surfaceRef = useRef<HTMLElement>(null);
+  const playLinkRef = useRef<HTMLAnchorElement>(null);
   const playbackPreparation = usePlaybackPreparation();
   const tmdb = useTmdbHero(recommendations);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -209,7 +209,7 @@ export default function HomeHero({
 
   const extraMeta = activeEnrichment?.matched
     ? [
-        (activeEnrichment.genres ?? []).slice(0, 2).join(' / '),
+        ...(activeEnrichment.genres ?? []).slice(0, 2),
         activeEnrichment.runtime ? `${activeEnrichment.runtime} 分钟` : '',
       ].filter(Boolean)
     : [];
@@ -218,9 +218,7 @@ export default function HomeHero({
     '&from=home-banner' +
     (testSession ? '&playbackTest=1' : '');
   const playHref = tvMode ? buildTvModeHref(href, true) : href;
-  const metadata = [item.year, MEDIA_TYPE_LABEL[type]]
-    .filter(Boolean)
-    .join(' · ');
+  const metadataItems = [item.year, MEDIA_TYPE_LABEL[type]].filter(Boolean);
   const playbackCardKey = `hero:douban:${item.id || item.title}`;
 
   const handlePlay = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -244,6 +242,12 @@ export default function HomeHero({
     });
   };
 
+  const handleStageClick = (event: MouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest('a, button')) return;
+    playLinkRef.current?.focus();
+    playLinkRef.current?.click();
+  };
+
   return (
     <section
       aria-label='为你推荐'
@@ -256,7 +260,11 @@ export default function HomeHero({
       onMouseLeave={() => setPaused(false)}
       ref={surfaceRef}
     >
-      <div className='ui-home-feature-stage'>
+      <div
+        className='ui-home-feature-stage'
+        data-tv-focus-band='true'
+        onClick={handleStageClick}
+      >
         <div className='ui-home-feature-art' aria-hidden>
           {slideImages.map(({ backdrop, poster }, index) => {
             const src = backdrop || poster;
@@ -290,7 +298,6 @@ export default function HomeHero({
 
         <div className='ui-home-feature-body'>
           <div className='ui-home-feature-copy'>
-            <p className='ui-home-feature-kicker'>今日私人放映</p>
             <h2 className='ui-home-feature-title line-clamp-2'>{item.title}</h2>
             <div className='ui-home-feature-meta'>
               {item.rate && (
@@ -303,7 +310,9 @@ export default function HomeHero({
                   豆瓣 {item.rate}
                 </span>
               )}
-              {metadata && <span>{metadata}</span>}
+              {metadataItems.map((entry) => (
+                <span key={entry}>{entry}</span>
+              ))}
               {extraMeta.map((entry) => (
                 <span key={entry}>{entry}</span>
               ))}
@@ -315,6 +324,7 @@ export default function HomeHero({
                 data-tv-primary={tvMode || undefined}
                 href={playHref}
                 onClick={handlePlay}
+                ref={playLinkRef}
                 className='ui-home-feature-cta'
               >
                 <Play aria-hidden className='h-4 w-4 fill-current' />

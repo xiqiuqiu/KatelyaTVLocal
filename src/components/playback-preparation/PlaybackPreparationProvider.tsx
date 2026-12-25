@@ -255,7 +255,7 @@ function PlaybackPreparationOverlay({
       />
 
       <div
-        className='absolute overflow-hidden bg-black shadow-[0_24px_80px_rgba(0,0,0,0.55)]'
+        className='absolute overflow-hidden bg-black shadow-xl'
         data-testid='playback-preparation-visual'
         style={{
           top: intent.rect.top,
@@ -301,12 +301,6 @@ function PlaybackPreparationOverlay({
             {intent.title}
           </p>
           <div className='flex items-center gap-2 text-sm text-white/70'>
-            {!reducedMotion ? (
-              <span
-                aria-hidden
-                className='h-1.5 w-1.5 animate-pulse rounded-full bg-white/80'
-              />
-            ) : null}
             <span>正在准备播放</span>
           </div>
         </div>

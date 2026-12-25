@@ -22,7 +22,7 @@ export default function PageHeader({
           {title}
         </h1>
         {subtitle ? (
-          <p className='mt-2 max-w-3xl text-sm leading-6 text-[rgb(var(--ui-text-muted))] sm:text-base'>
+          <p className='mt-2 text-sm leading-6 text-[rgb(var(--ui-text-muted))] sm:text-base'>
             {subtitle}
           </p>
         ) : null}

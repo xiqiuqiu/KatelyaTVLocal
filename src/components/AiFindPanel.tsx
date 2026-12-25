@@ -1,12 +1,6 @@
 'use client';
 
-import {
-  AlertCircle,
-  CheckCircle2,
-  Info,
-  Loader2,
-  Sparkles,
-} from 'lucide-react';
+import { AlertCircle, Loader2, Search } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 
@@ -138,6 +132,7 @@ function useAiFindPanel({
   const [savedRecords, setSavedRecords] = useState<AiFindSavedRecordSummary[]>(
     []
   );
+  const [savedRecordsLoaded, setSavedRecordsLoaded] = useState(false);
   const [activeSavedRecordId, setActiveSavedRecordId] = useState<string | null>(
     null
   );
@@ -257,11 +252,18 @@ function useAiFindPanel({
   useEffect(() => {
     let mounted = true;
 
-    void listAiFindSavedRecords().then((records) => {
-      if (mounted) {
-        setSavedRecords(records);
-      }
-    });
+    void listAiFindSavedRecords()
+      .then((records) => {
+        if (mounted) {
+          setSavedRecords(records);
+          setSavedRecordsLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (mounted) {
+          setSavedRecordsLoaded(true);
+        }
+      });
 
     return () => {
       mounted = false;
@@ -723,6 +725,45 @@ function useAiFindPanel({
     await refreshSavedRecords();
   };
 
+  const retryCandidateGroup = async (groupQuery: string) => {
+    if (!result) return;
+    const candidate = result.candidateQueries.find(
+      (item) => item.query === groupQuery
+    );
+    if (!candidate) return;
+
+    const runId = activeRunRef.current || createAiFindRequestId();
+    activeRunRef.current = runId;
+    const debugEnabled = isClientDebugEnabled(searchParams);
+
+    setGroupErrors((current) => {
+      const next = { ...current };
+      delete next[groupQuery];
+      return next;
+    });
+    setLoadingGroups((current) =>
+      current.includes(groupQuery) ? current : [...current, groupQuery]
+    );
+    setResult((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        groups: current.groups.map((group) =>
+          group.query === groupQuery ? { ...group, notFound: false } : group
+        ),
+      };
+    });
+
+    await loadCandidateGroup({
+      candidate,
+      runId,
+      debugEnabled,
+      parentRequestId: runId,
+      originalQuery:
+        activeSavedRecordQueryRef.current || query.trim() || groupQuery,
+    });
+  };
+
   const hasResults =
     result?.groups.some((group) => group.groups.length > 0) ?? false;
   const hasPendingGroups = loadingGroups.length > 0;
@@ -745,7 +786,9 @@ function useAiFindPanel({
     query,
     restoreNotice,
     result,
+    retryCandidateGroup,
     savedRecords,
+    savedRecordsLoaded,
     setQuery,
     submitQuery,
     tvBusy,
@@ -773,6 +816,9 @@ function aiFindErrorText(error: string) {
 }
 
 function AiFindSavedRecords({ session }: { session: AiFindPanelSession }) {
+  if (!session.savedRecordsLoaded) {
+    return null;
+  }
   return (
     <AiFindSavedRecordsList
       activeSavedRecordId={session.activeSavedRecordId}
@@ -839,30 +885,13 @@ function AiFindDesktopForm({ session }: { session: AiFindPanelSession }) {
   return (
     <Surface className='ui-ai-find-form p-4 sm:p-6' variant='plain'>
       <form
-        className='space-y-5'
+        className='space-y-4'
         onSubmit={(event) => {
           event.preventDefault();
           void session.submitQuery();
         }}
         ref={session.formRef}
       >
-        <div className='flex flex-wrap items-center justify-between gap-3'>
-          <div className='flex items-center gap-3'>
-            <div className='flex h-10 w-10 items-center justify-center text-[rgb(var(--ui-accent))]'>
-              <Sparkles className='h-5 w-5' />
-            </div>
-            <div>
-              <div className='flex items-center gap-2 text-lg font-semibold text-[rgb(var(--ui-text))]'>
-                <span>AI 找片</span>
-                <Info className='h-4 w-4 text-[rgb(var(--ui-text-muted))]' />
-              </div>
-              <p className='mt-1 text-xs text-[rgb(var(--ui-text-muted))]'>
-                描述片名线索、年代、演员或观影偏好
-              </p>
-            </div>
-          </div>
-        </div>
-
         <div className='flex flex-col gap-3 sm:flex-row'>
           <label className='sr-only' htmlFor='ai-find-query'>
             AI 找片描述
@@ -884,25 +913,21 @@ function AiFindDesktopForm({ session }: { session: AiFindPanelSession }) {
             {session.loading ? (
               <Loader2 className='h-4 w-4 animate-spin' />
             ) : (
-              <Sparkles className='h-4 w-4' />
+              <Search aria-hidden className='h-4 w-4' />
             )}
             {session.loading ? '查找中' : '开始找片'}
           </button>
         </div>
 
-        <div className='flex flex-wrap items-center gap-2 text-xs text-[rgb(var(--ui-text-muted))]'>
-          <CheckCircle2 className='h-4 w-4 text-[rgb(var(--ui-success))]' />
-          <span>将保存本次结果，之后可直接打开</span>
-          {session.loading ? (
-            <span
-              aria-live='polite'
-              className='ml-1 text-[rgb(var(--ui-success))]'
-              role='status'
-            >
-              {session.loadingText}
-            </span>
-          ) : null}
-        </div>
+        {session.loading ? (
+          <div
+            aria-live='polite'
+            className='text-xs text-[rgb(var(--ui-text-muted))]'
+            role='status'
+          >
+            {session.loadingText}
+          </div>
+        ) : null}
 
         {session.error ? (
           <div
@@ -946,6 +971,9 @@ function AiFindPanelLayout({ session }: { session: AiFindPanelSession }) {
             if (session.tvMode) void session.submitQuery();
             else session.formRef.current?.requestSubmit();
           }}
+          onRetryGroup={(groupQuery) =>
+            void session.retryCandidateGroup(groupQuery)
+          }
           onSuggestionClick={(suggestion) => {
             session.setQuery(suggestion);
             if (session.tvMode)

@@ -1,15 +1,8 @@
 'use client';
 
-import {
-  CheckSquare,
-  ChevronRight,
-  Clock3,
-  Play,
-  Square,
-  Trash2,
-} from 'lucide-react';
+import { CheckSquare, ChevronRight, Square, Trash2 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Swal from 'sweetalert2';
 
 import {
@@ -24,11 +17,12 @@ import {
   resolveContinueWatchingRoute,
 } from '@/lib/play-records';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
 import PageLayout from '@/components/PageLayout';
 import ActionLink from '@/components/ui/ActionLink';
+import { SkeletonBlock } from '@/components/ui/LoadingPrimitives';
 import PageHeader from '@/components/ui/PageHeader';
-import SectionHeader from '@/components/ui/SectionHeader';
 
 type HistoryItem = PlayRecord & {
   key: string;
@@ -39,18 +33,7 @@ type HistoryItem = PlayRecord & {
 
 export const runtime = 'edge';
 
-const historyDateFormatter = new Intl.DateTimeFormat('zh-CN', {
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-
-function formatDate(timestamp: number): string {
-  if (!timestamp) return '未知时间';
-
-  return historyDateFormatter.format(new Date(timestamp));
-}
+const HISTORY_PAGE_SIZE = 20;
 
 function formatProgress(record: PlayRecord): string {
   if (!record.total_time) return '未记录进度';
@@ -96,19 +79,24 @@ async function confirmDangerAction(options: {
   return result.isConfirmed;
 }
 
-function HistoryHeading({ tvMode }: { tvMode: boolean }) {
+function HistorySkeleton() {
   return (
-    <PageHeader
-      className='ui-library-header'
-      action={
-        <ActionLink href={tvMode ? buildTvModeHref('/', true) : '/'}>
-          返回首页
-          <ChevronRight className='h-4 w-4 rotate-180' />
-        </ActionLink>
-      }
-      subtitle='从上次停下的地方，继续观看。'
-      title='播放历史'
-    />
+    <div aria-label='正在加载播放历史' aria-busy='true' className='space-y-3'>
+      {Array.from({ length: 4 }).map((_, index) => (
+        <div
+          key={index}
+          className='ui-history-row rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 sm:p-4'
+        >
+          <SkeletonBlock className='ui-history-image aspect-[2/3] w-[72px] shrink-0 rounded-ui-sm sm:w-24' />
+          <div className='min-w-0 flex-1 space-y-2.5'>
+            <SkeletonBlock className='h-4 w-2/3 rounded-ui-sm' />
+            <SkeletonBlock className='h-3.5 w-1/3 rounded-ui-sm' />
+            <SkeletonBlock className='h-1 w-full max-w-sm rounded-full' />
+            <SkeletonBlock className='h-3 w-24 rounded-ui-sm' />
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -119,7 +107,6 @@ function HistoryManageBar({
   managing,
   onClearAll,
   onDeleteSelected,
-  onToggleManaging,
   onToggleSelectAll,
   selectedCount,
 }: {
@@ -129,81 +116,62 @@ function HistoryManageBar({
   managing: boolean;
   onClearAll: () => void;
   onDeleteSelected: () => void;
-  onToggleManaging: () => void;
   onToggleSelectAll: () => void;
   selectedCount: number;
 }) {
-  return (
-    <>
-      <SectionHeader
-        action={
-          items.length > 0 ? (
-            <button
-              className='ui-secondary-button'
-              disabled={busy}
-              onClick={onToggleManaging}
-              type='button'
-            >
-              {managing ? '完成管理' : '管理记录'}
-            </button>
-          ) : undefined
-        }
-        subtitle={
-          items.length > 0
-            ? `共 ${items.length} 条${
-                managing ? `，已选 ${selectedCount} 条` : ''
-              }`
-            : undefined
-        }
-        title='历史记录'
-      />
+  if (!managing || items.length === 0) return null;
 
-      {managing && items.length > 0 ? (
-        <div className='flex flex-wrap items-center justify-between gap-3 border-y border-[rgb(var(--ui-border))] py-3'>
-          <button
-            className='ui-secondary-button'
-            disabled={busy}
-            onClick={onToggleSelectAll}
-            type='button'
-          >
-            {allSelected ? (
-              <CheckSquare className='h-5 w-5' />
-            ) : (
-              <Square className='h-5 w-5' />
-            )}
-            {allSelected ? '取消全选' : '全选'}
-          </button>
-          <div className='flex flex-wrap gap-2'>
-            <button
-              className='ui-secondary-button ui-history-danger'
-              disabled={busy || selectedCount === 0}
-              onClick={onDeleteSelected}
-              type='button'
-            >
-              删除已选
-            </button>
-            <button
-              className='ui-secondary-button ui-history-danger'
-              disabled={busy}
-              onClick={onClearAll}
-              type='button'
-            >
-              清空全部
-            </button>
-          </div>
-        </div>
-      ) : null}
-    </>
+  return (
+    <div className='flex flex-wrap items-center justify-between gap-3 border-y border-[rgb(var(--ui-border))] py-3'>
+      <div className='flex flex-wrap items-center gap-3'>
+        <button
+          className='ui-secondary-button'
+          disabled={busy}
+          onClick={onToggleSelectAll}
+          type='button'
+        >
+          {allSelected ? (
+            <CheckSquare className='h-5 w-5' />
+          ) : (
+            <Square className='h-5 w-5' />
+          )}
+          {allSelected ? '取消全选' : '全选'}
+        </button>
+        <span className='ui-history-meta text-sm text-[rgb(var(--ui-text-muted))]'>
+          已选 {selectedCount} 条
+        </span>
+      </div>
+      <div className='flex flex-wrap gap-2'>
+        <button
+          className='ui-secondary-button ui-history-danger'
+          disabled={busy || selectedCount === 0}
+          onClick={onDeleteSelected}
+          type='button'
+        >
+          删除已选
+        </button>
+        <button
+          className='ui-secondary-button ui-history-danger'
+          disabled={busy}
+          onClick={onClearAll}
+          type='button'
+        >
+          清空全部历史
+        </button>
+      </div>
+    </div>
   );
 }
 
 function HistoryEntries({
   busy,
   dateGroups,
+  hasMore,
   items,
   loading,
   managing,
   onDeleteOne,
+  onLoadMore,
   onOpen,
   onToggleSelection,
   selectedKeys,
@@ -211,42 +179,41 @@ function HistoryEntries({
 }: {
   busy: boolean;
   dateGroups: { title: string; items: HistoryItem[] }[];
+  hasMore: boolean;
   items: HistoryItem[];
   loading: boolean;
   managing: boolean;
   onDeleteOne: (item: HistoryItem) => void;
+  onLoadMore: () => void;
   onOpen: (item: HistoryItem) => void;
   onToggleSelection: (key: string) => void;
   selectedKeys: Set<string>;
   tvMode: boolean;
 }) {
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const renderedCount = dateGroups.reduce(
+    (sum, group) => sum + group.items.length,
+    0
+  );
+
+  useInfiniteLoadMore({
+    enabled: !loading && items.length > 0,
+    hasMore,
+    itemCount: renderedCount,
+    onLoadMore,
+    tvMode,
+    tvPrefetchTailCount: 3,
+    containerRef: listContainerRef,
+    sentinelRef,
+  });
+
   return (
     <>
       {loading ? (
-        <div
-          aria-label='正在加载播放历史'
-          aria-busy='true'
-          className='space-y-4'
-        >
-          {Array.from({ length: 3 }).map((_, index) => (
-            <div
-              key={index}
-              className='flex gap-4 rounded-ui-md bg-[rgb(var(--ui-surface))] p-4'
-            >
-              <div className='aspect-video w-28 shrink-0 animate-pulse rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] sm:w-48' />
-              <div className='flex-1 space-y-3 py-2'>
-                <div className='h-5 w-2/3 animate-pulse rounded bg-[rgb(var(--ui-surface-strong))]' />
-                <div className='h-4 w-1/2 animate-pulse rounded bg-[rgb(var(--ui-surface-strong))]' />
-              </div>
-            </div>
-          ))}
-        </div>
+        <HistorySkeleton />
       ) : items.length === 0 ? (
         <div className='ui-empty-state'>
-          <Clock3
-            aria-hidden
-            className='mx-auto mb-4 h-8 w-8 text-[rgb(var(--ui-text-muted))]'
-          />
           <h2 className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
             暂无播放历史
           </h2>
@@ -261,128 +228,141 @@ function HistoryEntries({
           </ActionLink>
         </div>
       ) : (
-        dateGroups.map((group) => (
-          <section
-            key={group.title}
-            aria-label={group.title}
-            className='ui-history-group space-y-3'
-          >
-            <h2 className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
-              {group.title}
-            </h2>
-            {group.items.map((item) => {
-              const selected = selectedKeys.has(item.key);
-              const progress =
-                item.total_time > 0
-                  ? Math.min(
-                      100,
-                      Math.max(0, (item.play_time / item.total_time) * 100)
-                    )
-                  : 0;
-              return (
-                <div
-                  key={item.key}
-                  data-selected={selected}
-                  data-managing={managing || undefined}
-                  className='ui-history-row flex flex-wrap items-center gap-3 rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 sm:gap-4 sm:p-4'
-                >
-                  {managing ? (
-                    <button
-                      aria-label={selected ? '取消选择' : '选择播放记录'}
-                      aria-pressed={selected}
-                      className='ui-icon-button shrink-0'
-                      disabled={busy}
-                      onClick={() => onToggleSelection(item.key)}
-                      type='button'
-                    >
-                      {selected ? (
-                        <CheckSquare className='h-5 w-5 text-[rgb(var(--ui-accent))]' />
-                      ) : (
-                        <Square className='h-5 w-5' />
-                      )}
-                    </button>
-                  ) : null}
-                  <button
-                    aria-label={`继续播放 ${item.title}`}
-                    tabIndex={tvMode ? -1 : undefined}
-                    className='ui-history-image relative aspect-[2/3] w-[72px] shrink-0 overflow-hidden rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] text-left sm:w-24'
-                    onClick={() => onOpen(item)}
-                    type='button'
+        <div className='space-y-6' ref={listContainerRef}>
+          {dateGroups.map((group) => (
+            <section
+              key={group.title}
+              aria-label={group.title}
+              className='ui-history-group space-y-3'
+            >
+              <h2 className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
+                {group.title}
+              </h2>
+              {group.items.map((item) => {
+                const selected = selectedKeys.has(item.key);
+                const progress =
+                  item.total_time > 0
+                    ? Math.min(
+                        100,
+                        Math.max(0, (item.play_time / item.total_time) * 100)
+                      )
+                    : 0;
+                return (
+                  <div
+                    key={item.key}
+                    data-selected={selected}
+                    data-managing={managing || undefined}
+                    className='ui-history-row rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 transition-colors'
                   >
-                    {item.cover ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        alt=''
-                        className='h-full w-full object-cover'
-                        loading='lazy'
-                        src={item.cover}
-                      />
-                    ) : (
-                      <span className='flex h-full w-full items-center justify-center px-2 text-center text-sm text-[rgb(var(--ui-text-muted))]'>
-                        {item.title}
-                      </span>
-                    )}
-                  </button>
-                  <div className='min-w-0 flex-1 basis-32'>
                     <button
-                      tabIndex={tvMode ? -1 : undefined}
-                      className='ui-history-title line-clamp-2 max-w-full text-left text-base font-semibold text-[rgb(var(--ui-text))] transition-colors hover:text-[rgb(var(--ui-accent))]'
-                      onClick={() => onOpen(item)}
-                      type='button'
-                    >
-                      {item.title}
-                    </button>
-                    <div className='ui-history-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))]'>
-                      <span>
-                        {item.total_episodes > 1
-                          ? `第 ${item.index}/${item.total_episodes} 集`
-                          : '电影'}
-                      </span>
-                      {item.year ? <span>{item.year}</span> : null}
-                      <span>{item.source_name}</span>
-                    </div>
-                    <div
-                      className='mt-3 h-1 max-w-sm overflow-hidden rounded-full bg-[rgb(var(--ui-surface-strong))]'
-                      aria-hidden='true'
-                    >
-                      <div
-                        className='h-full bg-[rgb(var(--ui-accent))]'
-                        style={{ width: `${progress}%` }}
-                      />
-                    </div>
-                    <div className='ui-history-meta mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))]'>
-                      <span>{formatProgress(item)}</span>
-                      <span>{formatDate(item.save_time)}</span>
-                    </div>
-                  </div>
-                  <div className='ui-history-actions flex w-full items-center justify-end gap-2 sm:w-auto sm:flex-col sm:items-stretch'>
-                    <button
+                      aria-label={
+                        managing
+                          ? `${selected ? '取消选择' : '选择播放记录'} ${
+                              item.title
+                            }`
+                          : `继续播放 ${item.title}`
+                      }
+                      aria-pressed={managing ? selected : undefined}
                       data-tv-primary={tvMode || undefined}
                       data-tv-focus-key={`history:${item.key}`}
-                      className='ui-primary-button'
-                      onClick={() => onOpen(item)}
+                      className='ui-history-main rounded-ui-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--ui-focus))]'
+                      disabled={busy}
+                      onClick={() =>
+                        managing ? onToggleSelection(item.key) : onOpen(item)
+                      }
                       type='button'
                     >
-                      <Play aria-hidden className='h-4 w-4' />
-                      继续播放
+                      {managing ? (
+                        <span
+                          aria-hidden
+                          className='ui-history-check inline-flex h-6 w-6 shrink-0 items-center justify-center text-[rgb(var(--ui-text-muted))]'
+                        >
+                          {selected ? (
+                            <CheckSquare className='h-5 w-5 text-[rgb(var(--ui-accent))]' />
+                          ) : (
+                            <Square className='h-5 w-5' />
+                          )}
+                        </span>
+                      ) : null}
+                      <span className='ui-history-image relative block aspect-[2/3] w-[72px] shrink-0 overflow-hidden rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] sm:w-24'>
+                        {item.cover ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            alt=''
+                            className='h-full w-full object-cover'
+                            loading='lazy'
+                            src={item.cover}
+                          />
+                        ) : (
+                          <span className='flex h-full w-full items-center justify-center px-2 text-center text-sm text-[rgb(var(--ui-text-muted))]'>
+                            {item.title}
+                          </span>
+                        )}
+                      </span>
+                      <span className='min-w-0 flex-1'>
+                        <span className='ui-history-title line-clamp-2 block max-w-full text-base font-semibold text-[rgb(var(--ui-text))]'>
+                          {item.title}
+                        </span>
+                        <span className='ui-history-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))]'>
+                          {item.total_episodes > 1 ? (
+                            <>
+                              <span>第 {item.index} 集</span>
+                              <span>共 {item.total_episodes} 集</span>
+                            </>
+                          ) : (
+                            <span>电影</span>
+                          )}
+                          {item.year ? <span>{item.year}</span> : null}
+                        </span>
+                        <span
+                          className='ui-history-progress mt-3 block h-1 max-w-sm overflow-hidden rounded-full bg-[rgb(var(--ui-surface-strong))]'
+                          aria-hidden='true'
+                        >
+                          <span
+                            className='block h-full bg-[rgb(var(--ui-accent))]'
+                            style={{ width: `${progress}%` }}
+                          />
+                        </span>
+                        <span className='ui-history-meta mt-2 block text-sm text-[rgb(var(--ui-text-muted))]'>
+                          {formatProgress(item)}
+                        </span>
+                      </span>
                     </button>
-                    {managing ? (
-                      <button
-                        className='ui-secondary-button ui-history-danger'
-                        disabled={busy}
-                        onClick={() => onDeleteOne(item)}
-                        type='button'
-                      >
-                        <Trash2 aria-hidden className='h-4 w-4' />
-                        删除
-                      </button>
-                    ) : null}
+                    <button
+                      aria-label={`删除 ${item.title}`}
+                      className='ui-icon-button ui-history-danger relative z-10 shrink-0'
+                      disabled={busy}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onDeleteOne(item);
+                      }}
+                      type='button'
+                    >
+                      <Trash2 aria-hidden className='h-4 w-4' />
+                    </button>
                   </div>
-                </div>
-              );
-            })}
-          </section>
-        ))
+                );
+              })}
+            </section>
+          ))}
+          {hasMore ? (
+            <div
+              className='flex justify-center pt-2'
+              data-tv-focus-band='true'
+              ref={sentinelRef}
+            >
+              {!tvMode ? (
+                <button
+                  className='ui-secondary-button'
+                  onClick={onLoadMore}
+                  type='button'
+                >
+                  显示更多历史
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       )}
     </>
   );
@@ -396,6 +376,7 @@ function HistoryClient() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
 
   const items = useMemo<HistoryItem[]>(() => {
     // 复用继续观看的归一逻辑：同一视频的不同源/wp+legacy 记录合并成一条
@@ -412,6 +393,11 @@ function HistoryClient() {
       .filter((item): item is HistoryItem => Boolean(item));
   }, [records]);
 
+  const visibleItems = useMemo(
+    () => items.slice(0, visibleCount),
+    [items, visibleCount]
+  );
+
   const dateGroups = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -420,11 +406,11 @@ function HistoryClient() {
     return [
       {
         title: '今天',
-        items: items.filter((item) => item.save_time >= today.getTime()),
+        items: visibleItems.filter((item) => item.save_time >= today.getTime()),
       },
       {
         title: '昨天',
-        items: items.filter(
+        items: visibleItems.filter(
           (item) =>
             item.save_time >= yesterday.getTime() &&
             item.save_time < today.getTime()
@@ -432,15 +418,16 @@ function HistoryClient() {
       },
       {
         title: '更早',
-        items: items.filter(
+        items: visibleItems.filter(
           (item) => !item.save_time || item.save_time < yesterday.getTime()
         ),
       },
     ].filter((group) => group.items.length > 0);
-  }, [items]);
+  }, [visibleItems]);
 
   const selectedCount = selectedKeys.size;
   const allSelected = items.length > 0 && selectedCount === items.length;
+  const hasMore = items.length > visibleCount;
 
   useEffect(() => {
     let mounted = true;
@@ -547,7 +534,7 @@ function HistoryClient() {
       tvMode,
       title: '清空全部播放历史？',
       text: '这会删除当前账号的所有播放记录，操作不可撤销。',
-      confirmButtonText: '清空全部',
+      confirmButtonText: '清空全部历史',
     });
     if (!confirmed) return;
 
@@ -563,8 +550,26 @@ function HistoryClient() {
 
   return (
     <PageLayout activePath='/history' tvMode={tvMode}>
-      <div className='ui-history-page ui-library-page space-y-8'>
-        <HistoryHeading tvMode={tvMode} />
+      <div className='ui-history-page ui-library-page space-y-6'>
+        <PageHeader
+          className='ui-library-header'
+          title='播放历史'
+          action={
+            items.length > 0 ? (
+              <button
+                className='ui-secondary-button'
+                disabled={busy}
+                onClick={() => {
+                  setManaging((value) => !value);
+                  setSelectedKeys(new Set());
+                }}
+                type='button'
+              >
+                {managing ? '完成管理' : '管理记录'}
+              </button>
+            ) : undefined
+          }
+        />
         <section className='space-y-6' aria-label='历史记录'>
           <HistoryManageBar
             allSelected={allSelected}
@@ -573,20 +578,20 @@ function HistoryClient() {
             managing={managing}
             onClearAll={() => void handleClearAll()}
             onDeleteSelected={() => void handleDeleteSelected()}
-            onToggleManaging={() => {
-              setManaging((value) => !value);
-              setSelectedKeys(new Set());
-            }}
             onToggleSelectAll={toggleSelectAll}
             selectedCount={selectedCount}
           />
           <HistoryEntries
             busy={busy}
             dateGroups={dateGroups}
+            hasMore={hasMore}
             items={items}
             loading={loading}
             managing={managing}
             onDeleteOne={(item) => void handleDeleteOne(item)}
+            onLoadMore={() =>
+              setVisibleCount((prev) => prev + HISTORY_PAGE_SIZE)
+            }
             onOpen={(item) => router.push(buildPlayHref(item, tvMode))}
             onToggleSelection={toggleSelection}
             selectedKeys={selectedKeys}
@@ -603,9 +608,9 @@ export default function HistoryPage() {
     <Suspense
       fallback={
         <PageLayout activePath='/history'>
-          <div className='ui-history-page ui-library-page space-y-8'>
-            <HistoryHeading tvMode={false} />
-            <div role='status'>正在加载播放历史…</div>
+          <div className='ui-history-page ui-library-page space-y-6'>
+            <PageHeader className='ui-library-header' title='播放历史' />
+            <HistorySkeleton />
           </div>
         </PageLayout>
       }

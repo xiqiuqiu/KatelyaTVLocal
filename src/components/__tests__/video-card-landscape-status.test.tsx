@@ -33,8 +33,8 @@ jest.mock('@/components/ui/CardActions', () => ({
 }));
 
 describe('VideoCard landscape status', () => {
-  it('shows the total episode count together with the progress percent', () => {
-    render(
+  it('shows natural Chinese episode spans without duplicate percentage, source name, or poster episode badge', () => {
+    const { container } = render(
       <VideoCard
         layout='landscape'
         from='playrecord'
@@ -49,9 +49,11 @@ describe('VideoCard landscape status', () => {
       />
     );
 
-    expect(
-      screen.getByText('第 3 集 / 共 12 集 · 已看 25% · 如意资源')
-    ).toBeInTheDocument();
+    expect(screen.getByText('第 3 集')).toBeInTheDocument();
+    expect(screen.getByText('共 12 集')).toBeInTheDocument();
+    expect(screen.queryByText(/如意资源/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已看 25%/)).not.toBeInTheDocument();
+    expect(container.querySelector('.ui-video-episode-badge')).toBeNull();
   });
 
   it('omits the total when the source does not report episodes', () => {
@@ -68,6 +70,8 @@ describe('VideoCard landscape status', () => {
       />
     );
 
-    expect(screen.getByText('第 4 集 · 已看 50%')).toBeInTheDocument();
+    expect(screen.getByText('第 4 集')).toBeInTheDocument();
+    expect(screen.queryByText(/共 .* 集/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已看 50%/)).not.toBeInTheDocument();
   });
 });

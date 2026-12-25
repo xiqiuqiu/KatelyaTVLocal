@@ -15,11 +15,9 @@ interface EpisodeSelectorEpisodesProps {
 }
 
 const stateActiveClass =
-  'border-[rgb(var(--ui-accent))] bg-[rgba(var(--ui-accent),0.1)] text-[rgb(var(--ui-accent))]';
+  'border-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))]';
 const stateIdleClass =
-  'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] hover:border-[rgba(var(--ui-accent),0.45)] hover:bg-[rgba(var(--ui-surface-strong),0.82)] hover:text-[rgb(var(--ui-text))]';
-const currentChipClass =
-  'rounded px-1.5 py-0.5 text-xs font-semibold leading-none text-[rgb(var(--ui-accent))]';
+  'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]';
 
 function buildCategories(
   pageCount: number,
@@ -100,13 +98,13 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
   return (
     <div className='flex min-h-0 flex-1 flex-col'>
       <div className='mb-3 flex flex-shrink-0 items-center gap-2'>
-        <div className='relative min-w-0 flex-1 overflow-hidden rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-bg-elevated))]'>
+        <div className='relative min-w-0 flex-1 overflow-hidden rounded-ui-md bg-[rgb(var(--ui-bg-elevated))]'>
           <div
-            className='snap-x snap-mandatory touch-pan-x overflow-x-auto overflow-y-hidden scroll-smooth scrollbar-thin scrollbar-track-transparent scrollbar-thumb-white/20 hover:scrollbar-thumb-white/35 [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/20 hover:[&::-webkit-scrollbar-thumb]:bg-white/35 [&::-webkit-scrollbar-track]:bg-transparent'
+            className='snap-x snap-mandatory touch-pan-x overflow-x-auto overflow-y-hidden scroll-smooth scrollbar-thin scrollbar-track-transparent scrollbar-thumb-[rgb(var(--ui-border))] hover:scrollbar-thumb-[rgb(var(--ui-border))] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[rgb(var(--ui-border))] hover:[&::-webkit-scrollbar-thumb]:bg-[rgb(var(--ui-border))] [&::-webkit-scrollbar-track]:bg-transparent'
             ref={categoryContainerRef}
             style={{
               scrollbarWidth: 'thin',
-              scrollbarColor: 'rgba(255,255,255,0.24) transparent',
+              scrollbarColor: 'rgb(var(--ui-border)) transparent',
               msOverflowStyle: 'none',
               WebkitOverflowScrolling: 'touch',
             }}
@@ -122,9 +120,7 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
                   return 'w-28';
                 };
 
-                const buttonWidth = isActive
-                  ? 'min-w-[78px]'
-                  : getButtonWidth(label);
+                const buttonWidth = getButtonWidth(label);
 
                 return (
                   <button
@@ -142,12 +138,7 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
                       totalEpisodes
                     )} 集`}
                   >
-                    <span className='relative z-10 flex items-center justify-center gap-1.5 truncate'>
-                      {isActive && (
-                        <span className={`flex-shrink-0 ${currentChipClass}`}>
-                          当前
-                        </span>
-                      )}
+                    <span className='relative z-10 flex items-center justify-center truncate'>
                       <span className='truncate'>{label}</span>
                     </span>
                   </button>
@@ -157,7 +148,7 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
           </div>
         </div>
         <button
-          className='flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] transition-[border-color,background-color,color] duration-150 hover:border-[rgba(var(--ui-accent),0.45)] hover:bg-[rgba(var(--ui-surface-strong),0.82)] hover:text-[rgb(var(--ui-text))]'
+          className='flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] transition-[border-color,background-color,color] duration-150 hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]'
           aria-label='切换集数排序'
           title={descending ? '切换为正序' : '切换为倒序'}
           onClick={onToggleDescending}

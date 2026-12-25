@@ -1,10 +1,11 @@
 'use client';
 
-import { Clock3, PlayCircle } from 'lucide-react';
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 
 import type { AiFindSavedRecordSummary } from '@/lib/types';
 import { processImageUrl } from '@/lib/utils';
+
+const INITIAL_VISIBLE_RECORDS = 6;
 
 interface AiFindSavedRecordsListProps {
   tvMode?: boolean;
@@ -12,22 +13,6 @@ interface AiFindSavedRecordsListProps {
   savedRecords: AiFindSavedRecordSummary[];
   activeSavedRecordId: string | null;
   onSelectRecord: (recordId: string) => void | Promise<void>;
-}
-
-const savedRecordTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
-
-function formatSavedRecordTime(timestamp: number): string {
-  if (!timestamp) return '';
-
-  return savedRecordTimeFormatter
-    .format(new Date(timestamp))
-    .replaceAll('/', '-');
 }
 
 /** 叠层封面上的三段短文案：取查询词前 6 个字，不足则给默认文案。 */
@@ -47,31 +32,16 @@ export default function AiFindSavedRecordsList({
   activeSavedRecordId,
   onSelectRecord,
 }: AiFindSavedRecordsListProps) {
+  const [showAll, setShowAll] = useState(false);
+
   if (savedRecords.length === 0) {
-    // 空态也要可见：说明功能存在、结果会保存在这里（本地无历史时同样展示）
-    return (
-      <section className='space-y-4'>
-        <h2
-          className={
-            tvMode ? 'text-2xl font-semibold' : 'text-lg font-semibold'
-          }
-        >
-          最近 AI 找片
-        </h2>
-        <div className='ui-saved-empty'>
-          <Clock3 aria-hidden className='h-5 w-5 shrink-0' />
-          <div>
-            <p className='ui-saved-empty-title'>还没有 AI 找片记录</p>
-            <p className='ui-saved-empty-desc'>
-              {tvMode
-                ? '用一句话描述想看的影片，结果会自动保存在这里；用方向键选择记录，按确认键打开。'
-                : '用一句话描述想看的影片，结果会自动保存在这里，之后可直接打开，无需重新请求 AI。'}
-            </p>
-          </div>
-        </div>
-      </section>
-    );
+    return null;
   }
+
+  const visibleRecords = showAll
+    ? savedRecords
+    : savedRecords.slice(0, INITIAL_VISIBLE_RECORDS);
+  const hasMore = !showAll && savedRecords.length > INITIAL_VISIBLE_RECORDS;
 
   return (
     <section className='ui-saved-section'>
@@ -91,7 +61,7 @@ export default function AiFindSavedRecordsList({
       </div>
 
       <div className='ui-saved-grid'>
-        {savedRecords.slice(0, 8).map((record) => {
+        {visibleRecords.map((record) => {
           const initials = getSavedRecordInitials(record.query);
           const posters = record.posters ?? [];
           const isComplete = record.status === 'complete';
@@ -108,7 +78,6 @@ export default function AiFindSavedRecordsList({
               onClick={() => void onSelectRecord(record.id)}
               className='ui-saved-card'
             >
-              <span className='ui-saved-card-glow' aria-hidden='true' />
               <span className='ui-saved-card-body'>
                 <span className='ui-saved-stack' aria-hidden='true'>
                   {initials.map((label, index) => {
@@ -155,21 +124,11 @@ export default function AiFindSavedRecordsList({
                 <span className='ui-saved-card-main'>
                   <span className='ui-saved-card-top'>
                     <span className='ui-saved-query-title'>{record.query}</span>
-                    <span
-                      className='ui-saved-status'
-                      data-status={isComplete ? 'complete' : 'partial'}
-                    >
-                      {isComplete ? '已完成' : '继续加载'}
-                    </span>
-                  </span>
-                  <span className='ui-saved-card-foot'>
-                    <span className='ui-saved-time'>
-                      <Clock3 aria-hidden className='h-3.5 w-3.5' />
-                      {formatSavedRecordTime(record.updatedAt)}
-                    </span>
-                    <span className='ui-saved-open' aria-hidden='true'>
-                      <PlayCircle className='h-4 w-4' />
-                    </span>
+                    {!isComplete ? (
+                      <span className='ui-saved-status' data-status='partial'>
+                        继续加载
+                      </span>
+                    ) : null}
                   </span>
                 </span>
               </span>
@@ -177,6 +136,23 @@ export default function AiFindSavedRecordsList({
           );
         })}
       </div>
+
+      {hasMore ? (
+        <div className='mt-3'>
+          <button
+            type='button'
+            disabled={disabled}
+            onClick={() => setShowAll(true)}
+            className={
+              tvMode
+                ? 'inline-flex min-h-12 items-center rounded-ui-sm border border-[rgb(var(--ui-border))] px-5 py-3 text-lg disabled:opacity-60'
+                : 'ui-secondary-button'
+            }
+          >
+            显示更多
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

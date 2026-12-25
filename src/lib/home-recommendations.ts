@@ -54,7 +54,7 @@ function describeReason(input: {
   const familiar = input.affinity >= 0.5;
 
   // 评分已经在标题行单独显示，这里只说「为什么排在你面前」
-  if (familiar) return `你常看${label} · 优先推荐`;
+  if (familiar) return `你常看${label}，优先推荐`;
   if (input.rate >= 8.5) return '本周口碑高分';
   return `本周${label}热榜`;
 }

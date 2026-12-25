@@ -95,6 +95,7 @@ describe('UserMenu', () => {
     expect(
       screen.queryByRole('group', { name: '站点管理分类' })
     ).not.toBeInTheDocument();
+    expect(screen.queryByText(/数据存储/)).not.toBeInTheDocument();
   });
 
   it('shows the admin panel entry only for admins', async () => {
@@ -232,7 +233,7 @@ describe('UserMenu', () => {
     const dialog = await screen.findByRole('dialog', { name: '设置与账号' });
     fireEvent.click(within(dialog).getByRole('button', { name: '观看与收藏' }));
     expect(
-      within(dialog).getByRole('link', { name: '我的收藏' })
+      within(dialog).getByRole('link', { name: '收藏夹' })
     ).toHaveAttribute('href', '/?tab=favorites&tv=1');
     expect(
       within(dialog).getByRole('link', { name: '播放历史' })
@@ -396,32 +397,41 @@ describe('UserMenu', () => {
     expect(replace).toHaveBeenCalledWith('/', { scroll: false });
   });
 
-  it('keeps keyboard focus inside the password dialog', async () => {
+  it('renders password change inline inside account settings without nesting modals', async () => {
     render(<UserMenu />);
     fireEvent.click(screen.getByRole('button', { name: 'User Menu' }));
     fireEvent.click(screen.getByRole('button', { name: '账号与安全' }));
+    expect(replace).toHaveBeenCalledWith('/?settings=account', {
+      scroll: false,
+    });
     fireEvent.click(await screen.findByText('修改密码'));
-    const dialog = await screen.findByRole('dialog', { name: '修改密码' });
-    fireEvent.change(within(dialog).getByLabelText('新密码'), {
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    const dialog = screen.getByRole('dialog', { name: '设置与账号' });
+    const passwordSection = within(dialog).getByRole('region', {
+      name: '修改密码',
+    });
+    fireEvent.change(within(passwordSection).getByLabelText('新密码'), {
       target: { value: 'new-password' },
     });
-    fireEvent.change(within(dialog).getByLabelText('确认密码'), {
+    fireEvent.change(within(passwordSection).getByLabelText('确认密码'), {
       target: { value: 'new-password' },
     });
-    const close = within(dialog).getByRole('button', { name: '关闭修改密码' });
-    const confirm = within(dialog).getByRole('button', { name: '确认修改' });
-    confirm.focus();
-    fireEvent.keyDown(confirm, { key: 'Tab' });
+    const close = within(dialog).getByRole('button', {
+      name: '关闭设置与账号',
+    });
+    const logout = within(dialog).getByRole('button', { name: '退出登录' });
+    logout.focus();
+    fireEvent.keyDown(logout, { key: 'Tab' });
     expect(close).toHaveFocus();
     fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
-    expect(confirm).toHaveFocus();
+    expect(logout).toHaveFocus();
     expect(global.fetch).not.toHaveBeenCalledWith(
       '/api/change-password',
       expect.anything()
     );
   });
 
-  it('lets a TV remote enter both password fields and return without submitting', async () => {
+  it('lets a TV remote enter both inline password fields and return without submitting', async () => {
     const originalScroll = HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = jest.fn();
     const bounds = jest
@@ -461,17 +471,16 @@ describe('UserMenu', () => {
       fireEvent.click(screen.getByRole('button', { name: 'User Menu' }));
       fireEvent.click(screen.getByRole('button', { name: '账号与安全' }));
       fireEvent.click(await screen.findByText('修改密码'));
-      const dialog = await screen.findByRole('dialog', { name: '修改密码' });
+      const dialog = screen.getByRole('dialog', { name: '设置与账号' });
+      const passwordSection = await within(dialog).findByRole('region', {
+        name: '修改密码',
+      });
       await waitFor(() =>
         expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
       );
-      const first = within(dialog).getByLabelText('新密码');
-      const second = within(dialog).getByLabelText('确认密码');
-      within(dialog).getByRole('button', { name: '关闭修改密码' }).focus();
-      fireEvent.keyDown(document.activeElement || document.body, {
-        key: 'ArrowDown',
-      });
-      expect(first).toHaveFocus();
+      const first = within(passwordSection).getByLabelText('新密码');
+      const second = within(passwordSection).getByLabelText('确认密码');
+      first.focus();
       fireEvent.keyDown(first, { key: 'Enter' });
       expect(first).not.toHaveAttribute('readonly');
       fireEvent.keyDown(first, { key: 'ArrowDown' });
@@ -480,10 +489,10 @@ describe('UserMenu', () => {
       expect(second).not.toHaveAttribute('readonly');
       fireEvent.keyDown(second, { key: 'BrowserBack' });
       expect(second).toHaveAttribute('readonly');
-      expect(dialog).toBeInTheDocument();
+      expect(passwordSection).toBeInTheDocument();
       fireEvent.keyDown(second, { key: 'BrowserBack', keyCode: 4 });
       expect(
-        screen.queryByRole('dialog', { name: '修改密码' })
+        within(dialog).queryByRole('region', { name: '修改密码' })
       ).not.toBeInTheDocument();
       expect(global.fetch).not.toHaveBeenCalledWith(
         '/api/change-password',

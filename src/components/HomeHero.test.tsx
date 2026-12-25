@@ -168,6 +168,7 @@ describe('HomeHero TMDB layout', () => {
       ).not.toBeNull()
     );
     expect(container.querySelector('.ui-home-feature-poster')).toBeNull();
+    expect(screen.queryByText('今日私人放映')).not.toBeInTheDocument();
     expect(screen.getByText('剧情')).toBeInTheDocument();
     expect(screen.getByText('120 分钟')).toBeInTheDocument();
   });
@@ -225,6 +226,21 @@ describe('HomeHero TMDB layout', () => {
       screen.getByRole('heading', { name: recommendation.item.title })
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '立即播放' })).toBeInTheDocument();
+  });
+
+  it('marks the hero stage as a TV focus band and opens playback when clicking the banner surface', async () => {
+    mockStartPlaybackPreparation.mockReset();
+    const { container } = render(
+      <HomeHero recommendations={[recommendation]} tvMode />
+    );
+    await screen.findByRole('heading', { name: recommendation.item.title });
+
+    const stage = container.querySelector('.ui-home-feature-stage');
+    expect(stage).toHaveAttribute('data-tv-focus-band', 'true');
+
+    fireEvent.click(stage as HTMLElement);
+    expect(mockStartPlaybackPreparation).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('link', { name: '立即播放' })).toHaveFocus();
   });
 });
 

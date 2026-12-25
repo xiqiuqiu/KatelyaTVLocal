@@ -52,3 +52,57 @@ export function writeBooleanPreference(
     /* 存储被禁用时保持静默，沿用默认值 */
   }
 }
+
+export function syncThemeColorMeta(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+
+  const rootStyle = window.getComputedStyle(document.documentElement);
+  const themeColor =
+    rootStyle.getPropertyValue('--ui-browser-bg').trim() ||
+    `rgb(${rootStyle.getPropertyValue('--ui-bg').trim()})`;
+  const existing = document.querySelector('meta[name="theme-color"]');
+
+  if (!existing) {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = themeColor;
+    document.head.appendChild(meta);
+    return;
+  }
+
+  existing.setAttribute('content', themeColor);
+}
+
+export function applyThemeWithTransition(
+  setTheme: (theme: string) => void,
+  targetTheme: 'dark' | 'light'
+): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    setTheme(targetTheme);
+    return;
+  }
+
+  const doc = document as Document & {
+    startViewTransition?: (callback: () => void) => void;
+  };
+  const prefersReducedMotion =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const canAnimate =
+    typeof doc.startViewTransition === 'function' &&
+    document.visibilityState === 'visible' &&
+    !prefersReducedMotion;
+
+  if (!canAnimate) {
+    setTheme(targetTheme);
+    return;
+  }
+
+  try {
+    doc.startViewTransition?.(() => setTheme(targetTheme));
+  } catch {
+    setTheme(targetTheme);
+  }
+}

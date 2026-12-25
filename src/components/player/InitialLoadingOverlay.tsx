@@ -46,7 +46,6 @@ export default function InitialLoadingOverlay({
           <div className='absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center'>
             <LoadingRing className='h-8 w-8' />
             <p className='text-base'>正在准备播放</p>
-            <p className='text-sm text-white/70'>正在获取播放资源，请稍候</p>
           </div>
         </div>
         <div

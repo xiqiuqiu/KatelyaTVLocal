@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 
 import Sidebar from '@/components/Sidebar';
 
@@ -28,23 +28,19 @@ describe('Sidebar shell density', () => {
     );
   });
 
-  it('preserves the existing expand and collapse interaction', () => {
+  it('restores saved collapsed state from localStorage when uncontrolled', () => {
+    window.localStorage.setItem('sidebarCollapsed', 'true');
     render(<Sidebar activePath='/' />);
-
-    fireEvent.click(screen.getByRole('button', { name: '折叠侧边栏' }));
 
     expect(screen.getByTestId('desktop-sidebar')).toHaveAttribute(
       'data-collapsed',
       'true'
     );
     expect(screen.getByText('首页')).toBeInTheDocument();
-    expect(window.localStorage.getItem('sidebarCollapsed')).toBe('true');
   });
 
-  it('can hide the internal collapse button when the shell owns the control', () => {
-    render(
-      <Sidebar activePath='/' collapsed={true} showCollapseToggle={false} />
-    );
+  it('respects controlled collapsed state without rendering an internal collapse button', () => {
+    render(<Sidebar activePath='/' collapsed={true} />);
 
     expect(screen.getByTestId('desktop-sidebar')).toHaveAttribute(
       'data-collapsed',
@@ -52,6 +48,9 @@ describe('Sidebar shell density', () => {
     );
     expect(
       screen.queryByRole('button', { name: '展开侧边栏' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '折叠侧边栏' })
     ).not.toBeInTheDocument();
   });
 

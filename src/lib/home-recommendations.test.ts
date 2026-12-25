@@ -39,7 +39,7 @@ describe('buildHomeRecommendations', () => {
     });
 
     expect(result[0].item.title).toBe('热门剧集');
-    expect(result[0].reason).toBe('你常看剧集 · 优先推荐');
+    expect(result[0].reason).toBe('你常看剧集，优先推荐');
     expect(result[1].reason).toBe('本周电影热榜');
   });
 
