@@ -872,4 +872,106 @@ describe('source preference route', () => {
 
     expect(mockedProbePlaybackForRanking).toHaveBeenCalledTimes(6);
   });
+
+  it('deduplicates tokenized aliases by episodeMediaKey so they do not waste live probe slots', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([]);
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache.mockResolvedValue({
+      kind: 'direct',
+      reason: '直连',
+      probeTimeMs: 90,
+      cacheState: 'miss',
+    });
+
+    const sources = [
+      {
+        sourceKey: 'signed-a',
+        episodeUrl: 'https://cdn.example.com/ep1.m3u8?id=5&token=aaa&t=111',
+      },
+      {
+        sourceKey: 'signed-b',
+        episodeUrl: 'http://cdn.example.com/ep1.m3u8?id=5&token=bbb&t=222',
+      },
+      {
+        sourceKey: 'distinct',
+        episodeUrl: 'https://other.example.com/ep1.m3u8',
+      },
+    ];
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        body: JSON.stringify({ allowLiveProbeFallback: true, sources }),
+      })
+    );
+
+    expect(mockedProbeSourcePlaybackWithCache).toHaveBeenCalledTimes(2);
+    await expect(response.json()).resolves.toMatchObject({
+      results: expect.arrayContaining([
+        expect.objectContaining({ sourceKey: 'signed-a', kind: 'direct' }),
+        expect.objectContaining({ sourceKey: 'signed-b', kind: 'direct' }),
+        expect.objectContaining({ sourceKey: 'distinct', kind: 'direct' }),
+      ]),
+    });
+  });
+
+  it('checks up to 4 ranked sources when top-2 fail so warm-cache Episode 2+ does not collapse to unknown', async () => {
+    const sources = ['r1', 'r2', 'r3', 'r4', 'r5'].map((sourceKey) => ({
+      sourceKey,
+      episodeUrl: `https://media.example.com/${sourceKey}/ep2.m3u8`,
+    }));
+    mockedReadLatestSourceRanks.mockResolvedValue(
+      sources.map(({ sourceKey }, index) => ({
+        sourceKey,
+        kind: 'direct',
+        rankScore: 95 - index,
+        rankingSource: 'd1',
+      }))
+    );
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache
+      .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 403 })
+      .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 404 })
+      .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 503 })
+      .mockResolvedValueOnce({ kind: 'direct', upstreamStatus: 200 });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        body: JSON.stringify({ sources }),
+      })
+    );
+
+    expect(mockedProbeSourcePlaybackWithCache).toHaveBeenCalledTimes(4);
+    await expect(response.json()).resolves.toMatchObject({
+      orderedSourceKeys: ['r4', 'r5', 'r1', 'r2', 'r3'],
+      results: expect.arrayContaining([
+        expect.objectContaining({
+          sourceKey: 'r4',
+          kind: 'direct',
+          rankScore: 92,
+        }),
+        expect.objectContaining({
+          sourceKey: 'r5',
+          kind: 'unknown',
+          rankScore: 91,
+        }),
+        expect.objectContaining({
+          sourceKey: 'r1',
+          kind: 'unavailable',
+          rankScore: 95,
+        }),
+        expect.objectContaining({
+          sourceKey: 'r2',
+          kind: 'unavailable',
+          rankScore: 94,
+        }),
+        expect.objectContaining({
+          sourceKey: 'r3',
+          kind: 'unavailable',
+          rankScore: 93,
+        }),
+      ]),
+    });
+  });
 });

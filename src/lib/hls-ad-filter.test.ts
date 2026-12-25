@@ -1,8 +1,10 @@
 import {
   analyzeM3U8AdCandidates,
   applyM3U8AdFiltering,
+  clearM3U8AdAnalysisCache,
   filterAdsFromM3U8,
   formatM3U8AdFilterDebugMessage,
+  getM3U8AdAnalysisCacheStats,
   getM3U8AdFilterDebugInfo,
   observeM3U8AdSignals,
   snapClickToAdStructureBlock,
@@ -946,8 +948,161 @@ describe('snapClickToAdStructureBlock', () => {
         endTimeSeconds: 14,
       })
     );
-    expect(applyM3U8AdFiltering(shortDiscontinuityPlaylist, analysis)).toContain(
-      'short-1.ts'
+    expect(
+      applyM3U8AdFiltering(shortDiscontinuityPlaylist, analysis)
+    ).toContain('short-1.ts');
+  });
+});
+
+describe('Exp 2B single-pass + master fast-exit + LRU cache', () => {
+  beforeEach(() => {
+    clearM3U8AdAnalysisCache();
+  });
+
+  it('skips master playlists immediately in O(1) without polluting the LRU cache', () => {
+    const master = [
+      '#EXTM3U',
+      '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360',
+      'low/index.m3u8',
+      '#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1920x1080',
+      'high/index.m3u8',
+    ].join('\n');
+
+    const analysis = analyzeM3U8AdCandidates(
+      master,
+      'https://media.example.com/master.m3u8'
     );
+    const observed = observeM3U8AdSignals(
+      master,
+      'https://media.example.com/master.m3u8'
+    );
+
+    expect(analysis.candidates).toEqual([]);
+    expect(analysis.summary.extinfCount).toBe(0);
+    expect(analysis.summary.removedBlocks).toEqual([]);
+    expect(analysis.filteredContent).toBe(master);
+    expect(observed.shouldLog).toBe(false);
+    expect(observed.removedLineCount).toBe(0);
+    expect(getM3U8AdAnalysisCacheStats()).toMatchObject({
+      size: 0,
+      hits: 0,
+      misses: 0,
+    });
+  });
+
+  it('hits LRU cache on repeated analysis and invalidates on content or URL change', () => {
+    const playlistA = [
+      '#EXTM3U',
+      '#EXT-X-TARGETDURATION:10',
+      '#EXTINF:10,',
+      'seg-1.ts',
+      '#EXTINF:10,',
+      'seg-2.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+    const playlistB = playlistA.replace('seg-2.ts', 'seg-3.ts');
+
+    const first = analyzeM3U8AdCandidates(
+      playlistA,
+      'https://media.example.com/ep1/index.m3u8'
+    );
+    const second = analyzeM3U8AdCandidates(
+      playlistA,
+      'https://media.example.com/ep1/index.m3u8'
+    );
+    expect(second).toBe(first);
+    expect(getM3U8AdAnalysisCacheStats()).toMatchObject({
+      size: 1,
+      hits: 1,
+      misses: 1,
+    });
+
+    // Different content invalidates cache entry (new key)
+    const third = analyzeM3U8AdCandidates(
+      playlistB,
+      'https://media.example.com/ep1/index.m3u8'
+    );
+    expect(third).not.toBe(first);
+
+    // Different playlist URL invalidates cache entry
+    const fourth = analyzeM3U8AdCandidates(
+      playlistA,
+      'https://media.example.com/ep2/index.m3u8'
+    );
+    expect(fourth).not.toBe(first);
+    expect(getM3U8AdAnalysisCacheStats()).toMatchObject({
+      size: 3,
+      hits: 1,
+      misses: 3,
+    });
+  });
+
+  it('keeps LRU cache bounded at maxEntries', () => {
+    const { maxEntries } = getM3U8AdAnalysisCacheStats();
+    for (let i = 0; i < maxEntries + 10; i += 1) {
+      const playlist = `#EXTM3U\n#EXTINF:10,\nseg-${i}.ts\n#EXT-X-ENDLIST`;
+      analyzeM3U8AdCandidates(
+        playlist,
+        `https://media.example.com/ep-${i}/index.m3u8`
+      );
+    }
+
+    expect(getM3U8AdAnalysisCacheStats().size).toBe(maxEntries);
+  });
+
+  it('keeps filteredContent lazy by default and supports opt-in eager assembly', () => {
+    const input = [
+      '#EXTM3U',
+      '#EXT-X-TARGETDURATION:10',
+      '#EXTINF:10,',
+      'main-1.ts',
+      '#EXT-X-CUE-OUT:20',
+      '#EXTINF:10,',
+      'ad-1.ts',
+      '#EXT-X-CUE-IN',
+      '#EXTINF:10,',
+      'main-2.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+
+    const lazy = analyzeM3U8AdCandidates(
+      input,
+      'https://media.example.com/show/index.m3u8'
+    );
+    const descriptor = Object.getOwnPropertyDescriptor(lazy, 'filteredContent');
+    expect(typeof descriptor?.get).toBe('function');
+    expect(lazy.candidates).toHaveLength(1);
+    expect(lazy.removedLineCount).toBe(0);
+
+    // Reading filteredContent lazily produces the exact filtered output
+    expect(applyM3U8AdFiltering(input, lazy)).not.toContain('ad-1.ts');
+
+    // Opt-in eager assembly populates exact removedLineCount & filteredLineCount
+    const eager = analyzeM3U8AdCandidates(
+      input,
+      'https://media.example.com/show/index.m3u8',
+      { includeFilteredContent: true }
+    );
+    expect(eager.removedLineCount).toBeGreaterThan(0);
+    expect(eager.summary.filteredLineCount).toBeLessThan(
+      eager.summary.totalLines
+    );
+    expect(eager.filteredContent).not.toContain('ad-1.ts');
+  });
+
+  it('handles many unmatched CUE-OUT lines in linear time without removing valid content', () => {
+    const lines = ['#EXTM3U', '#EXT-X-TARGETDURATION:10'];
+    for (let i = 0; i < 300; i += 1) {
+      lines.push('#EXT-X-CUE-OUT:10', '#EXTINF:10,', `seg-${i}.ts`);
+    }
+    lines.push('#EXT-X-ENDLIST');
+    const input = lines.join('\r\n');
+
+    const filtered = filterAdsFromM3U8(
+      input,
+      'https://media.example.com/live/index.m3u8'
+    );
+    expect(filtered).toContain('seg-0.ts');
+    expect(filtered).toContain('seg-299.ts');
   });
 });

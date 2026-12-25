@@ -304,6 +304,26 @@ describe('buildSourceSelectionScores', () => {
       scores.get('short-1')?.score || 0
     );
   });
+
+  it('treats sparse empty or whitespace-only episode URLs as missing', () => {
+    const [sparse, valid] = [
+      createSource('sparse', '1', ['https://example.com/1.m3u8', '   ', '']),
+      createSource('valid', '2', [
+        'https://example.com/1.m3u8',
+        'https://example.com/2.m3u8',
+      ]),
+    ];
+
+    const scores = buildSourceSelectionScores({
+      sources: [sparse, valid],
+      currentEpisodeIndex: 1,
+    });
+
+    expect(scores.get('sparse-1')?.reason).toBe('不包含当前集');
+    expect(scores.get('valid-2')?.score).toBeGreaterThan(
+      scores.get('sparse-1')?.score || 0
+    );
+  });
 });
 
 it('does not reward a metadata-only browser probe or skew other ping scores', () => {

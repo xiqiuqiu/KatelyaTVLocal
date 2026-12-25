@@ -2,6 +2,7 @@ import { getOptionalRequestContext } from '@cloudflare/next-on-pages';
 import { NextResponse } from 'next/server';
 
 import { addCorsHeaders, handleOptionsRequest } from '@/lib/cors';
+import { episodeMediaKey } from '@/lib/episode-media-key';
 import {
   type SourceProbeOptions,
   probeSourcePlaybackWithCache,
@@ -30,7 +31,8 @@ const SOURCE_PREFERENCE_CONCURRENCY = 6;
  * cache.match + 上游 fetch + cache.put，再加嵌套分片。同一请求只实时探测前 6 条。
  */
 const MAX_LIVE_PROBES_PER_REQUEST = 6;
-const MAX_RANKED_AVAILABILITY_CHECKS = 2;
+const INITIAL_RANKED_AVAILABILITY_CHECKS = 2;
+const MAX_RANKED_AVAILABILITY_CHECKS = 4;
 // Leave 200 ms for request/response overhead within the page's 3 s budget.
 const STARTUP_PROBE_DEADLINE_MS = 2800;
 const FRESH_PROBE_METRICS_LIMIT = 8;
@@ -140,18 +142,24 @@ export async function OPTIONS() {
   return handleOptionsRequest();
 }
 
+interface LiveProbeSessionState {
+  probedByMediaKey: Map<string, Promise<SourcePreferenceResult | null>>;
+  upstreamProbes: number;
+}
+
 async function probeSourcesLive(
   sources: SourcePreferenceRequest['sources'],
   origin: string,
-  startup?: Pick<SourceProbeOptions, 'signal' | 'waitUntil'>
+  startup?: Pick<SourceProbeOptions, 'signal' | 'waitUntil'>,
+  state: LiveProbeSessionState = {
+    probedByMediaKey: new Map(),
+    upstreamProbes: 0,
+  }
 ): Promise<{
   results: SourcePreferenceResult[];
   upstreamProbes: number;
 }> {
-  const probedByEpisodeUrl = new Map<
-    string,
-    Promise<SourcePreferenceResult | null>
-  >();
+  const { probedByMediaKey } = state;
   const completed: SourcePreferenceResult[] = [];
   let foundDirect: (() => void) | undefined;
   const firstDirect =
@@ -159,7 +167,6 @@ async function probeSourcesLive(
     new Promise<void>((resolve) => {
       foundDirect = resolve;
     });
-  let upstreamProbes = 0;
   const probe = async (
     source: SourcePreferenceRequest['sources'][number]
   ): Promise<SourcePreferenceResult | null> => {
@@ -181,7 +188,8 @@ async function probeSourcesLive(
       };
     }
 
-    const shared = probedByEpisodeUrl.get(source.episodeUrl);
+    const mediaKey = episodeMediaKey(source.episodeUrl);
+    const shared = probedByMediaKey.get(mediaKey);
     if (shared) {
       const sharedResult = await shared;
       return sharedResult
@@ -196,13 +204,13 @@ async function probeSourcesLive(
         resolveProbe = resolve;
       }
     );
-    probedByEpisodeUrl.set(source.episodeUrl, probePromise);
+    probedByMediaKey.set(mediaKey, probePromise);
 
     const reserveUpstreamProbe = () => {
-      if (upstreamProbes >= MAX_LIVE_PROBES_PER_REQUEST) {
+      if (state.upstreamProbes >= MAX_LIVE_PROBES_PER_REQUEST) {
         return false;
       }
-      upstreamProbes += 1;
+      state.upstreamProbes += 1;
       return true;
     };
     const upstreamProbeReserved = reserveUpstreamProbe();
@@ -214,7 +222,7 @@ async function probeSourcesLive(
         probeResult = null;
       } else if (cached) {
         if (upstreamProbeReserved) {
-          upstreamProbes -= 1;
+          state.upstreamProbes -= 1;
         }
         probeResult = {
           sourceKey: source.sourceKey,
@@ -267,13 +275,13 @@ async function probeSourcesLive(
       startup.signal,
       undefined
     );
-    return { results: completed.slice(), upstreamProbes };
+    return { results: completed.slice(), upstreamProbes: state.upstreamProbes };
   }
   return {
     results: (await probed).filter(
       (result): result is SourcePreferenceResult => result !== null
     ),
-    upstreamProbes,
+    upstreamProbes: state.upstreamProbes,
   };
 }
 
@@ -504,7 +512,8 @@ async function buildSourcePreferenceResponse(
   const missingSources = payload.sources.filter(
     (source) => source.sourceKey && !rankedByKey.has(source.sourceKey)
   );
-  const rankedCandidateUrls = new Set<string>();
+  const primaryRankedMediaKeys = new Set<string>();
+  const fallbackRankedMediaKeys = new Set<string>();
   if (payload.checkRankedAvailability !== false) {
     for (const source of payload.sources
       .filter(
@@ -515,30 +524,84 @@ async function buildSourcePreferenceResponse(
           (rankedByKey.get(b.sourceKey)?.rankScore ?? 0) -
           (rankedByKey.get(a.sourceKey)?.rankScore ?? 0)
       )) {
-      if (source.episodeUrl) rankedCandidateUrls.add(source.episodeUrl);
-      if (rankedCandidateUrls.size >= MAX_RANKED_AVAILABILITY_CHECKS) break;
+      if (!source.episodeUrl) continue;
+      const mediaKey = episodeMediaKey(source.episodeUrl);
+      if (
+        primaryRankedMediaKeys.has(mediaKey) ||
+        fallbackRankedMediaKeys.has(mediaKey)
+      ) {
+        continue;
+      }
+      if (primaryRankedMediaKeys.size < INITIAL_RANKED_AVAILABILITY_CHECKS) {
+        primaryRankedMediaKeys.add(mediaKey);
+      } else if (
+        primaryRankedMediaKeys.size + fallbackRankedMediaKeys.size <
+        MAX_RANKED_AVAILABILITY_CHECKS
+      ) {
+        fallbackRankedMediaKeys.add(mediaKey);
+      } else {
+        break;
+      }
     }
   }
   const rankedCandidates = payload.sources.filter(
     (source) =>
       source.episodeUrl &&
-      rankedCandidateUrls.has(source.episodeUrl) &&
+      primaryRankedMediaKeys.has(episodeMediaKey(source.episodeUrl)) &&
+      rankedByKey.has(source.sourceKey)
+  );
+  const fallbackRankedCandidates = payload.sources.filter(
+    (source) =>
+      source.episodeUrl &&
+      fallbackRankedMediaKeys.has(episodeMediaKey(source.episodeUrl)) &&
       rankedByKey.has(source.sourceKey)
   );
   const allowLiveProbeFallback =
     payload.allowLiveProbeFallback ?? runtime.fallbackToLive;
+  const startupProbeOptions = startup
+    ? {
+        signal: startup.signal,
+        waitUntil: (work: Promise<unknown>) => context?.ctx?.waitUntil?.(work),
+      }
+    : undefined;
+  const probeState: LiveProbeSessionState = {
+    probedByMediaKey: new Map(),
+    upstreamProbes: 0,
+  };
   const liveProbe =
     allowLiveProbeFallback && !startup?.signal.aborted
       ? await probeSourcesLive(
           [...rankedCandidates, ...missingSources],
           origin,
-          startup && {
-            signal: startup.signal,
-            waitUntil: (work) => context?.ctx?.waitUntil?.(work),
-          }
+          startupProbeOptions,
+          probeState
         )
       : { results: [], upstreamProbes: 0 };
-  const liveResults = liveProbe.results;
+  let liveResults = liveProbe.results;
+  let totalUpstreamProbes = liveProbe.upstreamProbes;
+
+  // When top-2 ranked checks fail to find a playable direct source, check up
+  // to 2 more distinct ranked media keys (total 4) within the remaining budget
+  // so warm-cache Episode 2+ doesn't collapse to all `unknown`.
+  const hasDirectLiveResult = liveResults.some(
+    (result) => result.kind === 'direct'
+  );
+  if (
+    allowLiveProbeFallback &&
+    !hasDirectLiveResult &&
+    fallbackRankedCandidates.length > 0 &&
+    !startup?.signal.aborted &&
+    probeState.upstreamProbes < MAX_LIVE_PROBES_PER_REQUEST
+  ) {
+    const fallbackProbe = await probeSourcesLive(
+      fallbackRankedCandidates,
+      origin,
+      startupProbeOptions,
+      probeState
+    );
+    liveResults = [...liveResults, ...fallbackProbe.results];
+    totalUpstreamProbes = fallbackProbe.upstreamProbes;
+  }
 
   const resultMap = new Map<string, SourcePreferenceResult>();
   rankedResults.forEach((result) => {
@@ -570,7 +633,7 @@ async function buildSourcePreferenceResponse(
       env: rankingEnv,
       origin,
       now: Date.now(),
-      upstreamProbesUsed: liveProbe.upstreamProbes,
+      upstreamProbesUsed: totalUpstreamProbes,
     });
 
     freshMetricResults.forEach((result) => {

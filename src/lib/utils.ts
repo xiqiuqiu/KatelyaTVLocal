@@ -579,9 +579,32 @@ function getSourceProbeRequestUrls(originalUrl: string): string[] {
   return Array.from(new Set(urls));
 }
 
+export interface ProbeSourcePlaybackOptions {
+  signal?: AbortSignal;
+}
+
+function createProbeAbortError(message: string): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException(message, 'AbortError');
+  }
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
 export async function probeSourcePlayback(
-  sourceUrl: string
+  sourceUrl: string,
+  options?: AbortSignal | ProbeSourcePlaybackOptions
 ): Promise<SourceProbeResult> {
+  const signal =
+    options && typeof options === 'object' && 'aborted' in options
+      ? options
+      : options?.signal;
+
+  if (signal?.aborted) {
+    throw createProbeAbortError('Source probe cancelled');
+  }
+
   const normalizedUrl = normalizeSourceUrl(sourceUrl);
 
   if (!normalizedUrl) {
@@ -604,10 +627,15 @@ export async function probeSourcePlayback(
   let lastFailureReason = '服务端探测失败';
 
   for (const requestUrl of requestUrls) {
+    if (signal?.aborted) {
+      throw createProbeAbortError('Source probe cancelled');
+    }
+
     try {
       const response = await fetch(requestUrl, {
         method: 'GET',
         cache: 'no-store',
+        ...(signal ? { signal } : {}),
       });
 
       const payload = (await response.json().catch(() => null)) as
@@ -637,6 +665,12 @@ export async function probeSourcePlayback(
         domain: payload.domain ?? extractSourceDomain(normalizedUrl),
       };
     } catch (error) {
+      if (
+        signal?.aborted ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        throw error;
+      }
       lastFailureReason =
         error instanceof Error ? error.message : '服务端探测失败';
     }
@@ -808,10 +842,12 @@ export function markBrowserSpeedUnmeasured(
 
 // Short HLS segments may only contribute a few tens of KiB each.
 const MIN_SPEED_SAMPLE_BYTES = 16 * 1024;
+const MIN_SINGLE_SAMPLE_BYTES = 48 * 1024;
 const MIN_SPEED_TOTAL_BYTES = 64 * 1024;
 const MIN_SPEED_SAMPLE_TIME_MS = 50;
 const REQUIRED_SPEED_SAMPLES = 2;
 const MAX_SPEED_SAMPLE_ATTEMPTS = 3;
+const SOFT_WATCHDOG_INTERVAL_MS = 100;
 
 /** Use a dedicated HLS instance so playback can keep its normal cache. */
 export function getVideoResolutionFromM3u8(
@@ -825,8 +861,7 @@ export function getVideoResolutionFromM3u8(
 ): Promise<SourceVideoInfo> {
   return new Promise((resolve, reject) => {
     const { signal } = options;
-    const abortError = () =>
-      new DOMException('Speed probe cancelled', 'AbortError');
+    const abortError = () => createProbeAbortError('Speed probe cancelled');
     if (signal?.aborted) {
       reject(abortError());
       return;
@@ -834,6 +869,10 @@ export function getVideoResolutionFromM3u8(
     const video = document.createElement('video');
     video.muted = true;
     video.preload = 'metadata';
+    (
+      video as HTMLVideoElement & { disableRemotePlayback?: boolean }
+    ).disableRemotePlayback = true;
+    video.setAttribute('disableRemotePlayback', '');
     const uncachedUrls = new Set<string>();
     let usesUncachedLoader = false;
     const hls = new Hls({
@@ -856,16 +895,24 @@ export function getVideoResolutionFromM3u8(
     let sampleAttempts = 0;
     let sampleBytes = 0;
     let sampleTimeMs = 0;
+    let hasSingleLargeSample = false;
     let pingTime = 0;
     let playbackBitrateBps: number | undefined;
     let settled = false;
     let extending = false;
+    let loadStopped = false;
     const timeoutMs = options.timeoutMs ?? 8000;
     const extension = options.background ? options.extension : undefined;
     const startedAt = performance.now();
+    const softDeadline = startedAt + timeoutMs;
     const hardDeadline = startedAt + (extension?.maxTimeoutMs ?? timeoutMs);
     let timeout: ReturnType<typeof setTimeout>;
 
+    const stopLoadingOnce = () => {
+      if (loadStopped) return;
+      loadStopped = true;
+      hls.stopLoad?.();
+    };
     const cleanup = () => {
       settled = true;
       clearTimeout(timeout);
@@ -881,10 +928,15 @@ export function getVideoResolutionFromM3u8(
     const onAbort = () => fail(abortError());
     signal?.addEventListener('abort', onAbort, { once: true });
     const hasEnoughSamples = () =>
-      sampleCount >= REQUIRED_SPEED_SAMPLES &&
-      sampleBytes >= MIN_SPEED_TOTAL_BYTES;
+      hasSingleLargeSample ||
+      (sampleCount >= REQUIRED_SPEED_SAMPLES &&
+        sampleBytes >= MIN_SPEED_TOTAL_BYTES);
     const finish = () => {
       if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
       const quality = getVideoQualityLabel(video.videoHeight) ?? '未知';
       const speedKbps =
         hasEnoughSamples() && (!extending || Boolean(extension?.canContinue()))
@@ -912,6 +964,11 @@ export function getVideoResolutionFromM3u8(
       resolve(speed ? info : markBrowserSpeedUnmeasured(info));
     };
     const expire = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
       if (hasMetadata) {
         finish();
       } else {
@@ -926,45 +983,93 @@ export function getVideoResolutionFromM3u8(
         );
       }
     };
+    const hasActiveFragmentData = () =>
+      receivedFragmentData ||
+      Boolean(
+        activeFragment &&
+          uncachedUrls.has(activeFragment.url) &&
+          activeFragment.stats.loaded > 0
+      );
     const checkExtension = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
       const remaining = hardDeadline - performance.now();
       if (remaining <= 0 || !extension?.canContinue()) {
         expire();
         return;
       }
-      timeout = setTimeout(checkExtension, Math.min(100, remaining));
+      timeout = setTimeout(
+        checkExtension,
+        Math.min(SOFT_WATCHDOG_INTERVAL_MS, remaining)
+      );
     };
-    timeout = setTimeout(() => {
-      const activeFragmentHasData =
-        activeFragment &&
-        uncachedUrls.has(activeFragment.url) &&
-        activeFragment.stats.loaded > 0;
-      if (extension && (receivedFragmentData || activeFragmentHasData)) {
+    const checkSoftWindow = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
+      const remainingToSoft = softDeadline - performance.now();
+      if (remainingToSoft > 0) {
+        if (hasActiveFragmentData() && extension && !extension.canContinue()) {
+          expire();
+          return;
+        }
+        timeout = setTimeout(
+          checkSoftWindow,
+          Math.min(SOFT_WATCHDOG_INTERVAL_MS, remainingToSoft)
+        );
+        return;
+      }
+      if (extension && hasActiveFragmentData()) {
         extending = true;
         checkExtension();
       } else {
         expire();
       }
-    }, timeoutMs);
+    };
+    if (extension) {
+      timeout = setTimeout(
+        checkSoftWindow,
+        Math.min(SOFT_WATCHDOG_INTERVAL_MS, timeoutMs)
+      );
+    } else {
+      timeout = setTimeout(expire, timeoutMs);
+    }
     const hasFinishedSampling = () =>
       hasEnoughSamples() || sampleAttempts >= MAX_SPEED_SAMPLE_ATTEMPTS;
     video.onerror = () => fail(new Error('Failed to load video metadata'));
     video.onloadedmetadata = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
       hasMetadata = true;
       if (hasFinishedSampling() || !usesUncachedLoader) finish();
     };
 
     hls.on(Hls.Events.MANIFEST_LOADED, (_event, { stats, url }) => {
+      if (settled || signal?.aborted) return;
       if (!uncachedUrls.has(url) && !uncachedUrls.has(m3u8Url)) return;
       pingTime = Math.max(0, stats.loading.first - stats.loading.start);
     });
     hls.on(Hls.Events.FRAG_LOADING, (_event, { frag, part }) => {
+      if (settled || signal?.aborted) return;
       if (frag.type === 'main' && frag.sn !== 'initSegment' && !part) {
         // The fragment loader updates this fragment's stats as the body arrives.
         activeFragment = frag;
       }
     });
     hls.on(Hls.Events.FRAG_LOADED, (_event, { frag, part }) => {
+      if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
       if (frag.type !== 'main' || frag.sn === 'initSegment' || part) return;
       const level = hls.levels[frag.level];
       playbackBitrateBps = level?.averageBitrate || level?.bitrate || undefined;
@@ -981,10 +1086,24 @@ export function getVideoResolutionFromM3u8(
         sampleCount += 1;
         sampleBytes += loaded;
         sampleTimeMs += elapsed;
+        if (loaded >= MIN_SINGLE_SAMPLE_BYTES) {
+          hasSingleLargeSample = true;
+        }
       }
-      if (hasMetadata && hasFinishedSampling()) finish();
+      if (hasFinishedSampling()) {
+        // Stop cache:'no-store' fragment fetches immediately once sampling completes.
+        stopLoadingOnce();
+        if (hasMetadata) {
+          finish();
+        }
+      }
     });
     hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (settled) return;
+      if (signal?.aborted) {
+        fail(abortError());
+        return;
+      }
       if (!data.fatal) return;
       if (hasMetadata) {
         finish();

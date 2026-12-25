@@ -405,4 +405,53 @@ describe('source ranking read', () => {
       results.find((result) => result.sourceKey === 'beta')?.rankScore
     ).toBe(100);
   });
+
+  it('dispatches all three independent D1 queries concurrently via Promise.all', async () => {
+    const resolvers: Array<(value: { results: unknown[] }) => void> = [];
+    const all = jest.fn(
+      () =>
+        new Promise<{ results: unknown[] }>((resolve) => {
+          resolvers.push(resolve);
+        })
+    );
+    const bind = jest.fn().mockReturnValue({ all });
+    const prepare = jest.fn().mockReturnValue({ bind });
+
+    const pending = readLatestSourceRanks(
+      { DB: { prepare } },
+      ['alpha'],
+      '24h',
+      1710000400000
+    );
+
+    // All three queries must be issued before the first one resolves.
+    expect(prepare).toHaveBeenCalledTimes(3);
+    expect(all).toHaveBeenCalledTimes(3);
+    expect(resolvers).toHaveLength(3);
+
+    resolvers[0]({
+      results: [
+        {
+          sourceKey: 'alpha',
+          playbackDomain: 'alpha.example',
+          finalScore: 88,
+          successRate: 95,
+          directRate: 95,
+          proxyRate: 0,
+          unavailableRate: 0,
+          updatedAt: 1710000000000,
+        },
+      ],
+    });
+    resolvers[1]({ results: [] });
+    resolvers[2]({ results: [] });
+
+    await expect(pending).resolves.toEqual([
+      expect.objectContaining({
+        sourceKey: 'alpha',
+        kind: 'direct',
+        rankScore: 88,
+      }),
+    ]);
+  });
 });
