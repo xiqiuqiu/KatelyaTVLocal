@@ -5,6 +5,7 @@ export type {
 export {
   applySameSourceRecoverAction,
   executePlaybackSessionEffects,
+  executeSaveProgressEffects,
 } from './adapter-effects';
 export type {
   PlaybackIntentAuthorityMode,
@@ -22,6 +23,7 @@ export {
   badPointScopeKey,
   isRecoveryInFlightBlockingAdSkip,
   isResumePendingBlockingAdSkip,
+  isSingleSegmentRecoverableFault,
   RECOVERY_R0_SOFT_OBSERVE_MS,
   RECOVERY_R1_MAX_ATTEMPTS,
   RECOVERY_R2_MAX_ATTEMPTS,
@@ -33,6 +35,7 @@ export {
 } from './recovery-authority';
 export {
   createInitialPlaybackSessionState,
+  DEFAULT_SEEK_SETTLED_AD_SKIP_GUARD_MS,
   reducePlaybackSession,
 } from './reducer';
 export type {

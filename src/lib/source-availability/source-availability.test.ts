@@ -9,7 +9,9 @@ import {
   buildSourceAvailabilityList,
   resolveSourceStatusEvidence,
   selectInitialSourceCandidate,
+  selectInitialSourceCandidates,
   selectRecoveryCandidate,
+  selectRecoveryProbeCandidates,
 } from './index';
 
 function createSource(
@@ -652,3 +654,209 @@ it.each([true, false])(
     ).toBe(verified ? 'switch-now' : 'probe-first');
   }
 );
+
+describe('initial candidate episodeMediaKey deduplication', () => {
+  it('skips aliases of CORS-blocked or hard-unavailable URLs and deduplicates by episodeMediaKey', () => {
+    const sources = [
+      createSource('blocked', '1', [
+        'https://cdn.blocked.example/ep1.m3u8?token=old',
+      ]),
+      createSource('blocked-alias', '2', [
+        'http://cdn.blocked.example/ep1.m3u8?token=new',
+      ]),
+      createSource('dup-a', '3', ['https://cdn.good.example/ep1.m3u8?t=1']),
+      createSource('dup-b', '4', ['https://cdn.good.example/ep1.m3u8?t=2']),
+      createSource('other', '5', ['https://cdn.other.example/ep1.m3u8']),
+    ];
+    const statuses = new Map<string, SourceStatus>([
+      [
+        'blocked-1',
+        { kind: 'unavailable', reason: SOURCE_CORS_BLOCKED_REASON },
+      ],
+      ['blocked-alias-2', { kind: 'idle' }],
+      ['dup-a-3', { kind: 'direct' }],
+      ['dup-b-4', { kind: 'direct' }],
+      ['other-5', { kind: 'idle' }],
+    ]);
+
+    const candidates = selectInitialSourceCandidates({
+      sources,
+      currentEpisodeIndex: 0,
+      statuses,
+    });
+
+    expect(candidates.map((item) => item.sourceKey)).toEqual([
+      'dup-a-3',
+      'other-5',
+    ]);
+    expect(
+      selectInitialSourceCandidate({
+        sources,
+        currentEpisodeIndex: 0,
+        statuses,
+      })?.sourceKey
+    ).toBe('dup-a-3');
+  });
+});
+
+describe('authFailedSourceKeys recovery retry', () => {
+  it('allows an alternate source with a different signed token when the previous attempt failed with 401/403', () => {
+    const sources = [
+      createSource('expired', '1', [
+        'https://cdn.signed.example/ep1.m3u8?id=7&token=expired-1',
+      ]),
+      createSource('same-token', '2', [
+        'https://cdn.signed.example/ep1.m3u8?token=expired-1&id=7',
+      ]),
+      createSource('fresh-token', '3', [
+        'https://cdn.signed.example/ep1.m3u8?id=7&token=fresh-2',
+      ]),
+    ];
+    const statuses = new Map<string, SourceStatus>([
+      ['same-token-2', { kind: 'direct' }],
+      ['fresh-token-3', { kind: 'direct' }],
+    ]);
+
+    expect(
+      selectRecoveryCandidate({
+        sources,
+        currentSourceKey: 'expired-1',
+        currentEpisodeIndex: 0,
+        statuses,
+        authFailedSourceKeys: new Set(['expired-1']),
+      })?.sourceKey
+    ).toBe('fresh-token-3');
+
+    // Without authFailedSourceKeys, the tokenized alias stays blocked.
+    expect(
+      selectRecoveryCandidate({
+        sources,
+        currentSourceKey: 'expired-1',
+        currentEpisodeIndex: 0,
+        statuses,
+      })
+    ).toBeNull();
+  });
+});
+
+describe('selectRecoveryProbeCandidates blind-spot fixes', () => {
+  it('does not let probing panel status or soft-unavailable hide viable recovery probe targets', () => {
+    const sources = [
+      createSource('current', '1', ['https://cdn.cur.example/1.m3u8']),
+      createSource('probing-a', '2', ['https://cdn.a.example/1.m3u8']),
+      createSource('soft-fail', '3', ['https://cdn.b.example/1.m3u8']),
+      createSource('hard-fail', '4', ['https://cdn.c.example/1.m3u8']),
+    ];
+    const statuses = new Map<string, SourceStatus>([
+      ['probing-a-2', { kind: 'probing', reason: '检测中' }],
+      [
+        'soft-fail-3',
+        {
+          kind: 'unavailable',
+          reason: '后台测速超时',
+          localConfidence: 'low',
+        },
+      ],
+      ['hard-fail-4', { kind: 'unavailable', reason: '404' }],
+    ]);
+
+    const probes = selectRecoveryProbeCandidates({
+      sources,
+      currentSourceKey: 'current-1',
+      currentEpisodeIndex: 0,
+      statuses,
+    });
+
+    expect(probes.map((p) => p.sourceKey)).toEqual([
+      'probing-a-2',
+      'soft-fail-3',
+    ]);
+  });
+
+  it('still prioritizes unknown sources ahead of probing and soft-unavailable sources', () => {
+    const sources = [
+      createSource('current', '1', ['https://cdn.cur.example/1.m3u8']),
+      createSource('soft-fail', '2', ['https://cdn.a.example/1.m3u8']),
+      createSource('probing', '3', ['https://cdn.b.example/1.m3u8']),
+      createSource('unknown-a', '4', ['https://cdn.c.example/1.m3u8']),
+      createSource('unknown-b', '5', ['https://cdn.d.example/1.m3u8']),
+    ];
+    const statuses = new Map<string, SourceStatus>([
+      ['soft-fail-2', { kind: 'unavailable', localConfidence: 'low' }],
+      ['probing-3', { kind: 'probing' }],
+      ['unknown-a-4', { kind: 'idle' }],
+      ['unknown-b-5', { kind: 'idle' }],
+    ]);
+
+    const probes = selectRecoveryProbeCandidates({
+      sources,
+      currentSourceKey: 'current-1',
+      currentEpisodeIndex: 0,
+      statuses,
+    });
+
+    expect(probes.map((p) => p.sourceKey)).toEqual([
+      'unknown-a-4',
+      'unknown-b-5',
+    ]);
+  });
+});
+
+describe('sessionFailedSourceKeys manualSwitch read model (Decision 5A)', () => {
+  it('tags session-failed lines as retryable instead of silently showing direct and excludes them from autoRecovery', () => {
+    const sources = [
+      createSource('current', '1'),
+      createSource('failed-direct', '2'),
+      createSource('cors-blocked', '3'),
+    ];
+    const statuses = new Map<string, SourceStatus>([
+      ['failed-direct-2', { kind: 'direct', reason: '推荐直连' }],
+      [
+        'cors-blocked-3',
+        { kind: 'unavailable', reason: SOURCE_CORS_BLOCKED_REASON },
+      ],
+    ]);
+
+    const list = buildSourceAvailabilityList({
+      sources,
+      currentSourceKey: 'current-1',
+      currentEpisodeIndex: 0,
+      statuses,
+      sessionFailedSourceKeys: new Set(['failed-direct-2', 'cors-blocked-3']),
+    });
+
+    const failedDirect = list.find(
+      (item) => item.sourceKey === 'failed-direct-2'
+    );
+    expect(failedDirect).toMatchObject({
+      sessionFailed: true,
+      availabilityKind: 'playable',
+      effectiveStatus: { kind: 'playable' },
+      manualSwitch: { mode: 'switch-now' },
+      autoRecovery: { eligible: false },
+    });
+    expect(failedDirect?.effectiveStatus?.kind).not.toBe('direct');
+
+    const corsBlocked = list.find(
+      (item) => item.sourceKey === 'cors-blocked-3'
+    );
+    expect(corsBlocked).toMatchObject({
+      availabilityKind: 'unavailable',
+      manualSwitch: { mode: 'blocked' },
+      autoRecovery: { eligible: false },
+    });
+  });
+
+  it('treats whitespace-only episode entries as missing', () => {
+    const list = buildSourceAvailabilityList({
+      sources: [createSource('sparse', '1', ['   '])],
+      currentEpisodeIndex: 0,
+    });
+
+    expect(list[0]).toMatchObject({
+      availabilityKind: 'episode-missing',
+      episode: { exists: false, url: null },
+      manualSwitch: { mode: 'blocked' },
+    });
+  });
+});

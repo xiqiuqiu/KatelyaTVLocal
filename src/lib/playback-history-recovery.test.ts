@@ -286,4 +286,61 @@ describe('resolvePlaybackHistoryRecovery', () => {
     expect(result.resumeEpisodeIndex).toBe(0);
     expect(result.resumeTime).toBeNull();
   });
+
+  it('reports missingRequestedEpisode for explicit ?episode=N exceeding episodes.length instead of clamping (Decision 5A)', () => {
+    const requested = createSource({
+      episodes: ['https://example.com/1.m3u8', 'https://example.com/2.m3u8'],
+    });
+
+    const result = resolvePlaybackHistoryRecovery({
+      currentSource: 'source-a',
+      currentId: '1',
+      searchResults: [requested],
+      detailResults: [],
+      isFromPlayRecord: false,
+      urlEpisodeIndex: 5,
+      historyRecord: null,
+    });
+
+    expect(result.detail).toBeNull();
+    expect(result.errorKind).toBe('missing-episode');
+    expect(result.missingRequestedEpisode).toBe(true);
+    expect(result.requestedEpisodeIndex).toBe(5);
+    expect(result.resumeEpisodeIndex).toBeNull();
+    expect(result.error).toContain('第 6 集');
+  });
+
+  it('treats sparse whitespace-only episode entries as missing on both history and direct entries', () => {
+    const sparse = createSource({
+      episodes: ['https://example.com/1.m3u8', '   '],
+    });
+    const alternate = createSource({
+      source: 'alternate',
+      id: '2',
+      episodes: ['https://alt.example/1.m3u8', 'https://alt.example/2.m3u8'],
+    });
+
+    const historyRes = resolvePlaybackHistoryRecovery({
+      currentSource: sparse.source,
+      currentId: sparse.id,
+      searchResults: [alternate],
+      detailResults: [sparse],
+      isFromPlayRecord: true,
+      historyRecord: createRecord({ index: 2 }),
+    });
+    expect(historyRes.detail).toBe(alternate);
+    expect(historyRes.fellBackFromHistory).toBe(true);
+
+    const directRes = resolvePlaybackHistoryRecovery({
+      currentSource: sparse.source,
+      currentId: sparse.id,
+      searchResults: [sparse],
+      detailResults: [],
+      isFromPlayRecord: false,
+      urlEpisodeIndex: 1,
+    });
+    expect(directRes.detail).toBeNull();
+    expect(directRes.missingRequestedEpisode).toBe(true);
+    expect(directRes.errorKind).toBe('missing-episode');
+  });
 });

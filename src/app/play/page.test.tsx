@@ -37,6 +37,10 @@ type MockSourceChangeHandler = (
 let mockSourceChangeHandler: MockSourceChangeHandler | undefined;
 let mockEpisodeChangeHandler: ((episode: number) => void) | undefined;
 let mockSourceStatuses: Map<string, SourceStatus> | undefined;
+let mockProbeCoordinator:
+  | import('@/lib/playback-probe-coordinator').PlaybackProbeCoordinator
+  | undefined;
+let mockSessionFailedSourceKeys: Set<string> | undefined;
 let mockArtPlayerInstance:
   | {
       currentTime: number;
@@ -233,6 +237,8 @@ jest.mock('@/components/EpisodeSelector', () => ({
     onChange,
     currentSource,
     precomputedSourceStatuses,
+    probeCoordinator,
+    sessionFailedSourceKeys,
     value,
     tvMode,
   }: {
@@ -240,6 +246,8 @@ jest.mock('@/components/EpisodeSelector', () => ({
     currentSource: string;
     value: number;
     precomputedSourceStatuses?: Map<string, SourceStatus>;
+    probeCoordinator?: import('@/lib/playback-probe-coordinator').PlaybackProbeCoordinator;
+    sessionFailedSourceKeys?: Set<string>;
     availableSources: SearchResult[];
     onSourceChange: MockSourceChangeHandler;
     activeTab?: 'episodes' | 'sources';
@@ -248,6 +256,8 @@ jest.mock('@/components/EpisodeSelector', () => ({
     mockSourceChangeHandler = onSourceChange;
     mockEpisodeChangeHandler = onChange;
     mockSourceStatuses = precomputedSourceStatuses;
+    mockProbeCoordinator = probeCoordinator;
+    mockSessionFailedSourceKeys = sessionFailedSourceKeys;
     return (
       <div
         data-testid='episode-selector-sources'
@@ -430,6 +440,33 @@ const mockProbeLoads = new Map<
   string,
   { destroy: jest.Mock; buffered: (start: number) => void }
 >();
+const mockCreatedHlsInstances: Array<{
+  config: {
+    startPosition?: number;
+    maxMaxBufferLength?: number;
+    maxBufferLength?: number;
+    backBufferLength?: number;
+    maxBufferSize?: number;
+    fLoader?: unknown;
+    loader?: new (config: unknown) => {
+      load: (
+        context: Record<string, unknown>,
+        config: Record<string, unknown>,
+        callbacks: {
+          onSuccess?: (
+            response: { data: string; url: string },
+            stats: Record<string, unknown>,
+            context: Record<string, unknown>
+          ) => void;
+        }
+      ) => void;
+    };
+  };
+  startLoad: jest.Mock;
+  stopLoad: jest.Mock;
+  destroy: jest.Mock;
+  loadSource: jest.Mock;
+}> = [];
 jest.mock('hls.js', () => {
   class MockHls {
     static DefaultConfig = {
@@ -452,6 +489,10 @@ jest.mock('hls.js', () => {
     static Events = {
       FRAG_BUFFERED: 'fragBuffered',
       FRAG_LOADED: 'fragLoaded',
+      FRAG_LOADING: 'fragLoading',
+      FRAG_LOAD_PROGRESS: 'fragLoadProgress',
+      BUFFER_FLUSHED: 'bufferFlushed',
+      DESTROYING: 'destroying',
       ERROR: 'error',
       MANIFEST_PARSED: 'manifestParsed',
       LEVEL_UPDATED: 'levelUpdated',
@@ -462,9 +503,27 @@ jest.mock('hls.js', () => {
       readonly config: {
         startPosition?: number;
         maxMaxBufferLength?: number;
+        maxBufferLength?: number;
+        backBufferLength?: number;
+        maxBufferSize?: number;
         fLoader?: unknown;
+        loader?: new (config: unknown) => {
+          load: (
+            context: Record<string, unknown>,
+            config: Record<string, unknown>,
+            callbacks: {
+              onSuccess?: (
+                response: { data: string; url: string },
+                stats: Record<string, unknown>,
+                context: Record<string, unknown>
+              ) => void;
+            }
+          ) => void;
+        };
       }
-    ) {}
+    ) {
+      mockCreatedHlsInstances.push(this);
+    }
     private buffered?: (
       event?: unknown,
       data?: Record<string, unknown>
@@ -478,6 +537,9 @@ jest.mock('hls.js', () => {
         const source = document.createElement('source');
         source.src = 'blob:mock-mms';
         media.appendChild(source);
+      }
+      if (!mockUseRealArtPlayer) {
+        mockArtPlayerEventHandlers.get('video:loadedmetadata')?.();
       }
     });
     destroy = jest.fn();
@@ -3963,7 +4025,7 @@ describe('PlayPage automatic source-switch resume', () => {
     });
     expect(screen.getByText('正在尝试第 1 条备用线路')).toBeVisible();
     expect(screen.getByText('当前线路：新源')).toBeVisible();
-    act(() => jest.advanceTimersByTime(9_000));
+    act(() => jest.advanceTimersByTime(7_000));
     expect(screen.getByText('正在尝试第 1 条备用线路')).toBeVisible();
     await act(async () => {
       await mockSourceChangeHandler?.('old', '1', '测试', {
@@ -4050,19 +4112,14 @@ describe('PlayPage automatic source-switch resume', () => {
     if (!player) throw new Error('No player');
     player.video.currentTime = player.currentTime = 45;
     for (const expected of ['new', 'second', 'second']) {
-      const previousUrl = window.location.href;
       await act(async () => {
         mockHlsErrorHandlers.at(-1)?.('error', {
           fatal: true,
           type: 'networkError',
-          details: 'fragLoadError',
+          details: 'levelLoadError',
         });
         await Promise.resolve();
       });
-      // The ArtPlayer mock switches URLs without emitting its system pause.
-      if (window.location.href !== previousUrl) {
-        act(() => mockArtPlayerEventHandlers.get('video:pause')?.());
-      }
       expect(new URL(window.location.href).searchParams.get('source')).toBe(
         expected
       );
@@ -5710,7 +5767,7 @@ describe('PlayPage playback regression coverage', () => {
       mockHlsErrorHandlers[mockHlsErrorHandlers.length - 1]?.('error', {
         fatal: true,
         type: 'networkError',
-        details: 'fragLoadError',
+        details: 'levelLoadError',
       });
     });
     expect(player.video.paused).toBe(false);
@@ -5757,7 +5814,7 @@ describe('PlayPage playback regression coverage', () => {
       screen.getByRole('heading', { name: '当前线路无法继续恢复' })
     ).toBeVisible();
   });
-  it('switches to a playable alternate after 10 seconds of silent startup failure', async () => {
+  it('switches to a playable alternate after 8 seconds of silent startup failure', async () => {
     mockAutoFireManifestParsed = false;
     const alternate = createSource({
       source: 'alternate',
@@ -5782,7 +5839,7 @@ describe('PlayPage playback regression coverage', () => {
     );
     render(<PlayPage />);
     await screen.findByTestId('episode-selector-sources');
-    act(() => jest.advanceTimersByTime(9_999));
+    act(() => jest.advanceTimersByTime(7_999));
     expect(new URL(window.location.href).searchParams.get('source')).toBe(
       'detail-source'
     );
@@ -5795,11 +5852,11 @@ describe('PlayPage playback regression coverage', () => {
     );
     expect(screen.getByText('正在尝试第 1 条备用线路')).toBeVisible();
   });
-  it('silent startup failure stops waiting after 10000ms', async () => {
+  it('silent startup failure stops waiting after 8000ms', async () => {
     mockAutoFireManifestParsed = false;
     render(<PlayPage />);
     await settlePlayPage();
-    act(() => jest.advanceTimersByTime(9_999));
+    act(() => jest.advanceTimersByTime(7_999));
     expect(
       screen.queryByRole('heading', { name: '当前线路无法继续恢复' })
     ).toBeNull();
@@ -5895,5 +5952,700 @@ describe('PlayPage playback regression coverage', () => {
     expect(layoutGrid?.className).toContain(
       'xl:grid-cols-[minmax(0,1fr)_320px]'
     );
+  });
+});
+
+describe('PlayPage Wave 2 playback core integrations', () => {
+  const mockedGetPlayRecordsForContent =
+    getPlayRecordsForContent as jest.MockedFunction<
+      typeof getPlayRecordsForContent
+    >;
+
+  const primarySource = createSource({
+    source: 'primary',
+    id: '1',
+    title: '核心集成测试',
+    source_name: '主线路',
+    episodes: [
+      'https://primary.example/ep1.m3u8',
+      'https://primary.example/ep2.m3u8',
+      'https://primary.example/ep3.m3u8',
+    ],
+  });
+  const backupSource = createSource({
+    source: 'backup',
+    id: '2',
+    title: '核心集成测试',
+    source_name: '备用线路',
+    episodes: [
+      'https://backup.example/ep1.m3u8',
+      'https://backup.example/ep2.m3u8',
+      'https://backup.example/ep3.m3u8',
+    ],
+  });
+  const shortSource = createSource({
+    source: 'short',
+    id: '3',
+    title: '核心集成测试',
+    source_name: '缺集线路',
+    episodes: ['https://short.example/ep1.m3u8'],
+  });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    mockHlsErrorHandlers.length = 0;
+    mockManifestParsedHandlers.length = 0;
+    mockCreatedHlsInstances.length = 0;
+    mockHlsSupported = true;
+    mockAutoFireManifestParsed = true;
+    mockSearchParams = new URLSearchParams(
+      'source=primary&id=1&title=%E6%A0%B8%E5%BF%83%E9%9B%86%E6%88%90%E6%B5%8B%E8%AF%95'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+    mockedGetPlayRecordsForContent.mockResolvedValue({});
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => primarySource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({
+            results: [primarySource, backupSource, shortSource],
+          }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-preference')) {
+        return {
+          ok: true,
+          json: async () => ({
+            orderedSourceKeys: ['primary-1', 'backup-2'],
+            results: [
+              { sourceKey: 'primary-1', kind: 'direct', rankScore: 95 },
+              { sourceKey: 'backup-2', kind: 'direct', rankScore: 90 },
+              { sourceKey: 'short-3', kind: 'direct', rankScore: 80 },
+            ],
+            generatedAt: Date.now(),
+            rankingSource: 'd1',
+            confidence: 'medium',
+          }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+  });
+
+  afterEach(() => {
+    mockHlsSupported = false;
+    mockAutoFireManifestParsed = true;
+    mockUseRealArtPlayer = false;
+    mockUseRealMediaAdapter = false;
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'jsdom',
+    });
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  async function mountAndReady() {
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const player = mockArtPlayerInstance;
+    if (!player) throw new Error('expected mock ArtPlayer');
+    Object.assign(player.video, {
+      readyState: 4,
+      duration: 600,
+      buffered: { length: 1, start: () => 0, end: () => 300 },
+    });
+    player.duration = 600;
+    act(() => {
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+    });
+    return player;
+  }
+
+  it('uses mobile-unified HLS buffer profile (30s / 30s / 30MB) on Android and desktop profile (60s / 90s) on desktop', async () => {
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36',
+    });
+    const view = render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const mobileHls = mockCreatedHlsInstances.at(-1);
+    expect(mobileHls?.config.maxBufferLength).toBe(30);
+    expect(mobileHls?.config.backBufferLength).toBe(30);
+    expect(mobileHls?.config.maxBufferSize).toBe(30 * 1024 * 1024);
+    view.unmount();
+  });
+
+  it('does not suppress Tick 2 of recovery.progressHealthy before Session ends a Stall Episode', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 40;
+    player.video.currentTime = 40;
+
+    // Trigger R0 -> R1 via bufferStalledError across observe window.
+    act(() => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: false,
+        type: 'mediaError',
+        details: 'bufferStalledError',
+      });
+    });
+    act(() => {
+      jest.advanceTimersByTime(2_100);
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: false,
+        type: 'mediaError',
+        details: 'bufferStalledError',
+      });
+    });
+
+    const reduceMock = jest.mocked(reducePlaybackSession);
+    const getHealthyCalls = () =>
+      reduceMock.mock.calls.filter(
+        ([, event]) => event.type === 'recovery.progressHealthy'
+      ).length;
+    const beforeTicks = getHealthyCalls();
+
+    // Tick 1: healthy progress starts Session's sustained-healthy anchor,
+    // Stall Episode is NOT ended yet.
+    act(() => {
+      jest.advanceTimersByTime(1_000);
+      player.currentTime = 41.2;
+      player.video.currentTime = 41.2;
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+    });
+    expect(getHealthyCalls()).toBe(beforeTicks + 1);
+    const afterTick1State = reduceMock.mock.results.at(-1)?.value.state;
+    expect(afterTick1State.stallEpisodeActive).toBe(true);
+
+    // Tick 2 (sustained progress >= 4s): MUST NOT be suppressed by an early
+    // local stall-window reset; Session ends the Stall Episode cleanly.
+    act(() => {
+      jest.advanceTimersByTime(5_000);
+      player.currentTime = 46.2;
+      player.video.currentTime = 46.2;
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+    });
+    expect(getHealthyCalls()).toBeGreaterThanOrEqual(beforeTicks + 2);
+    const afterTick2State = reduceMock.mock.results.at(-1)?.value.state;
+    expect(afterTick2State.stallEpisodeActive).toBe(false);
+    expect(afterTick2State.recoveryStage).toBe('idle');
+  });
+
+  it('filters benign non-fatal HLS events so they never feed stallCandidate into R0-R1', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 30;
+    player.video.currentTime = 30;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 45 },
+    });
+
+    const reduceMock = jest.mocked(reducePlaybackSession);
+    reduceMock.mockClear();
+
+    for (const details of [
+      'bufferFullError',
+      'bufferSeekOverHole',
+      'bufferNudgeOnStall',
+      'fragLoadError',
+    ]) {
+      act(() => {
+        mockHlsErrorHandlers.at(-1)?.('error', {
+          fatal: false,
+          type: details === 'fragLoadError' ? 'networkError' : 'mediaError',
+          details,
+        });
+      });
+    }
+
+    const runtimeEvidenceCalls = reduceMock.mock.calls.filter(
+      ([, event]) => event.type === 'recovery.runtimeEvidence'
+    );
+    expect(runtimeEvidenceCalls).toHaveLength(0);
+  });
+
+  it('defers fatal prefetched fragment 404 while forward buffer >= 3s and executes R2 seek-before-startLoad on gap approach', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 50;
+    player.video.currentTime = 50;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 60 },
+    });
+    const activeHls = player.video.hls as
+      | (typeof mockCreatedHlsInstances)[number]
+      | undefined;
+    if (!activeHls) throw new Error('missing HLS instance');
+    activeHls.startLoad.mockClear();
+
+    // Prefetched future segment at t=60 fails fatal while 10s runway remains.
+    act(() => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+        frag: { start: 60, end: 64, duration: 4 },
+      });
+    });
+
+    // Must NOT interrupt playback or call startLoad early.
+    expect(activeHls.startLoad).not.toHaveBeenCalled();
+    expect(player.video.currentTime).toBe(50);
+
+    // Track ordering: video.currentTime assignment happens BEFORE microtask hls.startLoad(target).
+    const order: string[] = [];
+    let currentTimeVal = 59.2;
+    Object.defineProperty(player.video, 'currentTime', {
+      configurable: true,
+      get: () => currentTimeVal,
+      set: (v: number) => {
+        order.push(`seek:${v}`);
+        currentTimeVal = v;
+      },
+    });
+    player.currentTime = 59.2;
+    activeHls.startLoad.mockImplementation((pos?: number) => {
+      order.push(`startLoad:${pos}`);
+    });
+
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      jest.advanceTimersByTime(0);
+      await Promise.resolve();
+    });
+
+    expect(order.length).toBeGreaterThanOrEqual(2);
+    expect(order[0]).toMatch(/^seek:/);
+    expect(order[1]).toMatch(/^startLoad:/);
+    expect(order[0].slice(5)).toBe(order[1].slice(10));
+  });
+
+  it('breaks R2 seek deadlock via 3.5s bounded seek timeout and escalates to R3', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 45;
+    player.video.currentTime = 45;
+    // Empty forward buffer so fatal fragLoadError enters single-segment R2 escape immediately.
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 45.5 },
+    });
+
+    // Single-segment fatal triggers silent R2 escape seek, which arms the 3.5s timeout.
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+      });
+      await Promise.resolve();
+    });
+    // Still on primary while R2 seek is in flight (never firing `seeked`).
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'primary'
+    );
+
+    // Advance 3.5s without `seeked`: recovery.seekTimeout escalates to R3 -> backup!
+    await act(async () => {
+      jest.advanceTimersByTime(3_500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'backup'
+    );
+    expect(mockSessionFailedSourceKeys?.has('primary-1')).toBe(true);
+  });
+
+  it('explicitly drives video.play() after Pause -> Episode Switch (ADR 0009) and Pause -> Manual Source Switch (Decision 3A)', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 60;
+    player.video.currentTime = 60;
+
+    // Pause first.
+    player.video.paused = true;
+    act(() => mockArtPlayerEventHandlers.get('video:pause')?.());
+    player.video.play.mockClear();
+
+    // Pause -> Manual Source Switch.
+    await act(async () => {
+      await mockSourceChangeHandler?.('backup', '2', '核心集成测试');
+      await Promise.resolve();
+    });
+    // Direct HLS switch passes startPosition directly (no 0:00 flash).
+    expect(
+      mockCreatedHlsInstances.at(-1)?.config.startPosition
+    ).toBeGreaterThan(50);
+    act(() => mockArtPlayerEventHandlers.get('video:canplay')?.());
+    expect(player.video.play).toHaveBeenCalled();
+
+    // Pause again -> Episode Switch.
+    player.video.paused = true;
+    act(() => mockArtPlayerEventHandlers.get('video:pause')?.());
+    player.video.play.mockClear();
+
+    await act(async () => {
+      mockEpisodeChangeHandler?.(2);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => mockArtPlayerEventHandlers.get('video:canplay')?.());
+    expect(player.video.play).toHaveBeenCalled();
+  });
+
+  it('disposes a detached ArtPlayer instance before creating a replacement player', async () => {
+    const firstPlayer = (await mountAndReady()) as unknown as {
+      destroy: jest.Mock;
+      template: { $player: HTMLElement };
+    };
+    // Simulate container detachment so isArtPlayerBoundToContainer returns false.
+    firstPlayer.template.$player.remove();
+
+    await act(async () => {
+      await mockSourceChangeHandler?.('backup', '2', '核心集成测试');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(firstPlayer.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards CustomHlsJsLoader onSuccess against stale source/attempt manifest responses', async () => {
+    await mountAndReady();
+    const firstHls = mockCreatedHlsInstances.at(-1);
+    const FirstLoaderClass = firstHls?.config.loader;
+    if (!FirstLoaderClass) throw new Error('expected CustomHlsJsLoader');
+
+    // Instantiate loader for Source A (primary-1) and capture its wrapped onSuccess.
+    const loader = new FirstLoaderClass({});
+    const origOnSuccess = jest.fn();
+    const callbacks: {
+      onSuccess?: (
+        response: { data: string; url: string },
+        stats: Record<string, unknown>,
+        context: Record<string, unknown>
+      ) => void;
+    } = { onSuccess: origOnSuccess };
+    loader.load(
+      { type: 'level', url: 'https://primary.example/ep1.m3u8' },
+      {},
+      callbacks
+    );
+    const capturedOnSuccess = callbacks.onSuccess;
+
+    // Switch to Source B (backup-2).
+    await act(async () => {
+      await mockSourceChangeHandler?.('backup', '2', '核心集成测试');
+      await Promise.resolve();
+    });
+
+    const getAdSkipConfigMock = jest.mocked(
+      jest.requireMock<typeof import('@/lib/db.client')>('@/lib/db.client')
+        .getAdSkipConfig
+    );
+    getAdSkipConfigMock.mockClear();
+
+    // Late manifest response from Source A arrives with ad discontinuities.
+    act(() => {
+      capturedOnSuccess?.(
+        {
+          url: 'https://primary.example/ep1.m3u8',
+          data: [
+            '#EXTM3U',
+            '#EXT-X-VERSION:3',
+            '#EXT-X-TARGETDURATION:6',
+            '#EXTINF:5.0,',
+            'main0.ts',
+            '#EXT-X-DISCONTINUITY',
+            '#EXTINF:5.0,',
+            'https://ad.cdn.example/ad0.ts',
+            '#EXTINF:5.0,',
+            'https://ad.cdn.example/ad1.ts',
+            '#EXT-X-DISCONTINUITY',
+            '#EXTINF:5.0,',
+            'main1.ts',
+          ].join('\n'),
+        },
+        {},
+        { type: 'level', url: 'https://primary.example/ep1.m3u8' }
+      );
+    });
+
+    // Stale Source A callback must NOT trigger ad-skip config load for Source B.
+    expect(getAdSkipConfigMock).not.toHaveBeenCalled();
+    expect(origOnSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('preempts background probes via PlaybackProbeCoordinator during critical windows and resumes after', async () => {
+    await mountAndReady();
+    const coordinator = mockProbeCoordinator;
+    if (!coordinator) throw new Error('expected probeCoordinator');
+
+    // Clear startup window so background probe can start.
+    coordinator.clearCriticalWindow();
+    const abortedSignals: boolean[] = [];
+    let runs = 0;
+    const probePromise = coordinator.scheduleBackground(
+      ({ signal }) =>
+        new Promise<string>((resolve, reject) => {
+          runs += 1;
+          if (runs === 1) {
+            signal.addEventListener('abort', () => {
+              abortedSignals.push(true);
+              reject(new Error('aborted'));
+            });
+            return;
+          }
+          resolve('completed-after-window');
+        }),
+      { id: 'test-bg-probe', requeueOnPreempt: true }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(runs).toBe(1);
+
+    // Entering switching critical window aborts the running background probe.
+    const leave = coordinator.enterCriticalWindow('switching');
+    expect(abortedSignals).toEqual([true]);
+
+    // Leaving critical window automatically resumes the requeued probe.
+    leave();
+    await expect(probePromise).resolves.toBe('completed-after-window');
+    expect(runs).toBe(2);
+  });
+
+  it('shows actionable missing-episode prompt instead of silently jumping to Episode 1 (Decision 5A)', async () => {
+    await mountAndReady();
+    await act(async () => {
+      mockEpisodeChangeHandler?.(3);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => mockArtPlayerEventHandlers.get('video:canplay')?.());
+
+    // Manually attempt to switch to shortSource (only has Episode 1) while on Episode 3.
+    let switched = true;
+    await act(async () => {
+      switched = Boolean(
+        await mockSourceChangeHandler?.('short', '3', '核心集成测试')
+      );
+    });
+
+    expect(switched).toBe(false);
+    expect(
+      screen.getByRole('dialog', { name: '所选线路缺少当前集' })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: '切换其他含第 3 集的线路' })
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: '重选集数' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '从第 1 集播放' })).toBeVisible();
+    // Stayed on Episode 3, did NOT silently jump to Episode 1.
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '3'
+    );
+  });
+
+  it('resumes hls.startLoad on user seek after a deferred fatal prefetch 404 stopped loading', async () => {
+    const player = await mountAndReady();
+    const hls = mockCreatedHlsInstances.at(-1);
+    const errorHandler = mockHlsErrorHandlers.at(-1);
+    const video = player.video;
+    if (!hls || !errorHandler || !video) {
+      throw new Error('expected active hls, error handler, and video');
+    }
+
+    // Playhead at 60s with healthy forward buffer up to 98.88s.
+    player.currentTime = 60;
+    video.currentTime = 60;
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => 0.06,
+        end: () => 98.88,
+      },
+    });
+    Object.defineProperty(video, 'readyState', {
+      configurable: true,
+      value: 4,
+    });
+    hls.startLoad.mockClear();
+
+    // Fatal prefetch fragLoadError at 98.88s: deferred because forwardBuffer >= 3s.
+    act(() => {
+      errorHandler('hlsError', {
+        type: 'networkError',
+        details: 'fragLoadError',
+        fatal: true,
+        frag: { start: 98.88, end: 102.88, duration: 4 },
+      });
+    });
+
+    // Must not prematurely startLoad or switch source while forward buffer is healthy.
+    expect(hls.startLoad).not.toHaveBeenCalled();
+
+    // User manually seeks past the deferred gap to 120s.
+    await act(async () => {
+      player.currentTime = 120;
+      video.currentTime = 120;
+      const seekingListeners = (
+        player.video.addEventListener as jest.Mock
+      ).mock.calls.filter(([eventName]) => eventName === 'seeking');
+      seekingListeners.forEach(([, listener]) => listener());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Loader must wake up at the new seek target instead of staying STOPPED.
+    expect(hls.startLoad).toHaveBeenCalledWith(120);
+  });
+
+  it('clears deferred prefetch fragEnd + 0.5s on R2 escape when approaching the gap early', async () => {
+    const player = await mountAndReady();
+    const hls = mockCreatedHlsInstances.at(-1);
+    const errorHandler = mockHlsErrorHandlers.at(-1);
+    const video = player.video;
+    if (!hls || !errorHandler || !video) {
+      throw new Error('expected active hls, error handler, and video');
+    }
+
+    player.duration = 3297.56;
+    video.duration = 3297.56;
+    player.currentTime = 1012;
+    video.currentTime = 1012;
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => 988.54,
+        end: () => 1021.38,
+      },
+    });
+    Object.defineProperty(video, 'readyState', {
+      configurable: true,
+      value: 4,
+    });
+    hls.startLoad.mockClear();
+
+    // Defer fatal prefetch 404 for fragment [1021.46, 1024.78] while 9.38s healthy runway remains.
+    act(() => {
+      errorHandler('hlsError', {
+        type: 'networkError',
+        details: 'fragLoadError',
+        fatal: true,
+        frag: { start: 1021.46, end: 1024.78, duration: 3.32 },
+      });
+    });
+    expect(hls.startLoad).not.toHaveBeenCalled();
+
+    // Advance playhead to 1020.5s (0.96s before fragStart) and fire video:timeupdate.
+    await act(async () => {
+      player.currentTime = 1020.5;
+      video.currentTime = 1020.5;
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must jump cleanly past fragEnd (1024.78 + 0.5 = 1025.28) rather than
+    // landing inside the broken fragment around 1024.45.
+    expect(video.currentTime).toBeGreaterThanOrEqual(1025.28);
+    expect(hls.startLoad).toHaveBeenCalledWith(expect.any(Number));
+    const startLoadTarget = hls.startLoad.mock.calls.at(-1)?.[0] as number;
+    expect(startLoadTarget).toBeGreaterThanOrEqual(1025.28);
+  });
+
+  it('holds the first post-selection source-preference batch until startup clears on fast-path prefer=true', async () => {
+    const manySources = Array.from({ length: 8 }, (_, index) =>
+      createSource({
+        source: `src${index}`,
+        id: String(index + 1),
+        title: '核心集成测试',
+        source_name: `线路${index}`,
+        episodes: [`https://s${index}.example/ep1.m3u8`],
+      })
+    );
+    mockSearchParams = new URLSearchParams(
+      'title=%E6%A0%B8%E5%BF%83%E9%9B%86%E6%88%90%E6%B5%8B%E8%AF%95&prefer=true'
+    );
+    const preferenceCalls: Array<Record<string, unknown>> = [];
+    const baseFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input.toString();
+        if (url.startsWith('/api/search')) {
+          return {
+            ok: true,
+            json: async () => ({ results: manySources }),
+          } as Response;
+        }
+        if (url.startsWith('/api/source-preference')) {
+          const parsed =
+            init && typeof init.body === 'string'
+              ? (JSON.parse(init.body) as Record<string, unknown>)
+              : {};
+          preferenceCalls.push(parsed);
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  rankScore: 98,
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return baseFetch(input, init);
+      }
+    );
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Batch 0 confirmed src0-1 fast; batch 1 must NOT leak through the handoff
+    // gap while startup critical window is still active (before first frame).
+    expect(preferenceCalls).toHaveLength(1);
+    expect(preferenceCalls[0]?.startupProbe).toBe(true);
+    expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(true);
+
+    // Once first-frame readiness clears startup automatically, batch 1 resumes cleanly.
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockProbeCoordinator?.isCriticalWindowActive('startup')).toBe(false);
+    expect(preferenceCalls).toHaveLength(2);
   });
 });

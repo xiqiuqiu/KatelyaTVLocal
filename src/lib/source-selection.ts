@@ -176,10 +176,11 @@ export function buildSourceSelectionScores({
     const sourceKey = getSourceKey(source);
     const status = statuses.get(sourceKey);
     const info = measured.get(sourceKey);
-    const hasCurrentEpisode =
-      Boolean(source.episodes?.length) &&
-      currentEpisodeIndex >= 0 &&
-      currentEpisodeIndex < source.episodes.length;
+    const episodeUrl =
+      currentEpisodeIndex >= 0
+        ? source.episodes?.[currentEpisodeIndex]?.trim()
+        : '';
+    const hasCurrentEpisode = Boolean(episodeUrl);
 
     let score = getStatusBaseScore(status?.kind);
     const rankScore = includeHistoricalRank

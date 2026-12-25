@@ -19,6 +19,8 @@ interface FetchSourcePreferencesOptions {
   startupProbe?: boolean;
   /** Called with the merged results so far after each successful batch. */
   onBatch?: (response: SourcePreferenceResponse) => void;
+  /** Optional gate invoked before each batch (e.g. defer background batches during critical playback windows). */
+  waitBeforeBatch?: (batchIndex: number, signal?: AbortSignal) => Promise<void>;
 }
 
 function getStatusPriority(kind: SourcePreferenceResult['kind']): number {
@@ -117,9 +119,19 @@ export async function fetchSourcePreferencesInBatches(
     };
   };
 
-  for (let start = 0; start < sources.length; start += batchSize) {
+  for (
+    let start = 0, batchIndex = 0;
+    start < sources.length;
+    start += batchSize, batchIndex += 1
+  ) {
     if (options.signal?.aborted) {
       break;
+    }
+    if (options.waitBeforeBatch) {
+      await options.waitBeforeBatch(batchIndex, options.signal);
+      if (options.signal?.aborted) {
+        break;
+      }
     }
     const batch = sources.slice(start, start + batchSize);
     const hasVerifiedCandidate =

@@ -1,6 +1,7 @@
 import {
   findKnownHlsAdRuleMatch,
   findKnownHlsAdSegmentRuleMatches,
+  KnownHlsAdRuleBlock,
   KnownHlsAdRuleMatch,
   KnownHlsAdRuleSegment,
   KnownHlsAdSegmentRuleMatch,
@@ -11,10 +12,22 @@ const CUE_OUT_TAG = '#EXT-X-CUE-OUT';
 const CUE_IN_TAG = '#EXT-X-CUE-IN';
 const SCTE35_TAG = '#EXT-X-SCTE35';
 const DATERANGE_TAG = '#EXT-X-DATERANGE';
+const STREAM_INF_TAG = '#EXT-X-STREAM-INF';
 const MAX_AUTO_FILTER_AD_DURATION_SECONDS = 180;
 const MAX_AUTO_FILTER_AD_SEGMENTS = 60;
+const MAX_ANALYSIS_CACHE_ENTRIES = 32;
 
 const AD_URL_PATTERNS = [/\/ads?(?:[/_-]|$)/i, /advertisement/i, /commercial/i];
+const DATERANGE_AD_CLASS_RE =
+  /(CLASS|ID)="[^"]*(ad|ads|advert|commercial)[^"]*"/i;
+const DATERANGE_SCTE35_RE = /SCTE35-(OUT|IN)=/i;
+const DATERANGE_X_AD_RE = /X-AD-/i;
+const DATED_MEDIA_PATH_RE =
+  /^\/\d{8}\/[^/]+\/(?:\d+kb|[^/]+)\/hls\/[^/]+\.(?:ts|m4s|mp4)$/i;
+const SAFE_RELATIVE_FILENAME_RE = /^[A-Za-z0-9._~-]+$/;
+const SAFE_ROOT_PATH_RE = /^\/(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]+$/;
+const SAFE_HTTP_URL_RE =
+  /^(https?):\/\/([a-z0-9.-]+)(\/(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]*)$/;
 
 type AdBlockReason =
   | 'cue-marker'
@@ -50,6 +63,15 @@ export type M3U8AdAnalysis = {
   filteredContent: string;
   removedLineCount: number;
 };
+
+export interface M3U8AdAnalysisOptions {
+  /**
+   * When true, eagerly assembles `filteredContent` and computes exact
+   * `removedLineCount` / `summary.filteredLineCount`.
+   * Defaults to false (lazy `filteredContent` getter for the ADR 0004 seek-skip path).
+   */
+  includeFilteredContent?: boolean;
+}
 
 export interface M3U8AdFilteringPolicy {
   minimumConfidence?: M3U8AdCandidateConfidence;
@@ -93,6 +115,50 @@ export type M3U8AdFilterDebugInfo = {
   summary: M3U8AdDebugSummary;
 };
 
+export type M3U8AdAnalysisCacheStats = {
+  size: number;
+  maxEntries: number;
+  hits: number;
+  misses: number;
+};
+
+type BaseUrlContext = {
+  baseUrl: string;
+  origin: string;
+  host: string;
+  pathname: string;
+  baseDir: string;
+};
+
+type CachedOriginPrefix = {
+  origin: string;
+  host: string;
+  dir: string;
+} | null;
+
+type ResolvedMediaUrl = {
+  url: string;
+  host: string | null;
+  pathname: string;
+};
+
+type FastPlaylistBlock = {
+  separatorBefore: string | null;
+  mediaUrls: string[];
+  mediaHosts: string[];
+  singleHost: string | null;
+  hostSet: Set<string> | null;
+  segmentCount: number;
+  durationSeconds: number;
+  segmentDurations: number[];
+  startTimeSeconds: number;
+  endTimeSeconds: number;
+  hasCueMarker: boolean;
+  hasScte35: boolean;
+  hasAdDaterange: boolean;
+  hasKeywordMatch: boolean;
+};
+
 type PlaylistBlock = {
   separatorBefore: string | null;
   lines: string[];
@@ -114,6 +180,85 @@ type PlaylistSegment = KnownHlsAdRuleSegment & {
   urlLineIndex: number;
 };
 
+type AnalysisCacheEntry = {
+  content: string;
+  result: M3U8AdAnalysis;
+};
+
+const analysisCache = new Map<string, AnalysisCacheEntry>();
+let analysisCacheHits = 0;
+let analysisCacheMisses = 0;
+
+export function clearM3U8AdAnalysisCache(): void {
+  analysisCache.clear();
+  analysisCacheHits = 0;
+  analysisCacheMisses = 0;
+}
+
+export function getM3U8AdAnalysisCacheStats(): M3U8AdAnalysisCacheStats {
+  return {
+    size: analysisCache.size,
+    maxEntries: MAX_ANALYSIS_CACHE_ENTRIES,
+    hits: analysisCacheHits,
+    misses: analysisCacheMisses,
+  };
+}
+
+function isMasterPlaylist(content: string): boolean {
+  return content.includes(STREAM_INF_TAG) && !content.includes('#EXTINF');
+}
+
+function createEmptyDebugSummary(
+  totalLines: number,
+  primaryHost: string | null
+): M3U8AdDebugSummary {
+  return {
+    totalLines,
+    filteredLineCount: totalLines,
+    extinfCount: 0,
+    discontinuityCount: 0,
+    cueOutCount: 0,
+    cueInCount: 0,
+    scte35Count: 0,
+    daterangeCount: 0,
+    candidateAdBlocks: 0,
+    cueMarkerBlocks: 0,
+    scte35Blocks: 0,
+    daterangeBlocks: 0,
+    keywordBlocks: 0,
+    alternateHostBlocks: 0,
+    primaryHost,
+    removedBlocks: [],
+  };
+}
+
+function countLinesFast(content: string): number {
+  if (!content) return 0;
+  let count = 1;
+  let pos = 0;
+  let idx = content.indexOf('\n', pos);
+  while (idx !== -1) {
+    count += 1;
+    pos = idx + 1;
+    idx = content.indexOf('\n', pos);
+  }
+  return count;
+}
+
+function hashContent64(str: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  const len = str.length;
+  for (let i = 0; i < len; i += 1) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 function isDiscontinuityLine(line: string): boolean {
   return line === DISCONTINUITY_TAG;
 }
@@ -130,35 +275,167 @@ function isScte35Line(line: string): boolean {
   return line.startsWith(SCTE35_TAG);
 }
 
+function isAdDaterangeFast(trimmedLine: string): boolean {
+  return (
+    DATERANGE_AD_CLASS_RE.test(trimmedLine) ||
+    DATERANGE_SCTE35_RE.test(trimmedLine) ||
+    DATERANGE_X_AD_RE.test(trimmedLine)
+  );
+}
+
 function isAdDaterangeLine(line: string): boolean {
   if (!line.startsWith(DATERANGE_TAG)) {
     return false;
   }
 
-  return (
-    /(CLASS|ID)="[^"]*(ad|ads|advert|commercial)[^"]*"/i.test(line) ||
-    /SCTE35-(OUT|IN)=/i.test(line) ||
-    /X-AD-/i.test(line)
-  );
+  return isAdDaterangeFast(line);
 }
 
-function parseExtinfDuration(line: string): number {
-  const match = line.match(/^#EXTINF:([\d.]+)/);
-  if (!match) return 0;
-
-  const duration = Number.parseFloat(match[1]);
+function parseExtinfDurationFast(trimmedLine: string): number {
+  const raw = trimmedLine.slice(8);
+  const commaIdx = raw.indexOf(',');
+  const numStr = commaIdx >= 0 ? raw.slice(0, commaIdx) : raw;
+  let end = 0;
+  while (end < numStr.length) {
+    const c = numStr.charCodeAt(end);
+    if ((c >= 48 && c <= 57) || c === 46) {
+      end += 1;
+    } else {
+      break;
+    }
+  }
+  if (end === 0) return 0;
+  const duration = Number.parseFloat(numStr.slice(0, end));
   return Number.isFinite(duration) ? duration : 0;
 }
 
-function resolveMediaUrl(input: string, baseUrl?: string): string {
-  if (!input) return input;
+function hasAdUrlKeyword(url: string): boolean {
+  for (let i = 0; i < AD_URL_PATTERNS.length; i += 1) {
+    if (AD_URL_PATTERNS[i].test(url)) return true;
+  }
+  return false;
+}
 
+function parseBaseUrlContext(baseUrl?: string): BaseUrlContext | null {
+  if (!baseUrl) return null;
   try {
-    return baseUrl
-      ? new URL(input, baseUrl).toString()
-      : new URL(input).toString();
+    const u = new URL(baseUrl);
+    const pathname = u.pathname;
+    const baseDir = pathname.slice(0, pathname.lastIndexOf('/') + 1);
+    return {
+      baseUrl,
+      origin: u.origin,
+      host: u.hostname.toLowerCase(),
+      pathname,
+      baseDir,
+    };
   } catch {
-    return input;
+    return null;
+  }
+}
+
+function resolveUrlFast(
+  raw: string,
+  baseCtx: BaseUrlContext | null,
+  hostOriginCache: Map<string, CachedOriginPrefix>
+): ResolvedMediaUrl {
+  if (!raw) {
+    return { url: '', host: null, pathname: '' };
+  }
+
+  // Fast Path 1: Simple relative filename (e.g. `98c1525cd707.ts` or `seg001.ts`)
+  if (
+    baseCtx &&
+    raw.charCodeAt(0) !== 47 /* '/' */ &&
+    !raw.includes(':') &&
+    raw !== '.' &&
+    raw !== '..' &&
+    SAFE_RELATIVE_FILENAME_RE.test(raw)
+  ) {
+    const pathname = baseCtx.baseDir + raw;
+    return {
+      url: baseCtx.origin + pathname,
+      host: baseCtx.host,
+      pathname,
+    };
+  }
+
+  // Fast Path 2: Root-relative path without dot-segments
+  if (
+    baseCtx &&
+    raw.charCodeAt(0) === 47 /* '/' */ &&
+    raw.charCodeAt(1) !== 47 &&
+    !raw.includes('/./') &&
+    !raw.includes('/../') &&
+    !raw.endsWith('/.') &&
+    !raw.endsWith('/..') &&
+    SAFE_ROOT_PATH_RE.test(raw)
+  ) {
+    return {
+      url: baseCtx.origin + raw,
+      host: baseCtx.host,
+      pathname: raw,
+    };
+  }
+
+  // Fast Path 3: Lowercase standard http/https URL without port/query/hash/dot-segments
+  if (
+    (raw.startsWith('https://') || raw.startsWith('http://')) &&
+    !raw.includes('/./') &&
+    !raw.includes('/../') &&
+    !raw.endsWith('/.') &&
+    !raw.endsWith('/..')
+  ) {
+    const m = SAFE_HTTP_URL_RE.exec(raw);
+    if (m) {
+      return { url: raw, host: m[2], pathname: m[3] };
+    }
+  }
+
+  // Prefix cache for repeated absolute URLs with query strings or uppercase hosts
+  const lastSlash = raw.lastIndexOf('/');
+  if (
+    lastSlash > 8 &&
+    (raw.startsWith('https://') || raw.startsWith('http://'))
+  ) {
+    const prefix = raw.slice(0, lastSlash + 1);
+    const tail = raw.slice(lastSlash + 1);
+    if (SAFE_RELATIVE_FILENAME_RE.test(tail) && tail !== '.' && tail !== '..') {
+      let cached = hostOriginCache.get(prefix);
+      if (cached === undefined) {
+        try {
+          const u = new URL(prefix);
+          cached = {
+            origin: u.origin,
+            host: u.hostname.toLowerCase(),
+            dir: u.pathname,
+          };
+        } catch {
+          cached = null;
+        }
+        hostOriginCache.set(prefix, cached);
+      }
+      if (cached) {
+        const pathname = cached.dir + tail;
+        return {
+          url: cached.origin + pathname,
+          host: cached.host,
+          pathname,
+        };
+      }
+    }
+  }
+
+  // Exact fallback to standard `new URL()`
+  try {
+    const u = baseCtx ? new URL(raw, baseCtx.baseUrl) : new URL(raw);
+    return {
+      url: u.toString(),
+      host: u.hostname.toLowerCase(),
+      pathname: u.pathname,
+    };
+  } catch {
+    return { url: raw, host: null, pathname: '' };
   }
 }
 
@@ -171,16 +448,18 @@ function extractHost(input: string): string | null {
 }
 
 function getPrimaryHost(
-  blocks: PlaylistBlock[],
+  blocks: Array<{ mediaHosts: string[] }>,
   baseUrl?: string
 ): string | null {
   const counts = new Map<string, number>();
 
-  blocks.forEach((block) => {
-    block.mediaHosts.forEach((host) => {
+  for (let i = 0; i < blocks.length; i += 1) {
+    const hosts = blocks[i].mediaHosts;
+    for (let j = 0; j < hosts.length; j += 1) {
+      const host = hosts[j];
       counts.set(host, (counts.get(host) || 0) + 1);
-    });
-  });
+    }
+  }
 
   if (!counts.size && baseUrl) {
     return extractHost(baseUrl);
@@ -219,6 +498,16 @@ function findAdjacentDiscontinuityIndex(
   return null;
 }
 
+function findNextCueInIndex(lines: string[], startIndex: number): number {
+  for (let index = startIndex; index < lines.length; index += 1) {
+    if (isCueInLine(lines[index].trim())) {
+      return index;
+    }
+  }
+
+  return -1;
+}
+
 function findNextDiscontinuityIndex(
   lines: string[],
   startIndex: number
@@ -233,21 +522,30 @@ function findNextDiscontinuityIndex(
 }
 
 function removeCueMarkedRanges(lines: string[]): string[] {
-  const removeLine = new Array(lines.length).fill(false);
+  const removeLine = new Array<boolean>(lines.length).fill(false);
+  let noMoreCueIn = false;
+  let noMoreDiscontinuity = false;
 
   for (let index = 0; index < lines.length; index += 1) {
     if (!isCueOutLine(lines[index].trim())) {
       continue;
     }
 
-    const cueInIndex = lines.findIndex(
-      (line, candidateIndex) =>
-        candidateIndex > index && isCueInLine(line.trim())
-    );
-    const endIndex =
-      cueInIndex >= 0
-        ? cueInIndex
-        : findNextDiscontinuityIndex(lines, index + 1);
+    let cueInIndex = -1;
+    if (!noMoreCueIn) {
+      cueInIndex = findNextCueInIndex(lines, index + 1);
+      if (cueInIndex < 0) {
+        noMoreCueIn = true;
+      }
+    }
+
+    let endIndex: number | null = cueInIndex >= 0 ? cueInIndex : null;
+    if (endIndex == null && !noMoreDiscontinuity) {
+      endIndex = findNextDiscontinuityIndex(lines, index + 1);
+      if (endIndex == null) {
+        noMoreDiscontinuity = true;
+      }
+    }
 
     if (endIndex == null) {
       continue;
@@ -272,38 +570,92 @@ function removeCueMarkedRanges(lines: string[]): string[] {
   return lines.filter((_line, index) => !removeLine[index]);
 }
 
+function createEmptyFastBlock(
+  separatorBefore: string | null,
+  startTimeSeconds: number
+): FastPlaylistBlock {
+  return {
+    separatorBefore,
+    mediaUrls: [],
+    mediaHosts: [],
+    singleHost: null,
+    hostSet: null,
+    segmentCount: 0,
+    durationSeconds: 0,
+    segmentDurations: [],
+    startTimeSeconds,
+    endTimeSeconds: startTimeSeconds,
+    hasCueMarker: false,
+    hasScte35: false,
+    hasAdDaterange: false,
+    hasKeywordMatch: false,
+  };
+}
+
+function addFastBlockHost(block: FastPlaylistBlock, host: string | null): void {
+  if (!host) return;
+  if (block.singleHost === null) {
+    block.singleHost = host;
+    block.mediaHosts.push(host);
+    return;
+  }
+  if (block.singleHost === host) return;
+  if (!block.hostSet) {
+    block.hostSet = new Set([block.singleHost]);
+  }
+  if (!block.hostSet.has(host)) {
+    block.hostSet.add(host);
+    block.mediaHosts.push(host);
+  }
+}
+
 function buildBlock(
   lines: string[],
   separatorBefore: string | null,
   startTimeSeconds: number,
-  baseUrl?: string
+  baseCtx: BaseUrlContext | null,
+  hostOriginCache: Map<string, CachedOriginPrefix>
 ): PlaylistBlock {
   let segmentCount = 0;
   let durationSeconds = 0;
   const segmentDurations: number[] = [];
+  const mediaUrls: string[] = [];
+  const mediaHosts: string[] = [];
+  const hostSet = new Set<string>();
+  let hasCueMarker = false;
+  let hasScte35 = false;
+  let hasAdDaterange = false;
+  let hasKeywordMatch = false;
 
-  lines.forEach((line) => {
-    const trimmedLine = line.trim();
-    if (trimmedLine.startsWith('#EXTINF:')) {
-      const duration = parseExtinfDuration(trimmedLine);
-      segmentCount += 1;
-      durationSeconds += duration;
-      segmentDurations.push(duration);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmedLine = lines[i].trim();
+    if (!trimmedLine) continue;
+
+    if (trimmedLine.charCodeAt(0) === 35 /* '#' */) {
+      if (trimmedLine.startsWith('#EXTINF:')) {
+        const duration = parseExtinfDurationFast(trimmedLine);
+        segmentCount += 1;
+        durationSeconds += duration;
+        segmentDurations.push(duration);
+      } else if (isCueOutLine(trimmedLine)) {
+        hasCueMarker = true;
+      } else if (isScte35Line(trimmedLine)) {
+        hasScte35 = true;
+      } else if (isAdDaterangeLine(trimmedLine)) {
+        hasAdDaterange = true;
+      }
+    } else {
+      const resolved = resolveUrlFast(trimmedLine, baseCtx, hostOriginCache);
+      mediaUrls.push(resolved.url);
+      if (resolved.host && !hostSet.has(resolved.host)) {
+        hostSet.add(resolved.host);
+        mediaHosts.push(resolved.host);
+      }
+      if (!hasKeywordMatch && hasAdUrlKeyword(resolved.url)) {
+        hasKeywordMatch = true;
+      }
     }
-  });
-
-  const mediaUrls = lines
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'))
-    .map((line) => resolveMediaUrl(line, baseUrl));
-
-  const mediaHosts = Array.from(
-    new Set(
-      mediaUrls
-        .map((url) => extractHost(url))
-        .filter((host): host is string => Boolean(host))
-    )
-  );
+  }
 
   return {
     separatorBefore,
@@ -315,26 +667,24 @@ function buildBlock(
     segmentDurations,
     startTimeSeconds,
     endTimeSeconds: startTimeSeconds + durationSeconds,
-    hasCueMarker: lines.some((line) => {
-      const trimmedLine = line.trim();
-      return isCueOutLine(trimmedLine);
-    }),
-    hasScte35: lines.some((line) => isScte35Line(line.trim())),
-    hasAdDaterange: lines.some((line) => isAdDaterangeLine(line.trim())),
-    hasKeywordMatch: mediaUrls.some((url) =>
-      AD_URL_PATTERNS.some((pattern) => pattern.test(url))
-    ),
+    hasCueMarker,
+    hasScte35,
+    hasAdDaterange,
+    hasKeywordMatch,
   };
 }
 
 function splitIntoBlocks(lines: string[], baseUrl?: string): PlaylistBlock[] {
+  const baseCtx = parseBaseUrlContext(baseUrl);
+  const hostOriginCache = new Map<string, CachedOriginPrefix>();
   const blocks: PlaylistBlock[] = [];
   let currentLines: string[] = [];
   let separatorBefore: string | null = null;
   let currentStartTimeSeconds = 0;
   let elapsedTimeSeconds = 0;
 
-  lines.forEach((line) => {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const trimmedLine = line.trim();
     if (isDiscontinuityLine(trimmedLine)) {
       blocks.push(
@@ -342,40 +692,41 @@ function splitIntoBlocks(lines: string[], baseUrl?: string): PlaylistBlock[] {
           currentLines,
           separatorBefore,
           currentStartTimeSeconds,
-          baseUrl
+          baseCtx,
+          hostOriginCache
         )
       );
       currentLines = [];
       separatorBefore = line;
       currentStartTimeSeconds = elapsedTimeSeconds;
-      return;
+      continue;
     }
 
     currentLines.push(line);
     if (trimmedLine.startsWith('#EXTINF:')) {
-      elapsedTimeSeconds += parseExtinfDuration(trimmedLine);
+      elapsedTimeSeconds += parseExtinfDurationFast(trimmedLine);
     }
-  });
+  }
 
   blocks.push(
-    buildBlock(currentLines, separatorBefore, currentStartTimeSeconds, baseUrl)
+    buildBlock(
+      currentLines,
+      separatorBefore,
+      currentStartTimeSeconds,
+      baseCtx,
+      hostOriginCache
+    )
   );
 
   return blocks;
-}
-
-function getUrlPathname(input: string): string {
-  try {
-    return new URL(input).pathname;
-  } catch {
-    return '';
-  }
 }
 
 function splitIntoSegments(
   lines: string[],
   baseUrl?: string
 ): PlaylistSegment[] {
+  const baseCtx = parseBaseUrlContext(baseUrl);
+  const hostOriginCache = new Map<string, CachedOriginPrefix>();
   const segments: PlaylistSegment[] = [];
   let elapsedTimeSeconds = 0;
 
@@ -385,9 +736,9 @@ function splitIntoSegments(
       continue;
     }
 
-    const durationSeconds = parseExtinfDuration(trimmedLine);
+    const durationSeconds = parseExtinfDurationFast(trimmedLine);
     const nextLine = lines[index + 1]?.trim() || '';
-    const mediaUrl = resolveMediaUrl(nextLine, baseUrl);
+    const resolved = resolveUrlFast(nextLine, baseCtx, hostOriginCache);
 
     segments.push({
       segmentIndex: segments.length,
@@ -396,9 +747,9 @@ function splitIntoSegments(
       durationSeconds,
       startTimeSeconds: elapsedTimeSeconds,
       endTimeSeconds: elapsedTimeSeconds + durationSeconds,
-      mediaHost: extractHost(mediaUrl),
-      mediaUrl,
-      pathname: getUrlPathname(mediaUrl),
+      mediaHost: resolved.host,
+      mediaUrl: resolved.url,
+      pathname: resolved.pathname,
     });
 
     elapsedTimeSeconds += durationSeconds;
@@ -407,214 +758,165 @@ function splitIntoSegments(
   return segments;
 }
 
-function getKnownSegmentRuleMatches(
-  lines: string[],
-  baseUrl?: string
-): KnownHlsAdSegmentRuleMatch[] {
-  const segments = splitIntoSegments(lines, baseUrl);
-  const knownMatches = findKnownHlsAdSegmentRuleMatches(segments, {
-    baseUrl,
-  });
-  const knownSegmentIndexes = new Set(
-    knownMatches.flatMap((match) => match.segmentIndexes)
-  );
-  const automaticMatches = findAutomaticForeignPathSegmentMatches(
-    segments,
-    baseUrl
-  ).filter((match) =>
-    match.segmentIndexes.every((index) => !knownSegmentIndexes.has(index))
-  );
-
-  return [...knownMatches, ...automaticMatches];
-}
-
-function isDatedMediaPathOutsideBase(
-  pathname: string,
-  baseDirectory: string
-): boolean {
-  return (
-    !pathname.startsWith(baseDirectory) &&
-    /^\/\d{8}\/[^/]+\/(?:\d+kb|[^/]+)\/hls\/[^/]+\.(?:ts|m4s|mp4)$/i.test(
-      pathname
-    )
-  );
-}
-
-function findAutomaticForeignPathSegmentMatches(
+function findAutomaticForeignPathSegmentMatchesFast(
   segments: PlaylistSegment[],
-  baseUrl?: string
+  baseCtx: BaseUrlContext | null
 ): KnownHlsAdSegmentRuleMatch[] {
-  const baseHost = extractHost(baseUrl || '');
-  const baseDirectory = (() => {
-    if (!baseUrl) return null;
-    try {
-      const path = new URL(baseUrl).pathname;
-      return path.slice(0, path.lastIndexOf('/') + 1);
-    } catch {
-      return null;
-    }
-  })();
-
-  if (!baseHost || !baseDirectory) {
+  if (!baseCtx || !baseCtx.host || !baseCtx.baseDir) {
     return [];
   }
 
-  const foreignSegments = segments.filter((segment) => {
-    if (segment.mediaHost !== baseHost) {
-      return false;
-    }
-
-    if (!isDatedMediaPathOutsideBase(segment.pathname, baseDirectory)) {
-      return false;
-    }
-
-    return segment.durationSeconds > 0 && segment.durationSeconds <= 4.5;
-  });
-
-  return groupConsecutivePlaylistSegments(foreignSegments)
-    .filter((group) => {
-      const durationSeconds = group.reduce(
-        (sum, segment) => sum + segment.durationSeconds,
-        0
-      );
-
-      return (
-        group.length >= 6 &&
-        group.length <= 14 &&
-        durationSeconds >= 8 &&
-        durationSeconds <= 35
-      );
-    })
-    .map((group) => ({
-      ruleId: 'auto-foreign-path-short-run-v1',
-      ruleName: '自动识别同域异目录连续短分片',
-      segmentIndexes: group.map((segment) => segment.segmentIndex),
-      segmentCount: group.length,
-      durationSeconds: Number(
-        group
-          .reduce((sum, segment) => sum + segment.durationSeconds, 0)
-          .toFixed(3)
-      ),
-      startTimeSeconds: Number(group[0].startTimeSeconds.toFixed(3)),
-      endTimeSeconds: Number(
-        group[group.length - 1].endTimeSeconds.toFixed(3)
-      ),
-      mediaHosts: Array.from(
-        new Set(
-          group
-            .map((segment) => segment.mediaHost)
-            .filter((host): host is string => Boolean(host))
-        )
-      ),
-      sampleUrls: group.map((segment) => segment.mediaUrl).slice(0, 3),
-    }));
-}
-
-function groupConsecutivePlaylistSegments(
-  segments: PlaylistSegment[]
-): PlaylistSegment[][] {
-  const groups: PlaylistSegment[][] = [];
+  const baseHost = baseCtx.host;
+  const baseDirectory = baseCtx.baseDir;
+  const groups: Array<{ group: PlaylistSegment[]; durationSeconds: number }> =
+    [];
   let currentGroup: PlaylistSegment[] = [];
+  let currentDuration = 0;
 
-  segments.forEach((segment) => {
-    const previousSegment = currentGroup[currentGroup.length - 1];
-    if (
-      previousSegment &&
-      segment.segmentIndex === previousSegment.segmentIndex + 1
-    ) {
-      currentGroup.push(segment);
-      return;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    const matches =
+      seg.mediaHost === baseHost &&
+      seg.durationSeconds > 0 &&
+      seg.durationSeconds <= 4.5 &&
+      !seg.pathname.startsWith(baseDirectory) &&
+      DATED_MEDIA_PATH_RE.test(seg.pathname);
+
+    if (matches) {
+      const prev = currentGroup[currentGroup.length - 1];
+      if (prev && seg.segmentIndex === prev.segmentIndex + 1) {
+        currentGroup.push(seg);
+        currentDuration += seg.durationSeconds;
+      } else {
+        if (currentGroup.length > 0) {
+          groups.push({
+            group: currentGroup,
+            durationSeconds: currentDuration,
+          });
+        }
+        currentGroup = [seg];
+        currentDuration = seg.durationSeconds;
+      }
     }
-
-    if (currentGroup.length > 0) {
-      groups.push(currentGroup);
-    }
-    currentGroup = [segment];
-  });
-
-  if (currentGroup.length > 0) {
-    groups.push(currentGroup);
   }
 
-  return groups;
+  if (currentGroup.length > 0) {
+    groups.push({ group: currentGroup, durationSeconds: currentDuration });
+  }
+
+  const results: KnownHlsAdSegmentRuleMatch[] = [];
+  for (let i = 0; i < groups.length; i += 1) {
+    const { group, durationSeconds } = groups[i];
+    if (
+      group.length >= 6 &&
+      group.length <= 14 &&
+      durationSeconds >= 8 &&
+      durationSeconds <= 35
+    ) {
+      const hostSet = new Set<string>();
+      const sampleUrls: string[] = [];
+      const segmentIndexes = new Array<number>(group.length);
+      for (let j = 0; j < group.length; j += 1) {
+        const seg = group[j];
+        segmentIndexes[j] = seg.segmentIndex;
+        if (seg.mediaHost) hostSet.add(seg.mediaHost);
+        if (j < 3) sampleUrls.push(seg.mediaUrl);
+      }
+      results.push({
+        ruleId: 'auto-foreign-path-short-run-v1',
+        ruleName: '自动识别同域异目录连续短分片',
+        segmentIndexes,
+        segmentCount: group.length,
+        durationSeconds: Number(durationSeconds.toFixed(3)),
+        startTimeSeconds: Number(group[0].startTimeSeconds.toFixed(3)),
+        endTimeSeconds: Number(
+          group[group.length - 1].endTimeSeconds.toFixed(3)
+        ),
+        mediaHosts: Array.from(hostSet),
+        sampleUrls,
+      });
+    }
+  }
+
+  return results;
 }
 
-function createRemovedSegmentRunInfo(
-  match: KnownHlsAdSegmentRuleMatch
-): M3U8RemovedAdBlockInfo {
-  return {
-    reason: 'known-rule',
-    reasons: ['known-rule'],
-    segmentCount: match.segmentCount,
-    durationSeconds: match.durationSeconds,
-    startTimeSeconds: match.startTimeSeconds,
-    endTimeSeconds: match.endTimeSeconds,
-    hosts: match.mediaHosts,
-    sampleUrls: match.sampleUrls,
-    ruleId: match.ruleId,
-    ruleName: match.ruleName,
-  };
+function getKnownSegmentRuleMatchesFromSegments(
+  segments: PlaylistSegment[],
+  baseUrl?: string,
+  baseCtx?: BaseUrlContext | null
+): KnownHlsAdSegmentRuleMatch[] {
+  const knownMatches = findKnownHlsAdSegmentRuleMatches(segments, {
+    baseUrl,
+  });
+  const resolvedBaseCtx =
+    baseCtx !== undefined ? baseCtx : parseBaseUrlContext(baseUrl);
+  let automaticMatches = findAutomaticForeignPathSegmentMatchesFast(
+    segments,
+    resolvedBaseCtx
+  );
+
+  if (knownMatches.length > 0 && automaticMatches.length > 0) {
+    const knownSegmentIndexes = new Set<number>();
+    for (let i = 0; i < knownMatches.length; i += 1) {
+      const indexes = knownMatches[i].segmentIndexes;
+      for (let j = 0; j < indexes.length; j += 1) {
+        knownSegmentIndexes.add(indexes[j]);
+      }
+    }
+    automaticMatches = automaticMatches.filter((match) =>
+      match.segmentIndexes.every((index) => !knownSegmentIndexes.has(index))
+    );
+  }
+
+  if (knownMatches.length === 0) return automaticMatches;
+  if (automaticMatches.length === 0) return knownMatches;
+  return [...knownMatches, ...automaticMatches];
 }
 
 function removeKnownAdSegmentRuns(lines: string[], baseUrl?: string): string[] {
-  const segmentRuleMatches = getKnownSegmentRuleMatches(lines, baseUrl);
+  const segments = splitIntoSegments(lines, baseUrl);
+  const segmentRuleMatches = getKnownSegmentRuleMatchesFromSegments(
+    segments,
+    baseUrl
+  );
   if (segmentRuleMatches.length === 0) {
     return lines;
   }
 
-  const segments = splitIntoSegments(lines, baseUrl);
-  const segmentIndexesToRemove = new Set(
-    segmentRuleMatches.flatMap((match) => match.segmentIndexes)
-  );
-  const lineIndexesToRemove = new Set<number>();
+  const segmentIndexesToRemove = new Set<number>();
+  for (let i = 0; i < segmentRuleMatches.length; i += 1) {
+    const indexes = segmentRuleMatches[i].segmentIndexes;
+    for (let j = 0; j < indexes.length; j += 1) {
+      segmentIndexesToRemove.add(indexes[j]);
+    }
+  }
 
-  segments.forEach((segment) => {
+  const lineIndexesToRemove = new Set<number>();
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
     if (!segmentIndexesToRemove.has(segment.segmentIndex)) {
-      return;
+      continue;
     }
 
     lineIndexesToRemove.add(segment.extinfLineIndex);
     lineIndexesToRemove.add(segment.urlLineIndex);
-  });
+  }
 
   return lines.filter((_line, index) => !lineIndexesToRemove.has(index));
 }
 
-function hasNeighborUsingPrimaryHost(
-  blocks: PlaylistBlock[],
+function getAdBlockReasonsFast(
+  block: Pick<
+    FastPlaylistBlock,
+    | 'mediaHosts'
+    | 'hasCueMarker'
+    | 'hasScte35'
+    | 'hasAdDaterange'
+    | 'hasKeywordMatch'
+  >,
   blockIndex: number,
-  primaryHost: string
-): boolean {
-  return [blocks[blockIndex - 1], blocks[blockIndex + 1]].some((block) =>
-    block?.mediaHosts.includes(primaryHost)
-  );
-}
-
-function isAlternateHostAdBlock(
-  block: PlaylistBlock,
-  blockIndex: number,
-  blocks: PlaylistBlock[],
-  primaryHost: string | null
-): boolean {
-  if (!primaryHost || !block.mediaHosts.length) {
-    return false;
-  }
-
-  const allHostsDifferFromPrimary = block.mediaHosts.every(
-    (host) => host !== primaryHost
-  );
-
-  if (!allHostsDifferFromPrimary) {
-    return false;
-  }
-
-  return hasNeighborUsingPrimaryHost(blocks, blockIndex, primaryHost);
-}
-
-function getAdBlockReasons(
-  block: PlaylistBlock,
-  blockIndex: number,
-  blocks: PlaylistBlock[],
+  blocks: Array<{ mediaHosts: string[] }>,
   primaryHost: string | null,
   knownRuleMatch: KnownHlsAdRuleMatch | null
 ): AdBlockReason[] {
@@ -636,8 +938,24 @@ function getAdBlockReasons(
     reasons.push('url-keyword');
   }
 
-  if (isAlternateHostAdBlock(block, blockIndex, blocks, primaryHost)) {
-    reasons.push('alternate-host');
+  if (primaryHost && block.mediaHosts.length > 0) {
+    let allDiffer = true;
+    for (let i = 0; i < block.mediaHosts.length; i += 1) {
+      if (block.mediaHosts[i] === primaryHost) {
+        allDiffer = false;
+        break;
+      }
+    }
+    if (allDiffer) {
+      const prev = blocks[blockIndex - 1];
+      const next = blocks[blockIndex + 1];
+      if (
+        (prev && prev.mediaHosts.includes(primaryHost)) ||
+        (next && next.mediaHosts.includes(primaryHost))
+      ) {
+        reasons.push('alternate-host');
+      }
+    }
   }
 
   if (knownRuleMatch) {
@@ -654,7 +972,7 @@ function isAdBlock(
   primaryHost: string | null,
   knownRuleMatch: KnownHlsAdRuleMatch | null
 ): boolean {
-  const reasons = getAdBlockReasons(
+  const reasons = getAdBlockReasonsFast(
     block,
     blockIndex,
     blocks,
@@ -674,6 +992,46 @@ function isAdBlock(
     block.durationSeconds <= MAX_AUTO_FILTER_AD_DURATION_SECONDS &&
     block.segmentCount <= MAX_AUTO_FILTER_AD_SEGMENTS
   );
+}
+
+function getKnownRuleMatches(
+  blocks: Array<
+    Pick<
+      FastPlaylistBlock,
+      | 'segmentCount'
+      | 'durationSeconds'
+      | 'startTimeSeconds'
+      | 'endTimeSeconds'
+      | 'mediaHosts'
+      | 'mediaUrls'
+      | 'segmentDurations'
+    >
+  >,
+  baseUrl?: string
+): Array<KnownHlsAdRuleMatch | null> {
+  const ruleBlocks: KnownHlsAdRuleBlock[] = new Array(blocks.length);
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    ruleBlocks[i] = {
+      blockIndex: i,
+      segmentCount: block.segmentCount,
+      durationSeconds: block.durationSeconds,
+      startTimeSeconds: block.startTimeSeconds,
+      endTimeSeconds: block.endTimeSeconds,
+      mediaHosts: block.mediaHosts,
+      mediaUrls: block.mediaUrls,
+      segmentDurations: block.segmentDurations,
+    };
+  }
+
+  const ruleContext = { baseUrl, blocks: ruleBlocks };
+  const matches: Array<KnownHlsAdRuleMatch | null> = new Array(
+    ruleBlocks.length
+  );
+  for (let i = 0; i < ruleBlocks.length; i += 1) {
+    matches[i] = findKnownHlsAdRuleMatch(ruleBlocks[i], ruleContext);
+  }
+  return matches;
 }
 
 function filterDiscontinuityBlocks(
@@ -716,52 +1074,6 @@ function filterDiscontinuityBlocks(
   return filteredLines;
 }
 
-function countLinesByPrefix(lines: string[], prefix: string): number {
-  return lines.filter((line) => line.trim().startsWith(prefix)).length;
-}
-
-function createRemovedBlockInfo(
-  block: PlaylistBlock,
-  reasons: AdBlockReason[],
-  knownRuleMatch: KnownHlsAdRuleMatch | null = null
-): M3U8RemovedAdBlockInfo {
-  return {
-    reason: reasons[0],
-    reasons,
-    segmentCount: block.segmentCount,
-    durationSeconds: Number(block.durationSeconds.toFixed(3)),
-    startTimeSeconds: Number(block.startTimeSeconds.toFixed(3)),
-    endTimeSeconds: Number(block.endTimeSeconds.toFixed(3)),
-    hosts: block.mediaHosts,
-    sampleUrls: block.mediaUrls.slice(0, 3),
-    ruleId: knownRuleMatch?.ruleId,
-    ruleName: knownRuleMatch?.ruleName,
-  };
-}
-
-function getKnownRuleMatches(
-  blocks: PlaylistBlock[],
-  baseUrl?: string
-): Array<KnownHlsAdRuleMatch | null> {
-  const ruleBlocks = blocks.map((block, blockIndex) => ({
-    blockIndex,
-    segmentCount: block.segmentCount,
-    durationSeconds: block.durationSeconds,
-    startTimeSeconds: block.startTimeSeconds,
-    endTimeSeconds: block.endTimeSeconds,
-    mediaHosts: block.mediaHosts,
-    mediaUrls: block.mediaUrls,
-    segmentDurations: block.segmentDurations,
-  }));
-
-  return ruleBlocks.map((block) =>
-    findKnownHlsAdRuleMatch(block, {
-      baseUrl,
-      blocks: ruleBlocks,
-    })
-  );
-}
-
 function shouldLogAdFilterDebug(
   summary: M3U8AdDebugSummary,
   removedLineCount: number
@@ -776,74 +1088,420 @@ function shouldLogAdFilterDebug(
   );
 }
 
+function getCandidateAction(
+  reasons: AdBlockReason[],
+  confidence: M3U8AdCandidateConfidence
+): M3U8AdCandidateAction {
+  if (confidence !== 'high') {
+    return 'observe';
+  }
+
+  if (reasons.length === 1 && reasons[0] === 'short-discontinuity') {
+    return 'observe';
+  }
+
+  return 'filter';
+}
+
+function getBlockCandidateConfidence(
+  reasons: AdBlockReason[]
+): M3U8AdCandidateConfidence {
+  for (let i = 0; i < reasons.length; i += 1) {
+    const reason = reasons[i];
+    if (
+      reason === 'cue-marker' ||
+      reason === 'scte35' ||
+      reason === 'daterange' ||
+      reason === 'alternate-host' ||
+      reason === 'known-rule' ||
+      reason === 'foreign-path'
+    ) {
+      return 'high';
+    }
+  }
+
+  if (reasons.includes('url-keyword')) {
+    return 'medium';
+  }
+
+  return 'low';
+}
+
+function createCandidateFromRemovedBlock(
+  block: M3U8RemovedAdBlockInfo
+): M3U8AdCandidate {
+  const reasons: AdBlockReason[] = block.ruleId?.startsWith('auto-foreign-path')
+    ? Array.from(new Set<AdBlockReason>([...block.reasons, 'foreign-path']))
+    : block.reasons;
+  const confidence = getBlockCandidateConfidence(reasons);
+
+  return {
+    startTimeSeconds: block.startTimeSeconds,
+    endTimeSeconds: block.endTimeSeconds,
+    durationSeconds: block.durationSeconds,
+    segmentIndexes: [],
+    segmentCount: block.segmentCount,
+    reasons,
+    confidence,
+    action: getCandidateAction(reasons, confidence),
+    ruleId: block.ruleId,
+    ruleName: block.ruleName,
+    hosts: block.hosts,
+    sampleUrls: block.sampleUrls,
+  };
+}
+
+function analyzeM3U8SinglePassCore(
+  content: string,
+  baseUrl?: string
+): {
+  candidates: M3U8AdCandidate[];
+  summary: M3U8AdDebugSummary;
+} {
+  const baseCtx = parseBaseUrlContext(baseUrl);
+  if (!content) {
+    return {
+      candidates: [],
+      summary: createEmptyDebugSummary(0, baseCtx?.host ?? null),
+    };
+  }
+
+  if (isMasterPlaylist(content)) {
+    return {
+      candidates: [],
+      summary: createEmptyDebugSummary(0, baseCtx?.host ?? null),
+    };
+  }
+
+  const hostOriginCache = new Map<string, CachedOriginPrefix>();
+
+  let totalLines = 0;
+  let extinfCount = 0;
+  let discontinuityCount = 0;
+  let cueOutCount = 0;
+  let cueInCount = 0;
+  let scte35Count = 0;
+  let daterangeCount = 0;
+
+  const blocks: FastPlaylistBlock[] = [];
+  const segments: PlaylistSegment[] = [];
+  let currentBlock = createEmptyFastBlock(null, 0);
+  let elapsedTimeSeconds = 0;
+
+  let pendingExtinfDuration: number | null = null;
+  let pendingExtinfStartTime = 0;
+  let pendingExtinfLineIndex = -1;
+
+  const len = content.length;
+  let lineStart = 0;
+  let lineIndex = 0;
+  let hasMoreLines = true;
+
+  while (hasMoreLines) {
+    let lineEnd = content.indexOf('\n', lineStart);
+    const isLast = lineEnd === -1;
+    if (isLast) {
+      lineEnd = len;
+      hasMoreLines = false;
+    }
+
+    const rawEnd =
+      lineEnd > lineStart && content.charCodeAt(lineEnd - 1) === 13
+        ? lineEnd - 1
+        : lineEnd;
+    const rawLine = content.slice(lineStart, rawEnd);
+    const trimmedLine = rawLine.trim();
+    totalLines += 1;
+
+    let resolvedFromPending: ResolvedMediaUrl | null = null;
+    if (pendingExtinfDuration !== null) {
+      const res = resolveUrlFast(trimmedLine, baseCtx, hostOriginCache);
+      resolvedFromPending = res;
+      segments.push({
+        segmentIndex: segments.length,
+        extinfLineIndex: pendingExtinfLineIndex,
+        urlLineIndex: lineIndex,
+        durationSeconds: pendingExtinfDuration,
+        startTimeSeconds: pendingExtinfStartTime,
+        endTimeSeconds: pendingExtinfStartTime + pendingExtinfDuration,
+        mediaHost: res.host,
+        mediaUrl: res.url,
+        pathname: res.pathname,
+      });
+      pendingExtinfDuration = null;
+    }
+
+    if (trimmedLine.length > 0) {
+      if (trimmedLine.charCodeAt(0) === 35 /* '#' */) {
+        if (trimmedLine === DISCONTINUITY_TAG) {
+          discontinuityCount += 1;
+          currentBlock.endTimeSeconds =
+            currentBlock.startTimeSeconds + currentBlock.durationSeconds;
+          blocks.push(currentBlock);
+          currentBlock = createEmptyFastBlock(rawLine, elapsedTimeSeconds);
+        } else if (trimmedLine.startsWith('#EXTINF')) {
+          extinfCount += 1;
+          if (trimmedLine.startsWith('#EXTINF:')) {
+            const duration = parseExtinfDurationFast(trimmedLine);
+            currentBlock.segmentCount += 1;
+            currentBlock.durationSeconds += duration;
+            currentBlock.segmentDurations.push(duration);
+            pendingExtinfDuration = duration;
+            pendingExtinfStartTime = elapsedTimeSeconds;
+            pendingExtinfLineIndex = lineIndex;
+            elapsedTimeSeconds += duration;
+          }
+        } else if (trimmedLine.startsWith(CUE_OUT_TAG)) {
+          cueOutCount += 1;
+          currentBlock.hasCueMarker = true;
+        } else if (trimmedLine.startsWith(CUE_IN_TAG)) {
+          cueInCount += 1;
+        } else if (trimmedLine.startsWith(SCTE35_TAG)) {
+          scte35Count += 1;
+          currentBlock.hasScte35 = true;
+        } else if (trimmedLine.startsWith(DATERANGE_TAG)) {
+          daterangeCount += 1;
+          if (isAdDaterangeFast(trimmedLine)) {
+            currentBlock.hasAdDaterange = true;
+          }
+        }
+      } else {
+        const res =
+          resolvedFromPending ??
+          resolveUrlFast(trimmedLine, baseCtx, hostOriginCache);
+        currentBlock.mediaUrls.push(res.url);
+        addFastBlockHost(currentBlock, res.host);
+        if (!currentBlock.hasKeywordMatch && hasAdUrlKeyword(res.url)) {
+          currentBlock.hasKeywordMatch = true;
+        }
+      }
+    }
+
+    if (hasMoreLines) {
+      lineStart = lineEnd + 1;
+      lineIndex += 1;
+    }
+  }
+
+  if (pendingExtinfDuration !== null) {
+    const res = resolveUrlFast('', baseCtx, hostOriginCache);
+    segments.push({
+      segmentIndex: segments.length,
+      extinfLineIndex: pendingExtinfLineIndex,
+      urlLineIndex: lineIndex + 1,
+      durationSeconds: pendingExtinfDuration,
+      startTimeSeconds: pendingExtinfStartTime,
+      endTimeSeconds: pendingExtinfStartTime + pendingExtinfDuration,
+      mediaHost: res.host,
+      mediaUrl: res.url,
+      pathname: res.pathname,
+    });
+  }
+
+  currentBlock.endTimeSeconds =
+    currentBlock.startTimeSeconds + currentBlock.durationSeconds;
+  blocks.push(currentBlock);
+
+  const primaryHost = getPrimaryHost(blocks, baseUrl);
+  const knownRuleMatches = getKnownRuleMatches(blocks, baseUrl);
+
+  const blockRemovedInfos: M3U8RemovedAdBlockInfo[] = [];
+  const lowConfidenceCandidates: M3U8AdCandidate[] = [];
+  let candidateAdBlocks = 0;
+  let cueMarkerBlocks = 0;
+  let scte35Blocks = 0;
+  let daterangeBlocks = 0;
+  let keywordBlocks = 0;
+  let alternateHostBlocks = 0;
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    const knownMatch = knownRuleMatches[i];
+    const reasons = getAdBlockReasonsFast(
+      block,
+      i,
+      blocks,
+      primaryHost,
+      knownMatch
+    );
+
+    if (reasons.length > 0) {
+      candidateAdBlocks += 1;
+      let hasNonKeywordReason = false;
+      for (let r = 0; r < reasons.length; r += 1) {
+        const reason = reasons[r];
+        if (reason === 'cue-marker') cueMarkerBlocks += 1;
+        else if (reason === 'scte35') scte35Blocks += 1;
+        else if (reason === 'daterange') daterangeBlocks += 1;
+        else if (reason === 'url-keyword') keywordBlocks += 1;
+        else if (reason === 'alternate-host') alternateHostBlocks += 1;
+        if (reason !== 'url-keyword') hasNonKeywordReason = true;
+      }
+
+      if (
+        block.segmentCount > 0 &&
+        hasNonKeywordReason &&
+        (knownMatch ||
+          (block.durationSeconds <= MAX_AUTO_FILTER_AD_DURATION_SECONDS &&
+            block.segmentCount <= MAX_AUTO_FILTER_AD_SEGMENTS))
+      ) {
+        blockRemovedInfos.push({
+          reason: reasons[0],
+          reasons,
+          segmentCount: block.segmentCount,
+          durationSeconds: Number(block.durationSeconds.toFixed(3)),
+          startTimeSeconds: Number(block.startTimeSeconds.toFixed(3)),
+          endTimeSeconds: Number(block.endTimeSeconds.toFixed(3)),
+          hosts: block.mediaHosts,
+          sampleUrls: block.mediaUrls.slice(0, 3),
+          ruleId: knownMatch?.ruleId,
+          ruleName: knownMatch?.ruleName,
+        });
+      }
+    } else if (
+      block.separatorBefore &&
+      block.segmentCount > 0 &&
+      block.segmentCount <= 3 &&
+      block.durationSeconds <= 20
+    ) {
+      lowConfidenceCandidates.push({
+        startTimeSeconds: Number(block.startTimeSeconds.toFixed(3)),
+        endTimeSeconds: Number(block.endTimeSeconds.toFixed(3)),
+        durationSeconds: Number(block.durationSeconds.toFixed(3)),
+        segmentIndexes: [],
+        segmentCount: block.segmentCount,
+        reasons: ['short-discontinuity'],
+        confidence: 'low',
+        action: 'observe',
+        hosts: block.mediaHosts,
+        sampleUrls: block.mediaUrls.slice(0, 3),
+      });
+    }
+  }
+
+  const allSegmentMatches = getKnownSegmentRuleMatchesFromSegments(
+    segments,
+    baseUrl,
+    baseCtx
+  );
+
+  const segmentRemovedInfos: M3U8RemovedAdBlockInfo[] = allSegmentMatches.map(
+    (match) => ({
+      reason: 'known-rule',
+      reasons: ['known-rule'],
+      segmentCount: match.segmentCount,
+      durationSeconds: match.durationSeconds,
+      startTimeSeconds: match.startTimeSeconds,
+      endTimeSeconds: match.endTimeSeconds,
+      hosts: match.mediaHosts,
+      sampleUrls: match.sampleUrls,
+      ruleId: match.ruleId,
+      ruleName: match.ruleName,
+    })
+  );
+
+  const removedBlocks = [...blockRemovedInfos, ...segmentRemovedInfos];
+  const candidates = [
+    ...removedBlocks.map(createCandidateFromRemovedBlock),
+    ...lowConfidenceCandidates,
+  ];
+
+  const summary: M3U8AdDebugSummary = {
+    totalLines,
+    filteredLineCount: totalLines,
+    extinfCount,
+    discontinuityCount,
+    cueOutCount,
+    cueInCount,
+    scte35Count,
+    daterangeCount,
+    candidateAdBlocks,
+    cueMarkerBlocks,
+    scte35Blocks,
+    daterangeBlocks,
+    keywordBlocks,
+    alternateHostBlocks,
+    primaryHost,
+    removedBlocks,
+  };
+
+  return { candidates, summary };
+}
+
+function createLazyAnalysis(
+  content: string,
+  baseUrl: string | undefined,
+  candidates: M3U8AdCandidate[],
+  summary: M3U8AdDebugSummary
+): M3U8AdAnalysis {
+  let memoFilteredContent: string | undefined;
+  const hasPotentialRemovals =
+    summary.removedBlocks.length > 0 || summary.cueOutCount > 0;
+
+  return {
+    candidates,
+    summary,
+    get filteredContent(): string {
+      if (memoFilteredContent === undefined) {
+        memoFilteredContent = hasPotentialRemovals
+          ? filterAdsFromM3U8(content, baseUrl)
+          : content;
+      }
+      return memoFilteredContent;
+    },
+    removedLineCount: 0,
+  };
+}
+
+function getCachedOrAnalyzeSinglePass(
+  content: string,
+  baseUrl?: string
+): M3U8AdAnalysis {
+  if (!content || isMasterPlaylist(content)) {
+    const primaryHost = baseUrl ? extractHost(baseUrl) : null;
+    return {
+      candidates: [],
+      summary: createEmptyDebugSummary(0, primaryHost),
+      filteredContent: content,
+      removedLineCount: 0,
+    };
+  }
+
+  const cacheKey = `${baseUrl || ''}\0${content.length}\0${hashContent64(
+    content
+  )}`;
+  const existing = analysisCache.get(cacheKey);
+  if (existing && existing.content === content) {
+    analysisCache.delete(cacheKey);
+    analysisCache.set(cacheKey, existing);
+    analysisCacheHits += 1;
+    return existing.result;
+  }
+
+  analysisCacheMisses += 1;
+  const { candidates, summary } = analyzeM3U8SinglePassCore(content, baseUrl);
+  const result = createLazyAnalysis(content, baseUrl, candidates, summary);
+
+  if (analysisCache.size >= MAX_ANALYSIS_CACHE_ENTRIES) {
+    const oldestKey = analysisCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      analysisCache.delete(oldestKey);
+    }
+  }
+  analysisCache.set(cacheKey, { content, result });
+
+  return result;
+}
+
 export function getM3U8AdDebugSummary(
   content: string,
   baseUrl?: string,
   filteredLineCount?: number
 ): M3U8AdDebugSummary {
-  const lines = content ? content.split(/\r?\n/) : [];
-  const blocks = splitIntoBlocks(lines, baseUrl);
-  const primaryHost = getPrimaryHost(blocks, baseUrl);
-  const knownRuleMatches = getKnownRuleMatches(blocks, baseUrl);
-  const blockReasons = blocks.map((block, blockIndex) =>
-    getAdBlockReasons(
-      block,
-      blockIndex,
-      blocks,
-      primaryHost,
-      knownRuleMatches[blockIndex]
-    )
-  );
-  const blockRemovedInfos = blocks
-    .map((block, blockIndex) => ({
-      block,
-      blockIndex,
-      reasons: blockReasons[blockIndex],
-    }))
-    .filter(
-      ({ block, blockIndex, reasons }) =>
-        block.segmentCount > 0 &&
-        reasons.some((reason) => reason !== 'url-keyword') &&
-        (knownRuleMatches[blockIndex] ||
-          (block.durationSeconds <= MAX_AUTO_FILTER_AD_DURATION_SECONDS &&
-            block.segmentCount <= MAX_AUTO_FILTER_AD_SEGMENTS))
-    )
-    .map(({ block, blockIndex, reasons }) =>
-      createRemovedBlockInfo(block, reasons, knownRuleMatches[blockIndex])
-    );
-  const segmentRemovedInfos = getKnownSegmentRuleMatches(lines, baseUrl).map(
-    createRemovedSegmentRunInfo
-  );
+  const analysis = getCachedOrAnalyzeSinglePass(content, baseUrl);
   return {
-    totalLines: lines.length,
-    filteredLineCount: filteredLineCount ?? lines.length,
-    extinfCount: countLinesByPrefix(lines, '#EXTINF'),
-    discontinuityCount: lines.filter((line) => isDiscontinuityLine(line.trim()))
-      .length,
-    cueOutCount: lines.filter((line) => isCueOutLine(line.trim())).length,
-    cueInCount: lines.filter((line) => isCueInLine(line.trim())).length,
-    scte35Count: lines.filter((line) => isScte35Line(line.trim())).length,
-    daterangeCount: lines.filter((line) =>
-      line.trim().startsWith(DATERANGE_TAG)
-    ).length,
-    candidateAdBlocks: blockReasons.filter((reasons) => reasons.length > 0)
-      .length,
-    cueMarkerBlocks: blockReasons.filter((reasons) =>
-      reasons.includes('cue-marker')
-    ).length,
-    scte35Blocks: blockReasons.filter((reasons) => reasons.includes('scte35'))
-      .length,
-    daterangeBlocks: blockReasons.filter((reasons) =>
-      reasons.includes('daterange')
-    ).length,
-    keywordBlocks: blockReasons.filter((reasons) =>
-      reasons.includes('url-keyword')
-    ).length,
-    alternateHostBlocks: blockReasons.filter((reasons) =>
-      reasons.includes('alternate-host')
-    ).length,
-    primaryHost,
-    removedBlocks: [...blockRemovedInfos, ...segmentRemovedInfos],
+    ...analysis.summary,
+    filteredLineCount: filteredLineCount ?? analysis.summary.totalLines,
   };
 }
 
@@ -852,9 +1510,7 @@ export function getM3U8AdFilterDebugInfo(
   filteredContent: string,
   baseUrl?: string
 ): M3U8AdFilterDebugInfo {
-  const filteredLineCount = filteredContent
-    ? filteredContent.split(/\r?\n/).length
-    : 0;
+  const filteredLineCount = countLinesFast(filteredContent);
   const summary = getM3U8AdDebugSummary(
     originalContent,
     baseUrl,
@@ -873,12 +1529,43 @@ export function observeM3U8AdSignals(
   content: string,
   baseUrl?: string
 ): M3U8AdFilterDebugInfo {
-  const simulatedFilteredContent = filterAdsFromM3U8(content, baseUrl);
-  return getM3U8AdFilterDebugInfo(
-    content,
-    simulatedFilteredContent,
-    baseUrl
+  if (!content || isMasterPlaylist(content)) {
+    const primaryHost = baseUrl ? extractHost(baseUrl) : null;
+    return {
+      shouldLog: false,
+      removedLineCount: 0,
+      summary: createEmptyDebugSummary(0, primaryHost),
+    };
+  }
+
+  const analysis = getCachedOrAnalyzeSinglePass(content, baseUrl);
+  const hasPotentialRemovals =
+    analysis.summary.removedBlocks.length > 0 ||
+    analysis.summary.cueOutCount > 0;
+
+  if (!hasPotentialRemovals) {
+    return {
+      shouldLog: shouldLogAdFilterDebug(analysis.summary, 0),
+      removedLineCount: 0,
+      summary: analysis.summary,
+    };
+  }
+
+  const filteredLineCount = countLinesFast(analysis.filteredContent);
+  const removedLineCount = Math.max(
+    analysis.summary.totalLines - filteredLineCount,
+    0
   );
+  const summary: M3U8AdDebugSummary = {
+    ...analysis.summary,
+    filteredLineCount,
+  };
+
+  return {
+    shouldLog: shouldLogAdFilterDebug(summary, removedLineCount),
+    removedLineCount,
+    summary,
+  };
 }
 
 function formatDurationClock(totalSeconds: number): string {
@@ -941,137 +1628,31 @@ export function formatM3U8AdFilterDebugMessage(
   return `发现 ${debugInfo.summary.removedBlocks.length} 段疑似广告内容：${details}`;
 }
 
-function getCandidateAction(
-  reasons: AdBlockReason[],
-  confidence: M3U8AdCandidateConfidence
-): M3U8AdCandidateAction {
-  if (confidence !== 'high') {
-    return 'observe';
-  }
-
-  if (reasons.length === 1 && reasons[0] === 'short-discontinuity') {
-    return 'observe';
-  }
-
-  return 'filter';
-}
-
-function getBlockCandidateConfidence(
-  reasons: AdBlockReason[]
-): M3U8AdCandidateConfidence {
-  if (
-    reasons.some((reason) =>
-      [
-        'cue-marker',
-        'scte35',
-        'daterange',
-        'alternate-host',
-        'known-rule',
-        'foreign-path',
-      ].includes(reason)
-    )
-  ) {
-    return 'high';
-  }
-
-  if (reasons.includes('url-keyword')) {
-    return 'medium';
-  }
-
-  return 'low';
-}
-
-function createCandidateFromRemovedBlock(
-  block: M3U8RemovedAdBlockInfo
-): M3U8AdCandidate {
-  const reasons: AdBlockReason[] = block.ruleId?.startsWith(
-    'auto-foreign-path'
-  )
-    ? Array.from(new Set<AdBlockReason>([...block.reasons, 'foreign-path']))
-    : block.reasons;
-  const confidence = getBlockCandidateConfidence(reasons);
-
-  return {
-    startTimeSeconds: block.startTimeSeconds,
-    endTimeSeconds: block.endTimeSeconds,
-    durationSeconds: block.durationSeconds,
-    segmentIndexes: [],
-    segmentCount: block.segmentCount,
-    reasons,
-    confidence,
-    action: getCandidateAction(reasons, confidence),
-    ruleId: block.ruleId,
-    ruleName: block.ruleName,
-    hosts: block.hosts,
-    sampleUrls: block.sampleUrls,
-  };
-}
-
-function createLowConfidenceShortBlockCandidates(
-  content: string,
-  baseUrl?: string
-): M3U8AdCandidate[] {
-  const lines = content ? content.split(/\r?\n/) : [];
-  const blocks = splitIntoBlocks(lines, baseUrl);
-  const primaryHost = getPrimaryHost(blocks, baseUrl);
-  const knownRuleMatches = getKnownRuleMatches(blocks, baseUrl);
-
-  const candidates = blocks
-    .map((block, blockIndex) => {
-      const reasons = getAdBlockReasons(
-        block,
-        blockIndex,
-        blocks,
-        primaryHost,
-        knownRuleMatches[blockIndex]
-      );
-
-      if (
-        reasons.length > 0 ||
-        !block.separatorBefore ||
-        block.segmentCount <= 0 ||
-        block.segmentCount > 3 ||
-        block.durationSeconds > 20
-      ) {
-        return null;
-      }
-
-      const candidate: M3U8AdCandidate = {
-        startTimeSeconds: Number(block.startTimeSeconds.toFixed(3)),
-        endTimeSeconds: Number(block.endTimeSeconds.toFixed(3)),
-        durationSeconds: Number(block.durationSeconds.toFixed(3)),
-        segmentIndexes: [] as number[],
-        segmentCount: block.segmentCount,
-        reasons: ['short-discontinuity' as AdBlockReason],
-        confidence: 'low' as M3U8AdCandidateConfidence,
-        action: 'observe' as M3U8AdCandidateAction,
-        hosts: block.mediaHosts,
-        sampleUrls: block.mediaUrls.slice(0, 3),
-      };
-
-      return candidate;
-    })
-    .filter((candidate): candidate is M3U8AdCandidate => Boolean(candidate));
-
-  return candidates;
-}
-
 export function analyzeM3U8AdCandidates(
   content: string,
-  baseUrl?: string
+  baseUrl?: string,
+  options?: M3U8AdAnalysisOptions
 ): M3U8AdAnalysis {
-  const filteredContent = filterAdsFromM3U8(content, baseUrl);
-  const debugInfo = getM3U8AdFilterDebugInfo(content, filteredContent, baseUrl);
-  const candidates = [
-    ...debugInfo.summary.removedBlocks.map(createCandidateFromRemovedBlock),
-    ...createLowConfidenceShortBlockCandidates(content, baseUrl),
-  ];
+  const cached = getCachedOrAnalyzeSinglePass(content, baseUrl);
+  if (!options?.includeFilteredContent) {
+    return cached;
+  }
+
+  const filteredContent = cached.filteredContent;
+  const filteredLineCount = countLinesFast(filteredContent);
+  const removedLineCount = Math.max(
+    cached.summary.totalLines - filteredLineCount,
+    0
+  );
 
   return {
-    candidates,
-    summary: debugInfo.summary,
+    candidates: cached.candidates,
+    summary: {
+      ...cached.summary,
+      filteredLineCount,
+    },
     filteredContent,
-    removedLineCount: debugInfo.removedLineCount,
+    removedLineCount,
   };
 }
 
@@ -1091,8 +1672,8 @@ export function applyM3U8AdFiltering(
 }
 
 export function filterAdsFromM3U8(content: string, baseUrl?: string): string {
-  if (!content) {
-    return '';
+  if (!content || isMasterPlaylist(content)) {
+    return content || '';
   }
 
   const hasSegmentEntries = content.includes('#EXTINF');
@@ -1153,15 +1734,17 @@ export function snapClickToAdStructureBlock(
   if (
     !content ||
     !Number.isFinite(clickTimeSeconds) ||
-    clickTimeSeconds < 0
+    clickTimeSeconds < 0 ||
+    isMasterPlaylist(content)
   ) {
     return null;
   }
 
   const lines = content.split(/\r?\n/);
   const candidates: AdStructureBlockSnap[] = [];
+  const segments = splitIntoSegments(lines, baseUrl);
 
-  getKnownSegmentRuleMatches(lines, baseUrl).forEach((match) => {
+  getKnownSegmentRuleMatchesFromSegments(segments, baseUrl).forEach((match) => {
     if (
       match.endTimeSeconds > match.startTimeSeconds &&
       clickTimeSeconds >= match.startTimeSeconds &&

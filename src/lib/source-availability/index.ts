@@ -1,4 +1,7 @@
-import { episodeMediaKey } from '../episode-media-key';
+import {
+  episodeMediaKey,
+  sharesEpisodeMediaKeyWithDifferentToken,
+} from '../episode-media-key';
 import {
   sortSourcesBySelectionScore,
   SourceSelectionScore,
@@ -58,6 +61,8 @@ export interface SourceAvailabilityItem {
   episode: SourceAvailabilityEpisode;
   manualSwitch: SourceAvailabilityDecision;
   autoRecovery: SourceAutoRecoveryDecision;
+  /** True when the source failed during the current playback session (Decision 5A). */
+  sessionFailed?: boolean;
 }
 
 export interface BuildSourceAvailabilityListInput {
@@ -67,10 +72,23 @@ export interface BuildSourceAvailabilityListInput {
   statuses?: Map<string, SourceStatus>;
   measured?: Map<string, SourceVideoInfo>;
   sourceSelectionScores?: Map<string, SourceSelectionScore>;
+  /**
+   * Sources that failed during the current playback session (Decision 5A).
+   * Non-CORS failures are tagged as retryable (`playable` / `switch-now`)
+   * instead of silently displaying as `'推荐直连'`, and are excluded from
+   * automatic recovery.
+   */
+  sessionFailedSourceKeys?: Set<string>;
 }
 
 export type SelectRecoveryCandidateInput = BuildSourceAvailabilityListInput & {
   attemptedSourceKeys?: Set<string>;
+  /**
+   * Sources whose failure was an HTTP 401/403 auth/token expiry.
+   * When present, an alternate source sharing the same `episodeMediaKey`
+   * with a different signed query token is NOT blocked by this failure.
+   */
+  authFailedSourceKeys?: Set<string>;
   /**
    * When no verified (direct/playable) candidate exists, allow unknown/probing
    * sources that still have the current episode. Used for startup hang / source
@@ -78,6 +96,8 @@ export type SelectRecoveryCandidateInput = BuildSourceAvailabilityListInput & {
    */
   allowUnverifiedFallback?: boolean;
 };
+
+const SESSION_FAILED_RETRY_REASON = '本会话播放失败，可点击重试';
 
 export function resolveSourceStatusEvidence(
   currentStatus: SourceStatus | null | undefined,
@@ -200,8 +220,20 @@ function isSoftUnavailable(status: SourceStatus | undefined): boolean {
 
 function getManualSwitchDecision(
   availabilityKind: AvailabilityKind,
-  status: SourceStatus | undefined
+  status: SourceStatus | undefined,
+  sessionFailed: boolean
 ): SourceAvailabilityDecision {
+  if (
+    sessionFailed &&
+    availabilityKind !== 'current' &&
+    availabilityKind !== 'episode-missing' &&
+    status?.reason !== SOURCE_CORS_BLOCKED_REASON
+  ) {
+    return {
+      mode: 'switch-now',
+      reason: SESSION_FAILED_RETRY_REASON,
+    };
+  }
   if (availabilityKind === 'unavailable' && isSoftUnavailable(status)) {
     return {
       mode: 'probe-first',
@@ -235,8 +267,16 @@ function getManualSwitchDecision(
 function getAutoRecoveryDecision(
   availabilityKind: AvailabilityKind,
   status: SourceStatus | undefined,
-  orderIndex: number
+  orderIndex: number,
+  sessionFailed: boolean
 ): SourceAutoRecoveryDecision {
+  if (sessionFailed) {
+    return {
+      eligible: false,
+      reason: '本会话播放失败，跳过自动恢复',
+      rank: Number.MAX_SAFE_INTEGER,
+    };
+  }
   switch (availabilityKind) {
     case 'direct':
     case 'playable':
@@ -281,6 +321,7 @@ export function buildSourceAvailabilityList({
   statuses = new Map(),
   measured = new Map(),
   sourceSelectionScores = new Map(),
+  sessionFailedSourceKeys,
 }: BuildSourceAvailabilityListInput): SourceAvailabilityItem[] {
   const sortedSources = sortSourcesBySelectionScore(
     sources,
@@ -292,15 +333,32 @@ export function buildSourceAvailabilityList({
   return sortedSources.map((source, orderIndex) => {
     const sourceKey = getSourceIdentityKey(source.source, source.id);
     const measuredInfo = measured.get(sourceKey);
-    const effectiveStatus = getEffectiveStatus(
+    const baseEffectiveStatus = getEffectiveStatus(
       statuses.get(sourceKey),
       measuredInfo
     );
-    const episodeUrl = source.episodes?.[currentEpisodeIndex] || null;
+    const rawEpisodeUrl =
+      currentEpisodeIndex >= 0
+        ? source.episodes?.[currentEpisodeIndex]
+        : undefined;
+    const episodeUrl = rawEpisodeUrl?.trim() ? rawEpisodeUrl : null;
     const episode: SourceAvailabilityEpisode = episodeUrl
       ? { exists: true, url: episodeUrl }
       : { exists: false, url: null, reason: '当前集不可用' };
     const isCurrent = sourceKey === currentSourceKey;
+    const isCorsBlocked =
+      baseEffectiveStatus?.reason === SOURCE_CORS_BLOCKED_REASON;
+    const sessionFailed = Boolean(
+      !isCurrent && episode.exists && sessionFailedSourceKeys?.has(sourceKey)
+    );
+    const effectiveStatus: SourceStatus | undefined =
+      sessionFailed && !isCorsBlocked && baseEffectiveStatus?.kind !== 'probing'
+        ? {
+            ...(baseEffectiveStatus || {}),
+            kind: 'playable',
+            reason: SESSION_FAILED_RETRY_REASON,
+          }
+        : baseEffectiveStatus;
     const availabilityKind = getAvailabilityKind(
       isCurrent,
       episode,
@@ -308,13 +366,20 @@ export function buildSourceAvailabilityList({
     );
     const manualSwitch = getManualSwitchDecision(
       availabilityKind,
-      effectiveStatus
+      effectiveStatus,
+      sessionFailed
     );
     const autoRecovery = getAutoRecoveryDecision(
       availabilityKind,
       effectiveStatus,
-      orderIndex
+      orderIndex,
+      sessionFailed
     );
+    const evidenceKind: AvailabilityEvidenceKind = !episode.exists
+      ? 'episode-missing'
+      : sessionFailed && !isCorsBlocked
+      ? 'probe-failed-but-tryable'
+      : getEvidenceKind(effectiveStatus, measuredInfo);
 
     return {
       source,
@@ -322,28 +387,76 @@ export function buildSourceAvailabilityList({
       isCurrent,
       orderIndex,
       availabilityKind,
-      evidenceKind: episode.exists
-        ? getEvidenceKind(effectiveStatus, measuredInfo)
-        : 'episode-missing',
+      evidenceKind,
       effectiveStatus,
       measured: measuredInfo,
       episode,
       manualSwitch,
       autoRecovery,
+      ...(sessionFailed ? { sessionFailed: true } : {}),
     };
   });
+}
+
+/**
+ * Returns the ranked initial startup candidates deduplicated by `episodeMediaKey`,
+ * excluding aliases of CORS-blocked or unverified aliases of hard-unavailable URLs.
+ */
+export function selectInitialSourceCandidates(
+  input: BuildSourceAvailabilityListInput
+): SourceAvailabilityItem[] {
+  const items = buildSourceAvailabilityList(input);
+  const corsBlockedMediaKeys = new Set<string>();
+  const hardUnavailableMediaKeys = new Set<string>();
+
+  for (const item of items) {
+    if (!item.episode.url) continue;
+    if (item.effectiveStatus?.reason === SOURCE_CORS_BLOCKED_REASON) {
+      corsBlockedMediaKeys.add(episodeMediaKey(item.episode.url));
+    } else if (
+      item.availabilityKind === 'unavailable' &&
+      !isSoftUnavailable(item.effectiveStatus)
+    ) {
+      hardUnavailableMediaKeys.add(episodeMediaKey(item.episode.url));
+    }
+  }
+
+  const seenMediaKeys = new Set<string>();
+  const candidates: SourceAvailabilityItem[] = [];
+
+  for (const item of items) {
+    if (
+      !item.episode.url ||
+      !['direct', 'playable', 'unknown', 'probing'].includes(
+        item.availabilityKind
+      )
+    ) {
+      continue;
+    }
+
+    const mediaKey = episodeMediaKey(item.episode.url);
+    if (corsBlockedMediaKeys.has(mediaKey) || seenMediaKeys.has(mediaKey)) {
+      continue;
+    }
+    if (
+      hardUnavailableMediaKeys.has(mediaKey) &&
+      (item.availabilityKind === 'unknown' ||
+        item.availabilityKind === 'probing')
+    ) {
+      continue;
+    }
+
+    seenMediaKeys.add(mediaKey);
+    candidates.push(item);
+  }
+
+  return candidates;
 }
 
 export function selectInitialSourceCandidate(
   input: BuildSourceAvailabilityListInput
 ): SourceAvailabilityItem | null {
-  return (
-    buildSourceAvailabilityList(input).find((item) =>
-      ['direct', 'playable', 'unknown', 'probing'].includes(
-        item.availabilityKind
-      )
-    ) || null
-  );
+  return selectInitialSourceCandidates(input)[0] || null;
 }
 
 function getEpisodeHost(item: SourceAvailabilityItem): string | null {
@@ -379,6 +492,56 @@ function failedHostTier(
 ): number {
   const host = getEpisodeHost(item);
   return host && failedHosts.has(host) ? 1 : 0;
+}
+
+function buildAttemptedMediaTracker(
+  items: SourceAvailabilityItem[],
+  attempted: Set<string>,
+  authFailed?: Set<string>
+): {
+  isBlocked: (candidateUrl: string) => boolean;
+} {
+  const hardBlockedKeys = new Set<string>();
+  const authFailedUrlsByKey = new Map<string, string[]>();
+
+  for (const item of items) {
+    if (
+      !(item.isCurrent || attempted.has(item.sourceKey)) ||
+      !item.episode.url
+    ) {
+      continue;
+    }
+
+    const mediaKey = episodeMediaKey(item.episode.url);
+    if (authFailed?.has(item.sourceKey)) {
+      const urls = authFailedUrlsByKey.get(mediaKey) ?? [];
+      urls.push(item.episode.url);
+      authFailedUrlsByKey.set(mediaKey, urls);
+    } else {
+      hardBlockedKeys.add(mediaKey);
+    }
+  }
+
+  return {
+    isBlocked(candidateUrl: string): boolean {
+      const mediaKey = episodeMediaKey(candidateUrl);
+      if (hardBlockedKeys.has(mediaKey)) {
+        return true;
+      }
+
+      const failedUrls = authFailedUrlsByKey.get(mediaKey);
+      if (!failedUrls || failedUrls.length === 0) {
+        return false;
+      }
+
+      // Allow retrying an alternate source on the same mediaKey only if it
+      // carries a different signed/volatile token than every 401/403-failed URL.
+      return failedUrls.some(
+        (failedUrl) =>
+          !sharesEpisodeMediaKeyWithDifferentToken(failedUrl, candidateUrl)
+      );
+    },
+  };
 }
 
 function pickAutoRecoveryCandidate(
@@ -433,21 +596,15 @@ function pickUnverifiedStartupFallbackCandidate(
   );
 }
 
-function attemptedMedia(
-  items: SourceAvailabilityItem[],
-  attempted: Set<string>
-) {
-  const used = new Set<string>();
-  for (const item of items) {
-    if ((item.isCurrent || attempted.has(item.sourceKey)) && item.episode.url)
-      used.add(episodeMediaKey(item.episode.url));
-  }
-  return used;
-}
-
 /**
- * Probe only unknown lines. Deduplicate failed/active URLs and spend the
- * second slot on a different host when possible, keeping siblings as fallback.
+ * Pick up to two recovery probe candidates.
+ * - Includes `unknown`, `probing` (background panel probes can be preempted by
+ *   urgent recovery), and `localConfidence: 'low'` soft-unavailable sources as
+ *   a lower-priority fallback tier so neither panel probing nor a soft local
+ *   background failure silently creates a recovery blind spot.
+ * - Deduplicates failed/active media keys while allowing fresh-token retries
+ *   for sources in `authFailedSourceKeys`.
+ * - Spends the second slot on a different host when possible.
  */
 export function selectRecoveryProbeCandidates(
   input: SelectRecoveryCandidateInput
@@ -455,36 +612,69 @@ export function selectRecoveryProbeCandidates(
   const items = buildSourceAvailabilityList(input);
   const attempted = input.attemptedSourceKeys ?? new Set<string>();
   const failedHosts = getFailedHosts(items, attempted);
-  const used = attemptedMedia(items, attempted);
-  for (const item of items) {
-    if (item.availabilityKind === 'probing' && item.episode.url)
-      used.add(episodeMediaKey(item.episode.url));
-  }
-  const candidates = items
+  const mediaTracker = buildAttemptedMediaTracker(
+    items,
+    attempted,
+    input.authFailedSourceKeys
+  );
+
+  const softTier = (item: SourceAvailabilityItem) =>
+    item.availabilityKind === 'unavailable' ? 1 : 0;
+  const probingTieBreak = (item: SourceAvailabilityItem) =>
+    item.availabilityKind === 'unknown' ? 0 : 1;
+
+  const eligible = items
     .filter((item) => {
-      if (item.availabilityKind !== 'unknown' || !item.episode.url)
+      if (
+        item.isCurrent ||
+        attempted.has(item.sourceKey) ||
+        !item.episode.url
+      ) {
         return false;
-      const key = episodeMediaKey(item.episode.url);
-      if (used.has(key)) return false;
-      used.add(key);
-      return true;
+      }
+      const isProbeable =
+        item.availabilityKind === 'unknown' ||
+        item.availabilityKind === 'probing' ||
+        (item.availabilityKind === 'unavailable' &&
+          isSoftUnavailable(item.effectiveStatus));
+      if (!isProbeable) {
+        return false;
+      }
+      return !mediaTracker.isBlocked(item.episode.url);
     })
     .sort(
       (a, b) =>
+        softTier(a) - softTier(b) ||
         failedHostTier(a, failedHosts) - failedHostTier(b, failedHosts) ||
+        probingTieBreak(a) - probingTieBreak(b) ||
         a.orderIndex - b.orderIndex
     );
+
+  const seenMediaKeys = new Set<string>();
+  const candidates: SourceAvailabilityItem[] = [];
+  for (const item of eligible) {
+    if (!item.episode.url) continue;
+    const key = episodeMediaKey(item.episode.url);
+    if (seenMediaKeys.has(key)) continue;
+    seenMediaKeys.add(key);
+    candidates.push(item);
+  }
+
   const first = candidates[0];
   if (!first) return [];
   const second =
     candidates.find(
       (item) =>
-        getEpisodeHost(item) !== getEpisodeHost(first) &&
-        failedHostTier(item, failedHosts) === failedHostTier(first, failedHosts)
+        item !== first &&
+        softTier(item) === softTier(first) &&
+        failedHostTier(item, failedHosts) ===
+          failedHostTier(first, failedHosts) &&
+        getEpisodeHost(item) !== getEpisodeHost(first)
     ) ?? candidates[1];
+
   return (second ? [first, second] : [first]).map((item) => ({
     sourceKey: item.sourceKey,
-    url: item.source.episodes[input.currentEpisodeIndex],
+    url: item.episode.url as string,
   }));
 }
 
@@ -493,13 +683,17 @@ export function selectRecoveryCandidate(
 ): SourceAvailabilityItem | null {
   const attempted = input.attemptedSourceKeys || new Set<string>();
   const items = buildSourceAvailabilityList(input);
-  const used = attemptedMedia(items, attempted);
-  // Keep the failed items for failed-host ranking, exclude only their aliases.
+  const mediaTracker = buildAttemptedMediaTracker(
+    items,
+    attempted,
+    input.authFailedSourceKeys
+  );
+  // Keep the failed items for failed-host ranking, exclude only blocked aliases.
   const distinct = items.filter(
     (item) =>
       item.isCurrent ||
       attempted.has(item.sourceKey) ||
-      (item.episode.url && !used.has(episodeMediaKey(item.episode.url)))
+      (item.episode.url && !mediaTracker.isBlocked(item.episode.url))
   );
   const verified = pickAutoRecoveryCandidate(distinct, attempted);
   if (verified) {

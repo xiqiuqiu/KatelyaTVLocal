@@ -9,6 +9,10 @@ import {
   shouldIgnoreSourceChangeTimeout,
 } from '@/lib/playback-source-switch';
 import {
+  purgeBadPointsOverlappingAdSkipWindow,
+  rememberPlaybackBadPoint,
+} from '@/lib/playback-stuck-escape';
+import {
   selectRecoveryCandidate,
   selectRecoveryProbeCandidates,
 } from '@/lib/source-availability/index';
@@ -25,6 +29,7 @@ import {
   endStallEpisodePreservingBudget,
   isRecoveryInFlightBlockingAdSkip,
   isResumePendingBlockingAdSkip,
+  isSingleSegmentRecoverableFault,
   isStarvationSwitch,
   loadBadPointsForScope,
   persistBadPointsForScope,
@@ -51,6 +56,12 @@ import type {
 const DEFAULT_MANUAL_SEEK_GRACE_MS = 4000;
 const DEFAULT_SEEK_SETTLED_SHORT_GUARD_MS = 4000;
 const DEFAULT_SEEK_SETTLED_LONG_GUARD_MS = 10_000;
+/**
+ * Decision 2A & Exp 3B: dedicated short post-seek guard (0.9s) for Ad Skip
+ * Window re-entry so backward scrubs into short ad windows re-skip promptly
+ * without infinite loops, independent of the 4s/10s recovery guards.
+ */
+export const DEFAULT_SEEK_SETTLED_AD_SKIP_GUARD_MS = 900;
 const DEFAULT_SOURCE_SWITCH_SETTLE_MS = 2000;
 const AD_SKIP_UNDO_DISMISS_MS = 5000;
 /** R3 disclosure bar — heavier / longer-lived than Ad Skip undo (ADR 0007). */
@@ -70,6 +81,7 @@ const STARTUP_MEDIA_EVENTS = new Set<PlaybackSessionEvent['type']>([
   'recovery.switchSkipped',
   'recovery.switchFailed',
   'recovery.effectSettled',
+  'recovery.seekTimeout',
   'recovery.progressHealthy',
 ]);
 
@@ -226,11 +238,10 @@ function planRecoveryProbe(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot
 ): RecoveryProbe | null {
-  if (
-    state.recoveryProbeBatches >= MAX_RECOVERY_PROBE_BATCHES ||
-    state.unverifiedRecoveryAttempts < MAX_UNVERIFIED_RECOVERY_ATTEMPTS
-  )
-    return null;
+  // Decoupled from `unverifiedRecoveryAttempts >= 2`: when verified candidates
+  // are exhausted on soft-stall R3 (where blind switching is disallowed), still
+  // probe unknown lines instead of prematurely exhausting.
+  if (state.recoveryProbeBatches >= MAX_RECOVERY_PROBE_BATCHES) return null;
   const selection = recoverySelection(state);
   const attemptedSourceKeys = new Set(selection.attemptedSourceKeys);
   state.probedRecoverySourceKeys.forEach((key) => attemptedSourceKeys.add(key));
@@ -262,9 +273,10 @@ function createRecoverySwitchEffect(
   if (!selected) {
     return null;
   }
-  const unverifiedRecoveryAttempts = selected.autoRecovery.eligible
-    ? state.unverifiedRecoveryAttempts
-    : state.unverifiedRecoveryAttempts + 1;
+  const isUnverifiedSwitch = !selected.autoRecovery.eligible;
+  const unverifiedRecoveryAttempts = isUnverifiedSwitch
+    ? state.unverifiedRecoveryAttempts + 1
+    : state.unverifiedRecoveryAttempts;
 
   const candidate = selected.source;
   const sourceKey = selected.sourceKey;
@@ -279,6 +291,7 @@ function createRecoverySwitchEffect(
     ...state,
     recoveredSourceKeys: nextRecoveredSourceKeys,
     unverifiedRecoveryAttempts,
+    lastUnverifiedSwitchSourceKey: isUnverifiedSwitch ? sourceKey : null,
   };
 
   return {
@@ -393,6 +406,7 @@ function tryEmitR3(
       ...recovery.state,
       deferredSourceRecovery: null,
       adSkipInFlightWindowKey: cancelled.state.adSkipInFlightWindowKey,
+      recoverableAdSkip: null,
       recoverableAutoSourceSwitch:
         previousSourceKey && previousSourceKey !== recovery.effect.sourceKey
           ? {
@@ -532,9 +546,17 @@ function handleStallCandidate(
 
   state = gateState;
 
+  const singleSegmentR2 =
+    !options.forceR3Evaluation &&
+    !options.starvationSwitch &&
+    isSingleSegmentRecoverableFault(state, snapshot, options.evidence);
+
   if (
     immediateSwitch ||
-    (options.hardFailure && !sameSourceGate && autoSwitchGate)
+    (!singleSegmentR2 &&
+      options.hardFailure &&
+      !sameSourceGate &&
+      autoSwitchGate)
   ) {
     if (!autoSwitchGate) {
       return { state, effects: [] };
@@ -568,6 +590,7 @@ function handleStallCandidate(
     hardFailure: options.hardFailure,
     forceR3Evaluation: options.forceR3Evaluation,
     suppressSkipForward,
+    singleSegmentR2,
   });
 
   if (
@@ -970,7 +993,11 @@ export function reducePlaybackSession(
       const result = tryEmitR3(
         {
           ...finished,
-          recoveryProbeBatches: state.recoveryProbeBatches + 1,
+          // Only count failed probe batches against the batch cap; a batch that
+          // found a working winner must not burn a failed-batch slot.
+          recoveryProbeBatches: validWinner
+            ? state.recoveryProbeBatches
+            : state.recoveryProbeBatches + 1,
           probedRecoverySourceKeys,
           sourceStatuses: statuses,
         },
@@ -1147,12 +1174,16 @@ export function reducePlaybackSession(
       }
 
       // Race: automatic R1/R2/resume seeks can emit browser seeking before the
-      // adapter marks systemSeekInFlight. Never treat that as a user scrub.
+      // adapter marks systemSeekInFlight. Only unconfirmed (omitted) seeking is
+      // ignored during recoveryInFlight; an explicit confirmedUserGesture: true
+      // (UI scrubber drag / keyboard / TV) MUST preempt in-flight recovery and
+      // take over Playback Intent as 'seeking' (ADR 0007 §5 & REVIEW.md #2).
       if (
-        state.recoveryInFlight === 'R1' ||
-        state.recoveryInFlight === 'R2' ||
-        state.recoveryInFlight === 'R3' ||
-        state.recoveryInFlight === 'resume'
+        event.confirmedUserGesture !== true &&
+        (state.recoveryInFlight === 'R1' ||
+          state.recoveryInFlight === 'R2' ||
+          state.recoveryInFlight === 'R3' ||
+          state.recoveryInFlight === 'resume')
       ) {
         return {
           state,
@@ -1168,11 +1199,14 @@ export function reducePlaybackSession(
       }
 
       // The user took control: forget the escape budget so their chosen
-      // position starts fresh (no carried-over ratchet).
+      // position starts fresh (no carried-over ratchet), and clear
+      // lastAdSkipWindowKey so backward scrub into an already-skipped Ad Skip
+      // Window re-detects and re-skips (ADR 0009 Decision #2).
       return withIntentTransition(
         state,
         {
           ...resetEscapeBudget(state),
+          lastAdSkipWindowKey: null,
           playbackIntent: 'seeking',
           resumeIntentAfterSeek:
             state.playbackIntent === 'user-paused' ||
@@ -1215,6 +1249,7 @@ export function reducePlaybackSession(
       return {
         state: {
           ...state,
+          lastAdSkipWindowKey: null,
           playbackIntent: resumeIntent,
           startup:
             state.startup?.status === 'active'
@@ -1228,13 +1263,28 @@ export function reducePlaybackSession(
       };
     }
 
-    case 'user.switchSource':
-      return withIntentTransition(
+    case 'user.switchSource': {
+      const explicitResumeTime =
+        typeof event.resumeTime === 'number' &&
+        Number.isFinite(event.resumeTime) &&
+        event.resumeTime > 0
+          ? event.resumeTime
+          : null;
+      const preservedResumeTime =
+        explicitResumeTime ??
+        (state.recoveryInFlight === 'resume' &&
+        state.recoveryResumeTime != null &&
+        Number.isFinite(state.recoveryResumeTime) &&
+        state.recoveryResumeTime > 0
+          ? state.recoveryResumeTime
+          : null);
+      const switched = withIntentTransition(
         state,
         {
           ...clearAdSkipWindows(clearStallEpisode(state)),
           // A user-picked line starts a fresh blind-try budget.
           unverifiedRecoveryAttempts: 0,
+          lastUnverifiedSwitchSourceKey: null,
           recoveryProbeBatches: 0,
           probedRecoverySourceKeys: new Set(),
           playbackIntent: 'playing',
@@ -1243,10 +1293,20 @@ export function reducePlaybackSession(
           seekSettledAtMs: null,
           sourceSwitchSettledUntilMs:
             event.nowMs + DEFAULT_SOURCE_SWITCH_SETTLE_MS,
-          recoveryInFlight: state.recoveryResumeTime != null ? 'resume' : null,
         },
         'user-switch'
       );
+      if (preservedResumeTime != null) {
+        return {
+          state: {
+            ...setRecoveryResumeTime(switched.state, preservedResumeTime),
+            recoveryInFlight: 'resume',
+          },
+          effects: switched.effects,
+        };
+      }
+      return switched;
+    }
 
     case 'user.switchEpisode': {
       if (event.episodeIndex === state.currentEpisodeIndex) {
@@ -1358,7 +1418,9 @@ export function reducePlaybackSession(
           adSkipWindows: mergedWindows,
           lastAdSkipWindowKey: null,
           adSkipInFlightWindowKey: null,
-          suppressedAdSkipWindowKeys: new Set(),
+          // Keep explicit Undo suppressions intact across level/manifest reloads
+          // (Decision 2A / ADR 0009); only episode/source/title changes reset them.
+          suppressedAdSkipWindowKeys: state.suppressedAdSkipWindowKeys,
           recoverableAdSkip: null,
         },
         effects: [
@@ -1385,6 +1447,123 @@ export function reducePlaybackSession(
         ],
       };
     }
+
+    case 'adSkip.settled': {
+      if (
+        !state.adSkipInFlightWindowKey ||
+        (event.windowKey != null &&
+          state.adSkipInFlightWindowKey !== event.windowKey)
+      ) {
+        return { state, effects: [] };
+      }
+      return {
+        state: {
+          ...state,
+          adSkipInFlightWindowKey: null,
+        },
+        effects: [],
+      };
+    }
+
+    case 'badPoints.purgeOverlap': {
+      const nextBadPoints = purgeBadPointsOverlappingAdSkipWindow(
+        state.badPoints,
+        {
+          startTimeSeconds: event.startTimeSeconds,
+          endTimeSeconds: event.endTimeSeconds,
+          sourceKey:
+            event.sourceKey !== undefined
+              ? event.sourceKey
+              : state.currentSourceKey,
+          matchWindowSeconds: event.matchWindowSeconds,
+        }
+      );
+      if (nextBadPoints.length === state.badPoints.length) {
+        return { state, effects: [] };
+      }
+      return {
+        state: {
+          ...state,
+          badPoints: nextBadPoints,
+          badPointsByScope: persistBadPointsForScope(
+            state.badPointsByScope,
+            state.contentKey,
+            state.currentEpisodeIndex,
+            nextBadPoints
+          ),
+        },
+        effects: [],
+      };
+    }
+
+    case 'badPoints.remember': {
+      const nextBadPoints = rememberPlaybackBadPoint(state.badPoints, {
+        sourceKey:
+          event.sourceKey !== undefined
+            ? event.sourceKey
+            : state.currentSourceKey,
+        timeSeconds: event.timeSeconds,
+        nowMs: event.nowMs,
+        escapeEndSeconds: event.escapeEndSeconds,
+      });
+      return {
+        state: {
+          ...state,
+          badPoints: nextBadPoints,
+          badPointsByScope: persistBadPointsForScope(
+            state.badPointsByScope,
+            state.contentKey,
+            state.currentEpisodeIndex,
+            nextBadPoints
+          ),
+        },
+        effects: [],
+      };
+    }
+
+    case 'episode.syncScope': {
+      const episodeChanged = event.episodeIndex !== state.currentEpisodeIndex;
+      const persisted = episodeChanged
+        ? persistBadPointsForScope(
+            state.badPointsByScope,
+            state.contentKey,
+            state.currentEpisodeIndex,
+            state.badPoints
+          )
+        : state.badPointsByScope;
+      const nextBadPoints = episodeChanged
+        ? loadBadPointsForScope(persisted, state.contentKey, event.episodeIndex)
+        : state.badPoints;
+      const shouldResetRecovered =
+        event.resetRecoveredSources ?? episodeChanged;
+      return {
+        state: {
+          ...state,
+          currentEpisodeIndex: event.episodeIndex,
+          badPointsByScope: persisted,
+          badPoints: nextBadPoints,
+          ...(shouldResetRecovered
+            ? {
+                recoveredSourceKeys: new Set<string>(),
+                unverifiedRecoveryAttempts: 0,
+                lastUnverifiedSwitchSourceKey: null,
+              }
+            : {}),
+        },
+        effects: [],
+      };
+    }
+
+    case 'recoveredSources.reset':
+      return {
+        state: {
+          ...state,
+          recoveredSourceKeys: new Set<string>(),
+          unverifiedRecoveryAttempts: 0,
+          lastUnverifiedSwitchSourceKey: null,
+        },
+        effects: [],
+      };
 
     case 'user.markAdSkip': {
       const markedWindow = {
@@ -1597,11 +1776,13 @@ export function reducePlaybackSession(
 
     case 'sourceChange.started':
       if (!isStartupWorkAllowed(state)) return { state, effects: [] };
+      // Enforce monotonic attemptId guard unconditionally (REVIEW.md #1 & #3),
+      // not only while startup is active.
       if (
-        state.startup?.status === 'active' &&
-        (event.attemptId < state.currentSourceChangeAttemptId ||
-          (state.startup.sourceAttemptId === null &&
-            event.attemptId <= state.currentSourceChangeAttemptId))
+        event.attemptId < state.currentSourceChangeAttemptId ||
+        (state.startup?.status === 'active' &&
+          state.startup.sourceAttemptId === null &&
+          event.attemptId <= state.currentSourceChangeAttemptId)
       ) {
         return { state, effects: [] };
       }
@@ -1671,8 +1852,10 @@ export function reducePlaybackSession(
       };
 
     case 'recovery.switchFailed': {
+      // Keep the failed sourceKey on recoveredSourceKeys (never delete it) so
+      // subsequent recovery evaluations do not retry the same broken line.
       const recoveredSourceKeys = new Set(state.recoveredSourceKeys);
-      recoveredSourceKeys.delete(event.sourceKey);
+      recoveredSourceKeys.add(event.sourceKey);
       return {
         state: {
           ...state,
@@ -1687,6 +1870,22 @@ export function reducePlaybackSession(
     }
 
     case 'recovery.switchSkipped': {
+      // Gate with allowsAutomaticEffect BEFORE mutating recoveryInFlight /
+      // recoverableAutoSourceSwitch (REVIEW.md Invariant #2).
+      if (!allowsAutomaticEffect(state, 'auto-source-switch', event.nowMs)) {
+        return { state, effects: [] };
+      }
+      const skippedStatus = state.sourceStatuses.get(event.sourceKey)?.kind;
+      const wasUnverified =
+        state.lastUnverifiedSwitchSourceKey != null
+          ? state.lastUnverifiedSwitchSourceKey === event.sourceKey
+          : skippedStatus !== 'direct' && skippedStatus !== 'playable';
+      const unverifiedRecoveryAttempts =
+        wasUnverified && state.unverifiedRecoveryAttempts > 0
+          ? state.unverifiedRecoveryAttempts - 1
+          : state.unverifiedRecoveryAttempts;
+      const recoveredSourceKeys = new Set(state.recoveredSourceKeys);
+      recoveredSourceKeys.add(event.sourceKey);
       // The skipped target stays on recoveredSourceKeys so selection moves on;
       // the ladder already reached R3, so retry without re-climbing it. Each
       // skip consumes one candidate, and exhaustion surfaces the in-player
@@ -1694,6 +1893,12 @@ export function reducePlaybackSession(
       return tryEmitR3(
         {
           ...state,
+          recoveredSourceKeys,
+          unverifiedRecoveryAttempts,
+          lastUnverifiedSwitchSourceKey:
+            state.lastUnverifiedSwitchSourceKey === event.sourceKey
+              ? null
+              : state.lastUnverifiedSwitchSourceKey,
           recoveryInFlight: null,
           recoverableAutoSourceSwitch: null,
         },
@@ -1826,6 +2031,65 @@ export function reducePlaybackSession(
       };
     }
 
+    case 'recovery.seekTimeout': {
+      const inFlight = state.recoveryInFlight;
+      if (
+        (inFlight !== 'R1' && inFlight !== 'R2' && inFlight !== 'resume') ||
+        (event.kind != null && event.kind !== inFlight)
+      ) {
+        return { state, effects: [] };
+      }
+
+      const timeoutDebug: PlaybackSessionEffect = {
+        type: 'emitDebugEvent',
+        eventType: 'recovery.seek-timeout',
+        message: 'Recovery seek timed out; clearing in-flight guard',
+        details: {
+          kind: inFlight,
+          stage: state.recoveryStage,
+        },
+      };
+
+      if (inFlight === 'resume') {
+        return {
+          state: {
+            ...setRecoveryResumeTime(state, null),
+            recoveryInFlight: null,
+          },
+          effects: [timeoutDebug],
+        };
+      }
+
+      const cleared: PlaybackSessionState = {
+        ...state,
+        recoveryInFlight: null,
+      };
+      const escalated = handleStallCandidate(
+        cleared,
+        event.snapshot,
+        event.nowMs,
+        inFlight === 'R2'
+          ? {
+              hardFailure: true,
+              forceR3Evaluation: true,
+              r3Reason: 'auto-recovery',
+              evidence: {
+                platform: 'hlsjs',
+                hardFailure: true,
+                stallCandidate: true,
+              },
+            }
+          : {
+              hardFailure: false,
+              r3Reason: 'auto-recovery',
+            }
+      );
+      return {
+        state: escalated.state,
+        effects: [timeoutDebug, ...escalated.effects],
+      };
+    }
+
     case 'recovery.runtimeEvidence': {
       return handleStallCandidate(state, event.snapshot, event.nowMs, {
         evidence: event.evidence,
@@ -1865,6 +2129,9 @@ export function reducePlaybackSession(
         lastSkippedWindowKey: state.lastAdSkipWindowKey,
         lastUserSeekAtMs: state.lastUserSeekAtMs,
         nowMs: event.nowMs,
+        ...(state.seekSettledAdSkipGuardMs != null
+          ? { manualSeekGraceMs: state.seekSettledAdSkipGuardMs }
+          : {}),
       });
 
       if (!decision.shouldSkip || decision.targetTimeSeconds == null) {
@@ -2016,6 +2283,47 @@ export function reducePlaybackSession(
         const disclosed = timedOut.effects.some(
           (effect) => effect.type === 'showInPlayerFailure'
         );
+        // If auto-switch was temporarily gated by `seek-settled` while viable
+        // recovery candidates still exist, defer instead of falsely setting
+        // `exhausted` + `showInPlayerFailure`.
+        const autoSwitchGate = getAutomaticEffectGate(
+          { ...state, sourceSwitchSettledUntilMs: null },
+          'auto-source-switch',
+          event.nowMs
+        );
+        const hasViableCandidate =
+          Boolean(
+            selectRecoveryCandidate({
+              ...recoverySelection(state),
+              allowUnverifiedFallback: true,
+            })
+          ) || Boolean(planRecoveryProbe(state, event.snapshot));
+        if (
+          !disclosed &&
+          autoSwitchGate.deniedBy === 'seek-settled' &&
+          hasViableCandidate
+        ) {
+          return {
+            state: {
+              ...timedOut.state,
+              recoveryStage: 'idle',
+              stallEpisodeActive: false,
+              recoveryInFlight: null,
+            },
+            effects: [
+              ...timedOut.effects,
+              {
+                type: 'emitDebugEvent',
+                eventType: 'source-timeout.deferred',
+                message: 'Source change timeout deferred during seek-settled',
+                details: {
+                  deniedBy: 'seek-settled',
+                  sourceKey: event.sourceKey,
+                },
+              },
+            ],
+          };
+        }
         return {
           state: {
             ...timedOut.state,

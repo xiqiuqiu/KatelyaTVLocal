@@ -75,6 +75,9 @@ export interface PlaybackSessionEffectSink {
   onCancelAdSkip?: (
     effect: Extract<PlaybackSessionEffect, { type: 'cancelAdSkip' }>
   ) => void;
+  onSaveProgress?: (
+    effect: Extract<PlaybackSessionEffect, { type: 'saveProgress' }>
+  ) => void;
   onEmitDebugEvent?: (
     effect: Extract<PlaybackSessionEffect, { type: 'emitDebugEvent' }>
   ) => void;
@@ -126,11 +129,28 @@ export function executePlaybackSessionEffects(
       case 'cancelAdSkip':
         sink.onCancelAdSkip?.(effect);
         break;
+      case 'saveProgress':
+        sink.onSaveProgress?.(effect);
+        break;
       case 'emitDebugEvent':
         sink.onEmitDebugEvent?.(effect);
         break;
       default:
         break;
     }
+  }
+}
+
+export async function executeSaveProgressEffects(
+  effects: readonly PlaybackSessionEffect[],
+  onSaveProgress: (
+    effect: Extract<PlaybackSessionEffect, { type: 'saveProgress' }>
+  ) => Promise<void> | void
+): Promise<void> {
+  for (const effect of effects) {
+    if (effect.type !== 'saveProgress') {
+      continue;
+    }
+    await onSaveProgress(effect);
   }
 }

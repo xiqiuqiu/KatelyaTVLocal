@@ -9,6 +9,7 @@ import {
 
 const mockHandlers = new Map<string, (event: string, data: unknown) => void>();
 const mockDestroy = jest.fn();
+const mockStopLoad = jest.fn();
 let mockFetchSetup: HlsConfig['fetchSetup'];
 let mockVideo: HTMLVideoElement;
 
@@ -23,6 +24,7 @@ jest.mock('hls.js', () => ({
     };
     levels = [{ averageBitrate: 4_000_000 }];
     destroy = mockDestroy;
+    stopLoad = mockStopLoad;
 
     constructor(config: HlsConfig) {
       mockFetchSetup = config.fetchSetup;
@@ -73,6 +75,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   mockHandlers.clear();
   mockDestroy.mockClear();
+  mockStopLoad.mockClear();
   request.mockClear();
   Object.defineProperty(globalThis, 'Request', {
     configurable: true,
@@ -89,15 +92,15 @@ afterEach(() => {
   });
 });
 
-it('measures two complete network samples using dedicated no-cache requests', async () => {
+it('measures two complete network samples using dedicated no-cache requests when first sample is below 48 KiB', async () => {
   const measurement = getVideoResolutionFromM3u8(stream, { background: true });
   loadFragment(0, 100_000, 4);
   mockVideo.dispatchEvent(new Event('loadedmetadata'));
   expect(mockDestroy).not.toHaveBeenCalled();
 
-  loadFragment(1);
+  loadFragment(1, 32_000, 50);
   expect(mockDestroy).not.toHaveBeenCalled();
-  loadFragment(2);
+  loadFragment(2, 68_000, 50);
 
   expect(request).toHaveBeenCalledWith('https://fixture.example/clip0.ts', {
     cache: 'no-store',
@@ -110,12 +113,36 @@ it('measures two complete network samples using dedicated no-cache requests', as
     playbackBitrateBps: 4_000_000,
     browserBandwidthSample: { episodeUrl: stream, bandwidthBps: 8_000_000 },
   });
+  expect(mockStopLoad).toHaveBeenCalledTimes(1);
   expect(mockDestroy).toHaveBeenCalledTimes(1);
 });
 
-it('returns playable metadata without a speed when there is only one valid sample', async () => {
+it('completes early on 1 valid fragment >= 48 KiB and calls stopLoad before metadata arrives', async () => {
+  const measurement = getVideoResolutionFromM3u8(stream, { background: true });
+  loadFragment(0, 64 * 1024, 100);
+
+  // Immediately stops extra cache:'no-store' fragment fetches before metadata arrives
+  expect(mockStopLoad).toHaveBeenCalledTimes(1);
+  expect(mockDestroy).not.toHaveBeenCalled();
+
+  // Sets disableRemotePlayback both as JS property and HTML attribute (Apple MMS hygiene)
+  expect(
+    (mockVideo as HTMLVideoElement & { disableRemotePlayback?: boolean })
+      .disableRemotePlayback
+  ).toBe(true);
+  expect(mockVideo.getAttribute('disableRemotePlayback')).toBe('');
+
+  mockVideo.dispatchEvent(new Event('loadedmetadata'));
+  await expect(measurement).resolves.toMatchObject({
+    quality: '720p',
+    speedSource: 'browser',
+  });
+  expect(mockDestroy).toHaveBeenCalledTimes(1);
+});
+
+it('returns playable metadata without a speed when there is only one small valid sample', async () => {
   const measurement = getVideoResolutionFromM3u8(stream, { timeoutMs: 1800 });
-  loadFragment(0);
+  loadFragment(0, 32_000, 100);
   mockVideo.dispatchEvent(new Event('loadedmetadata'));
   jest.advanceTimersByTime(1800);
 
@@ -192,15 +219,30 @@ describe('conditional background deadline', () => {
     jest.advanceTimersByTime(1800);
     expect(mockDestroy).not.toHaveBeenCalled();
 
-    frag.stats.loaded = 100_000;
+    frag.stats.loaded = 32_000;
     frag.stats.loading.end = 2000;
     mockHandlers.get('fragLoaded')?.('fragLoaded', { frag });
     mockVideo.dispatchEvent(new Event('loadedmetadata'));
     jest.advanceTimersByTime(500);
-    loadFragment(1);
+    loadFragment(1, 40_000, 100);
     await expect(measurement).resolves.toMatchObject({
       speedSource: 'browser',
     });
+  });
+
+  it('checks extension.canContinue() during the initial soft-timeout window once bytes arrive', async () => {
+    let healthy = true;
+    const measurement = startMeasurement(() => healthy);
+    loadFragment(0, 32_000, 100);
+    mockVideo.dispatchEvent(new Event('loadedmetadata'));
+    jest.advanceTimersByTime(200);
+    expect(mockDestroy).not.toHaveBeenCalled();
+
+    // Foreground becomes unhealthy well before the 1800ms soft timeout
+    healthy = false;
+    jest.advanceTimersByTime(100);
+    await expect(measurement).resolves.toMatchObject({ speedSource: 'none' });
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -212,7 +254,7 @@ describe('conditional background deadline', () => {
     async (bufferInitiallyHealthy, expectedStop, advanceAfterSoft) => {
       let healthy = bufferInitiallyHealthy;
       const measurement = startMeasurement(() => healthy);
-      loadFragment(0);
+      loadFragment(0, 32_000, 100);
       mockVideo.dispatchEvent(new Event('loadedmetadata'));
       jest.advanceTimersByTime(1799);
       jest.advanceTimersByTime(1);
@@ -267,7 +309,7 @@ it('keeps a completed two-segment sample even if mobile timer jitter lands sligh
   first.stats.loaded = 80_000;
   jest.advanceTimersByTime(3500);
 
-  first.stats.loaded = 100_000;
+  first.stats.loaded = 32_000;
   first.stats.loading.end = 400;
   mockHandlers.get('fragLoaded')?.('fragLoaded', { frag: first });
   mockVideo.dispatchEvent(new Event('loadedmetadata'));
@@ -278,7 +320,7 @@ it('keeps a completed two-segment sample even if mobile timer jitter lands sligh
     .spyOn(performance, 'now')
     .mockReturnValue(performance.now() + 7000);
   try {
-    loadFragment(1, 100_000, 400);
+    loadFragment(1, 40_000, 400);
     await expect(measurement).resolves.toMatchObject({
       speedSource: 'browser',
       quality: '720p',
