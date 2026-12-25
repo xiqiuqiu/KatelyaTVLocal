@@ -7842,4 +7842,121 @@ describe('PlayPage Phase 2 tiered search and next-episode prewarm integrations',
       }
     }
   );
+
+  it('preserves completed next-episode L2a prewarm across natural EOF buffer drain, EOF waiting, and ended pause before video:ended', async () => {
+    const mediaPlaylistText = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-TARGETDURATION:6',
+      '#EXTINF:6.000,',
+      'seg0.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+    const seg0Bytes = new Uint8Array([0x47, 0x40, 0x00, 0x10]);
+
+    const seriesSource = createSource({
+      source: 'eofSrc',
+      id: '301',
+      title: '片尾保活测试',
+      source_name: '片尾保活线',
+      episodes: [
+        'https://cdn.example/eof/ep1.m3u8',
+        'https://cdn.example/eof/ep2.m3u8',
+      ],
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=eofSrc&id=301&title=%E7%89%87%E5%B0%BE%E4%BF%9D%E6%B4%BB%E6%B5%8B%E8%AF%95'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    const ep2Fetched: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => seriesSource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [seriesSource] }),
+        } as Response;
+      }
+      if (url === 'https://cdn.example/eof/ep2.m3u8') {
+        ep2Fetched.push(url);
+        return makeTextResponse(mediaPlaylistText, url);
+      }
+      if (url === 'https://cdn.example/eof/seg0.ts') {
+        ep2Fetched.push(url);
+        return makeBinaryResponse(seg0Bytes, url);
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+
+    const player = requirePlayer();
+    player.currentTime = 220;
+    player.duration = 240;
+    player.video.currentTime = 220;
+    player.video.duration = 240;
+    player.video.paused = false;
+    setVideoBufferedRange(player.video, 0, 240);
+
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(12);
+    });
+
+    expect(ep2Fetched).toEqual([
+      'https://cdn.example/eof/ep2.m3u8',
+      'https://cdn.example/eof/seg0.ts',
+    ]);
+
+    // Simulate the final 1.5s of Ep 1 where forwardBuffer naturally drains <= 2s,
+    // followed by a browser EOF waiting tick and synthetic pause (video.ended = true).
+    player.currentTime = 238.5;
+    player.video.currentTime = 238.5;
+    setVideoBufferedRange(player.video, 0, 240);
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      mockArtPlayerEventHandlers.get('video:waiting')?.();
+      await flushMicrotasks(4);
+    });
+
+    player.currentTime = 240;
+    player.video.currentTime = 240;
+    Object.defineProperty(player.video, 'ended', {
+      configurable: true,
+      get: () => true,
+    });
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:pause')?.();
+      mockArtPlayerEventHandlers.get('video:ended')?.();
+      await flushMicrotasks(12);
+    });
+
+    // Ep 2's CustomHlsJsLoader must still hit the preserved prewarm slot for both manifest & seg0!
+    const ep2Hls = requireLatestHls();
+    const manifestHit = await loadViaCustomLoader(ep2Hls, {
+      url: 'https://cdn.example/eof/ep2.m3u8',
+      type: 'manifest',
+    });
+    const seg0Hit = await loadViaCustomLoader(ep2Hls, {
+      url: 'https://cdn.example/eof/seg0.ts',
+    });
+
+    expect(manifestHit.servedByPrewarm).toBe(true);
+    expect(seg0Hit.servedByPrewarm).toBe(true);
+  });
 });

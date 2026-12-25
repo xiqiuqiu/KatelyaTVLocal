@@ -2155,6 +2155,26 @@ function usePlayPageSession() {
       abortNextEpisodePrewarm(reason);
     }
   };
+  const isVideoNearBufferedEnd = (video?: HTMLVideoElement | null): boolean => {
+    if (!video) return false;
+    if (video.ended) return true;
+    const duration = video.duration;
+    const currentTime = video.currentTime;
+    if (
+      !Number.isFinite(duration) ||
+      duration <= 0 ||
+      !Number.isFinite(currentTime) ||
+      currentTime < 0
+    ) {
+      return false;
+    }
+    const remaining = duration - currentTime;
+    if (remaining <= 0.75) {
+      return true;
+    }
+    const forwardBuffer = getForwardBufferSecondsFromVideo(video);
+    return remaining <= 3 && currentTime + forwardBuffer >= duration - 0.75;
+  };
   const setBufferingCriticalWindow = (active: boolean, reason?: string) => {
     const coordinator = probeCoordinatorRef.current;
     if (active) {
@@ -3574,7 +3594,10 @@ function usePlayPageSession() {
       },
     });
     playbackStarvationRef.current = sample.state;
-    if (sample.state.runwayStarvingSinceMs !== null || sample.starved) {
+    if (
+      !isVideoNearBufferedEnd(video) &&
+      (sample.state.runwayStarvingSinceMs !== null || sample.starved)
+    ) {
       setBufferingCriticalWindow(true, 'runway-starving');
     } else {
       setBufferingCriticalWindow(false);
@@ -10388,7 +10411,9 @@ function usePlayPageSession() {
 
           const handleVideoWaiting = () => {
             if (!isCurrentMedia()) return;
-            setBufferingCriticalWindow(true, 'video-waiting');
+            if (!isVideoNearBufferedEnd(video)) {
+              setBufferingCriticalWindow(true, 'video-waiting');
+            }
             if (flushDeferredPrefetchFaultIfApproachingGap(true)) {
               return;
             }
@@ -11215,7 +11240,12 @@ function usePlayPageSession() {
         });
 
         artPlayerRef.current.on('video:waiting', () => {
-          setBufferingCriticalWindow(true, 'video-waiting');
+          const waitingVideo = artPlayerRef.current?.video as
+            | HTMLVideoElement
+            | undefined;
+          if (!isVideoNearBufferedEnd(waitingVideo)) {
+            setBufferingCriticalWindow(true, 'video-waiting');
+          }
           revealDrainedPlaybackFailure(artPlayerRef.current.video);
         });
 
@@ -11237,6 +11267,13 @@ function usePlayPageSession() {
           const video = artPlayerRef.current.video as
             | HTMLVideoElement
             | undefined;
+          // HTML5 <video> fires a synthetic 'pause' with video.ended === true
+          // right before 'ended'. That is natural EOF, not a user pause, so
+          // never wipe Ep N+1's completed prewarm slot right before auto-next.
+          if (video?.ended) {
+            syncTvPlayerControls();
+            return;
+          }
           markHlsUserPause(video?.currentTime || 0);
           syncTvPlayerControls();
         });

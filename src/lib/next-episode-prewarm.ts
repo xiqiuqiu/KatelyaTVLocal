@@ -26,7 +26,9 @@ export const NEXT_EPISODE_PREWARM_DEFAULT_MIN_FORWARD_BUFFER_SECONDS = 12;
 export const NEXT_EPISODE_PREWARM_TAIL_AD_WINDOW_MARGIN_SECONDS = 15;
 
 const DEFAULT_HLS_BANDWIDTH_ESTIMATE_BPS = 500_000;
-const SLOW_EFFECTIVE_TYPES = new Set(['slow-2g', '2g', '3g']);
+const MOBILE_SLOW_EFFECTIVE_TYPES = new Set(['slow-2g', '2g', '3g']);
+const DESKTOP_SLOW_EFFECTIVE_TYPES = new Set(['slow-2g', '2g']);
+const UNMETERED_CONNECTION_TYPES = new Set(['wifi', 'ethernet']);
 
 export type NextEpisodePrewarmMode = 'off' | 'manifest-only' | 'first-segment';
 
@@ -66,10 +68,18 @@ export function resolveNextEpisodePrewarmPolicy({
 
   const normalizedType = connection?.type?.toLowerCase();
   const normalizedEffectiveType = connection?.effectiveType?.toLowerCase();
+  const isKnownUnmetered =
+    normalizedType !== undefined &&
+    UNMETERED_CONNECTION_TYPES.has(normalizedType);
+  const slowEffectiveTypes =
+    runtime === 'desktop-hlsjs'
+      ? DESKTOP_SLOW_EFFECTIVE_TYPES
+      : MOBILE_SLOW_EFFECTIVE_TYPES;
   if (
     normalizedType === 'cellular' ||
-    (normalizedEffectiveType !== undefined &&
-      SLOW_EFFECTIVE_TYPES.has(normalizedEffectiveType))
+    (!isKnownUnmetered &&
+      normalizedEffectiveType !== undefined &&
+      slowEffectiveTypes.has(normalizedEffectiveType))
   ) {
     return {
       mode: 'manifest-only',

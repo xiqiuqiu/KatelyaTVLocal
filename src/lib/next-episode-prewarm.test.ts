@@ -144,7 +144,7 @@ describe('resolveNextEpisodePrewarmPolicy (Decision 2A)', () => {
     });
   });
 
-  it('auto-downgrades to manifest-only on cellular or <=3g connections', () => {
+  it('auto-downgrades to manifest-only on cellular or slow connections while keeping desktop 3g/wifi on L2a', () => {
     expect(
       resolveNextEpisodePrewarmPolicy({
         runtime: 'android-hlsjs',
@@ -156,11 +156,22 @@ describe('resolveNextEpisodePrewarmPolicy (Decision 2A)', () => {
       reason: 'cellular-or-slow',
     });
 
+    expect(
+      resolveNextEpisodePrewarmPolicy({
+        runtime: 'desktop-hlsjs',
+        connection: { type: 'cellular', effectiveType: '4g' },
+      })
+    ).toEqual({
+      mode: 'manifest-only',
+      maxSegmentBytes: 0,
+      reason: 'cellular-or-slow',
+    });
+
     for (const effectiveType of ['slow-2g', '2g', '3g']) {
       expect(
         resolveNextEpisodePrewarmPolicy({
-          runtime: 'desktop-hlsjs',
-          connection: { type: 'wifi', effectiveType },
+          runtime: 'android-hlsjs',
+          connection: { effectiveType },
         })
       ).toEqual({
         mode: 'manifest-only',
@@ -168,6 +179,43 @@ describe('resolveNextEpisodePrewarmPolicy (Decision 2A)', () => {
         reason: 'cellular-or-slow',
       });
     }
+
+    for (const effectiveType of ['slow-2g', '2g']) {
+      expect(
+        resolveNextEpisodePrewarmPolicy({
+          runtime: 'desktop-hlsjs',
+          connection: { effectiveType },
+        })
+      ).toEqual({
+        mode: 'manifest-only',
+        maxSegmentBytes: 0,
+        reason: 'cellular-or-slow',
+      });
+    }
+
+    // Chromium on desktop Wi-Fi often reports effectiveType='3g' with type=undefined
+    // on cross-border CDNs; keep desktop L2a active unless cellular or <=2g.
+    expect(
+      resolveNextEpisodePrewarmPolicy({
+        runtime: 'desktop-hlsjs',
+        connection: { effectiveType: '3g', saveData: false },
+      })
+    ).toEqual({
+      mode: 'first-segment',
+      maxSegmentBytes: NEXT_EPISODE_PREWARM_DESKTOP_MAX_BYTES,
+      reason: 'normal',
+    });
+
+    expect(
+      resolveNextEpisodePrewarmPolicy({
+        runtime: 'desktop-hlsjs',
+        connection: { type: 'wifi', effectiveType: '3g' },
+      })
+    ).toEqual({
+      mode: 'first-segment',
+      maxSegmentBytes: NEXT_EPISODE_PREWARM_DESKTOP_MAX_BYTES,
+      reason: 'normal',
+    });
   });
 
   it('uses 6MB desktop cap and 4MB mobile/iOS MMS cap on normal connections or missing NetworkInformation', () => {
