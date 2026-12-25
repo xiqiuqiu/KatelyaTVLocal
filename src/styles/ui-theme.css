@@ -936,9 +936,6 @@
 [data-tv-browse='true'] .ui-history-image {
   width: 144px;
 }
-[data-tv-browse='true'] .ui-history-actions {
-  align-self: center;
-}
 .ui-player-selector[data-tv-mode='true'] :is(button, .text-sm, .text-xs) {
   font-size: 22px;
   line-height: 1.5;
@@ -1343,10 +1340,9 @@
 
 .ui-history-row {
   position: relative;
-  display: grid;
-  /* 封面是竖版 2:3 海报，列宽与缩略图一致，避免出现裁切或留白 */
-  grid-template-columns: 72px minmax(0, 1fr);
-  align-items: start;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   border: 1px solid rgb(var(--ui-border));
   cursor: pointer;
   transition: background-color 150ms var(--ease-out),
@@ -1367,17 +1363,12 @@
   box-shadow: inset 0 0 0 1px rgb(var(--ui-accent));
 }
 
-.ui-history-row > .ui-icon-button {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  z-index: 1;
-  background: rgb(var(--ui-surface));
-}
-
-/* 管理态：给左侧勾选框留出位置，别压在竖版海报上 */
-.ui-history-row[data-managing='true'] {
-  padding-left: 64px;
+.ui-history-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: 12px;
 }
 
 .ui-history-title {
@@ -1392,37 +1383,14 @@
   overflow-wrap: anywhere;
 }
 
-.ui-history-actions {
-  grid-column: 1 / -1;
-}
-
-.ui-history-actions > button {
-  flex: 1;
-}
-
 @media (min-width: 640px) {
   .ui-history-row {
-    grid-template-columns: 96px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 24px;
+    gap: 20px;
     padding: 20px;
   }
 
-  .ui-history-row > .ui-icon-button {
-    top: 20px;
-    left: 20px;
-  }
-
-  .ui-history-row[data-managing='true'] {
-    padding-left: 72px;
-  }
-
-  .ui-history-actions {
-    grid-column: auto;
-  }
-
-  .ui-history-actions > button {
-    flex: none;
+  .ui-history-main {
+    gap: 20px;
   }
 }
 
@@ -1442,18 +1410,25 @@
 }
 
 [data-tv-browse='true'] .ui-history-row {
-  grid-template-columns: 144px minmax(0, 1fr) auto;
-  gap: 32px;
+  gap: 28px;
   padding: 24px;
 }
 
-[data-tv-browse='true'] .ui-history-row[data-managing='true'] {
-  padding-left: 96px;
+[data-tv-browse='true'] .ui-history-main {
+  gap: 32px;
+}
+
+[data-tv-browse='true'] .ui-history-check {
+  width: 36px;
+  height: 36px;
+}
+
+[data-tv-browse='true'] .ui-history-check svg {
+  width: 28px;
+  height: 28px;
 }
 
 [data-tv-browse='true'] .ui-history-row > .ui-icon-button {
-  top: 24px;
-  left: 24px;
   width: 64px;
   height: 64px;
 }
@@ -1461,6 +1436,11 @@
 [data-tv-browse='true'] .ui-history-row > .ui-icon-button svg {
   width: 28px;
   height: 28px;
+}
+
+[data-tv-browse='true'] .ui-history-progress {
+  height: 6px;
+  max-width: 28rem;
 }
 
 [data-tv-browse='true'] .ui-history-title,

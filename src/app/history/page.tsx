@@ -84,9 +84,9 @@ function HistorySkeleton() {
       {Array.from({ length: 4 }).map((_, index) => (
         <div
           key={index}
-          className='flex items-center gap-3 rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 sm:gap-4 sm:p-4'
+          className='ui-history-row rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 sm:p-4'
         >
-          <SkeletonBlock className='aspect-[2/3] w-[72px] shrink-0 rounded-ui-sm sm:w-24' />
+          <SkeletonBlock className='ui-history-image aspect-[2/3] w-[72px] shrink-0 rounded-ui-sm sm:w-24' />
           <div className='min-w-0 flex-1 space-y-2.5'>
             <SkeletonBlock className='h-4 w-2/3 rounded-ui-sm' />
             <SkeletonBlock className='h-3.5 w-1/3 rounded-ui-sm' />
@@ -136,7 +136,7 @@ function HistoryManageBar({
           )}
           {allSelected ? '取消全选' : '全选'}
         </button>
-        <span className='text-sm text-[rgb(var(--ui-text-muted))]'>
+        <span className='ui-history-meta text-sm text-[rgb(var(--ui-text-muted))]'>
           已选 {selectedCount} 条
         </span>
       </div>
@@ -233,7 +233,7 @@ function HistoryEntries({
                     key={item.key}
                     data-selected={selected}
                     data-managing={managing || undefined}
-                    className='ui-history-row relative flex items-center gap-3 rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 transition-colors sm:gap-4 sm:p-4'
+                    className='ui-history-row rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 transition-colors'
                   >
                     <button
                       aria-label={
@@ -246,7 +246,7 @@ function HistoryEntries({
                       aria-pressed={managing ? selected : undefined}
                       data-tv-primary={tvMode || undefined}
                       data-tv-focus-key={`history:${item.key}`}
-                      className='flex min-w-0 flex-1 items-center gap-3 rounded-ui-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--ui-focus))] sm:gap-4'
+                      className='ui-history-main rounded-ui-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--ui-focus))]'
                       disabled={busy}
                       onClick={() =>
                         managing ? onToggleSelection(item.key) : onOpen(item)
@@ -256,7 +256,7 @@ function HistoryEntries({
                       {managing ? (
                         <span
                           aria-hidden
-                          className='inline-flex h-6 w-6 shrink-0 items-center justify-center text-[rgb(var(--ui-text-muted))]'
+                          className='ui-history-check inline-flex h-6 w-6 shrink-0 items-center justify-center text-[rgb(var(--ui-text-muted))]'
                         >
                           {selected ? (
                             <CheckSquare className='h-5 w-5 text-[rgb(var(--ui-accent))]' />
@@ -265,7 +265,7 @@ function HistoryEntries({
                           )}
                         </span>
                       ) : null}
-                      <span className='ui-history-image relative aspect-[2/3] w-[72px] shrink-0 overflow-hidden rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] sm:w-24'>
+                      <span className='ui-history-image relative block aspect-[2/3] w-[72px] shrink-0 overflow-hidden rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] sm:w-24'>
                         {item.cover ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
@@ -296,7 +296,7 @@ function HistoryEntries({
                           {item.year ? <span>{item.year}</span> : null}
                         </span>
                         <span
-                          className='mt-3 block h-1 max-w-sm overflow-hidden rounded-full bg-[rgb(var(--ui-surface-strong))]'
+                          className='ui-history-progress mt-3 block h-1 max-w-sm overflow-hidden rounded-full bg-[rgb(var(--ui-surface-strong))]'
                           aria-hidden='true'
                         >
                           <span

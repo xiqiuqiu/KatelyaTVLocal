@@ -5,6 +5,8 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import fs from 'node:fs';
+import path from 'node:path';
 import Swal from 'sweetalert2';
 
 import * as dbClient from '@/lib/db.client';
@@ -289,5 +291,29 @@ describe('HistoryPage', () => {
     expect(
       screen.getByRole('button', { name: '继续播放 影片记录24' })
     ).toBeInTheDocument();
+  });
+
+  it('keeps TV mode history rows in flex layout without trapping row content in a narrow grid column or overlaying the delete button', async () => {
+    mockSearchParams.set('tv', '1');
+    const { container } = render(<HistoryPage />);
+
+    await screen.findAllByText('特殊记录');
+    const row = container.querySelector('.ui-history-row');
+    expect(row).not.toBeNull();
+    expect(row?.children).toHaveLength(2);
+    expect(row?.children[0]).toHaveClass('ui-history-main');
+    expect(row?.children[1]).toHaveClass('ui-icon-button');
+
+    const themeCss = fs.readFileSync(
+      path.join(process.cwd(), 'src/styles/ui-theme.css'),
+      'utf8'
+    );
+    const historyRowBlocks =
+      themeCss.match(/[^{}]*\.ui-history-row[^{]*\{[^}]*\}/g) ?? [];
+    expect(historyRowBlocks.length).toBeGreaterThan(0);
+    for (const block of historyRowBlocks) {
+      expect(block).not.toMatch(/grid-template-columns/);
+      expect(block).not.toMatch(/position:\s*absolute/);
+    }
   });
 });
