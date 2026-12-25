@@ -5,7 +5,12 @@ import type {
 } from './types';
 
 export const STARTUP_BUDGET_MS = 30_000;
-export const STARTUP_SOURCE_TIMEOUT_MS = 10_000;
+/**
+ * Per-source startup timeout tuned to 8s so up to 2 blind switches (0->8->16s)
+ * plus a 3rd source timeout (24s) still leaves ~6s inside the 30s startup
+ * budget for `probeRecoverySources` to validate and switch to a working line.
+ */
+export const STARTUP_SOURCE_TIMEOUT_MS = 8_000;
 const RESUME_FRAGMENT_PROGRESS_FRESH_MS = 1200;
 const RESUME_FRAGMENT_STARTUP_GRACE_MS = 2000;
 

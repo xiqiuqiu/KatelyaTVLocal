@@ -77,6 +77,17 @@ export interface RecoveryRuntimeEvidence {
   /** Hard failure may shorten R0/R1; still requires Intent for R3. */
   hardFailure?: boolean;
   /**
+   * Fatal error isolated to a single media segment (e.g. mid-play 404/timeout
+   * on one fragment). Allows one silent R2 Segment-Scaled Escape before R3
+   * (Decision 1A).
+   */
+  singleSegmentFault?: boolean;
+  /**
+   * Error classification for error-typed R1 recovery (Decision 1A / Exp 1A).
+   * Prevents blind -1.5s rewinds or MediaSource detaches on pure network stalls.
+   */
+  errorClass?: 'network' | 'media' | 'buffer-stall' | 'unknown';
+  /**
    * Current source cannot sustain realtime playback (empty runway or repeated
    * short rebuffers). Switches immediately and may try one unverified source.
    * Distinct from a single hard stall, which still climbs the R ladder.
@@ -179,6 +190,19 @@ export interface PlaybackSessionState {
   resumeIntentAfterSeek: 'playing' | 'user-paused' | null;
   lastUserSeekAtMs: number | null;
   seekSettledAtMs: number | null;
+  /**
+   * Source key of the most recent unverified R3 switch, used to refund
+   * `unverifiedRecoveryAttempts` if `recovery.switchSkipped` fires before
+   * actual media load.
+   */
+  lastUnverifiedSwitchSourceKey?: string | null;
+  /**
+   * Dedicated short post-seek guard for Ad Skip Window re-entry (Decision 2A /
+   * Exp 3B: 0.9s), distinct from the 4s/10s recovery `seek-settled` guards.
+   * When omitted, falls back to `seekSettledShortGuardMs` for backward
+   * compatibility with legacy callers/tests.
+   */
+  seekSettledAdSkipGuardMs?: number;
   seekSettledShortGuardMs: number;
   seekSettledLongGuardMs: number;
   sourceChangeInFlight: boolean;
@@ -236,6 +260,11 @@ export type PlaybackSessionEvent =
       type: 'user.switchSource';
       sourceKey: string;
       nowMs: number;
+      /**
+       * Optional planned resume position for a manual source switch; preserved
+       * as `recoveryResumeTime` with `recoveryInFlight: 'resume'`.
+       */
+      resumeTime?: number | null;
     }
   | {
       type: 'user.switchEpisode';
@@ -248,6 +277,27 @@ export type PlaybackSessionEvent =
       nowMs: number;
     }
   | { type: 'adSkipWindows.loaded'; windows: HlsAdSkipWindow[] }
+  | { type: 'adSkip.settled'; windowKey?: string }
+  | {
+      type: 'badPoints.purgeOverlap';
+      startTimeSeconds: number;
+      endTimeSeconds: number;
+      sourceKey?: string | null;
+      matchWindowSeconds?: number;
+    }
+  | {
+      type: 'badPoints.remember';
+      timeSeconds: number;
+      sourceKey?: string | null;
+      nowMs: number;
+      escapeEndSeconds?: number;
+    }
+  | {
+      type: 'episode.syncScope';
+      episodeIndex: number;
+      resetRecoveredSources?: boolean;
+    }
+  | { type: 'recoveredSources.reset' }
   | {
       type: 'user.markAdSkip';
       window: HlsAdSkipWindow;
@@ -305,6 +355,17 @@ export type PlaybackSessionEvent =
   | {
       type: 'recovery.effectSettled';
       kind: 'R1' | 'R2' | 'resume';
+      nowMs: number;
+    }
+  | {
+      /**
+       * Bounded recovery-seek timeout (Decision 1A / Exp 1A): clears stuck
+       * `recoveryInFlight` ('R1'|'R2'|'resume') and escalates cleanly instead
+       * of deadlocking forever on a hung seek.
+       */
+      type: 'recovery.seekTimeout';
+      kind?: 'R1' | 'R2' | 'resume';
+      snapshot: VideoSnapshot;
       nowMs: number;
     }
   | { type: 'video.waiting'; snapshot: VideoSnapshot; nowMs: number }

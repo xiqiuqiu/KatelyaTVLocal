@@ -1,7 +1,11 @@
 import {
+  buildHlsPlaybackConfig,
   detectAppleDevice,
   detectPlaybackProbePlatform,
   getInitialHlsBandwidthEstimate,
+  HLS_BUFFER_PROFILES,
+  HLS_TUNED_RECOVERY_CONFIG,
+  resolveHlsBufferProfile,
   resolveHlsPlaybackPolicy,
 } from './hls-playback-policy';
 
@@ -242,5 +246,41 @@ describe('detectPlaybackProbePlatform', () => {
         maxTouchPoints: 0,
       })
     ).toBe('desktop-hlsjs');
+  });
+});
+
+describe('Decision 6A buffer profiles and tuned hls.js config defaults', () => {
+  it('applies mobile-unified 30s/30s/30MB buffer profile for both iOS Apple MMS and Android', () => {
+    for (const platform of ['apple-hlsjs', 'android-hlsjs'] as const) {
+      expect(resolveHlsBufferProfile(platform)).toEqual({
+        maxBufferLength: 30,
+        maxMaxBufferLength: 30,
+        backBufferLength: 30,
+        maxBufferSize: 30 * 1024 * 1024,
+      });
+    }
+    expect(resolveHlsBufferProfile('desktop-hlsjs')).toEqual(
+      HLS_BUFFER_PROFILES.desktop
+    );
+    expect(resolveHlsBufferProfile('desktop-hlsjs').maxBufferLength).toBe(60);
+    expect(resolveHlsBufferProfile('desktop-hlsjs').backBufferLength).toBe(90);
+  });
+
+  it('exports tuned hls.js recovery and loader defaults via buildHlsPlaybackConfig', () => {
+    const mobileConfig = buildHlsPlaybackConfig('apple-hlsjs');
+    expect(mobileConfig.maxBufferLength).toBe(30);
+    expect(mobileConfig.backBufferLength).toBe(30);
+    expect(mobileConfig.maxBufferSize).toBe(30 * 1024 * 1024);
+    expect(mobileConfig.maxBufferHole).toBe(0.3);
+    expect(mobileConfig.nudgeMaxRetry).toBe(3);
+    expect(mobileConfig.fragLoadPolicy.default).toMatchObject({
+      maxTimeToFirstByteMs: 5000,
+      maxLoadTimeMs: 10000,
+      timeoutRetry: { maxNumRetry: 1, retryDelayMs: 500 },
+      errorRetry: { maxNumRetry: 1, retryDelayMs: 500 },
+    });
+    expect(mobileConfig.keyLoadPolicy.default.timeoutRetry.maxNumRetry).toBe(1);
+    expect(mobileConfig.keyLoadPolicy.default.errorRetry.maxNumRetry).toBe(1);
+    expect(HLS_TUNED_RECOVERY_CONFIG.maxBufferHole).toBe(0.3);
   });
 });

@@ -5,6 +5,7 @@ import {
   isCollapsedMediaTimeline,
   resolveHlsRestartLoadPosition,
   resolveRememberedPlayhead,
+  shouldResetHlsStallWindowAfterProgress,
   shouldTriggerHlsWaitingRecovery,
 } from '@/lib/hls-recovery';
 
@@ -289,6 +290,35 @@ describe('getHlsRecoveryProgressUpdate', () => {
         healthyWindowStartedTime: 119.8,
         hasActiveStallWindow: true,
       }).healthy
+    ).toBe(true);
+  });
+
+  it('continues emitting Tick 2+ healthy updates while Session recovery is still active even if local stall window cleared', () => {
+    const tick2 = getHlsRecoveryProgressUpdate({
+      currentTime: 105.6,
+      now: 15_000,
+      lastProgressTime: 105.0,
+      lastProgressAt: 14_400,
+      healthyWindowStartedAt: 14_000,
+      healthyWindowStartedTime: 104.5,
+      hasActiveStallWindow: false,
+      hasActiveSessionRecovery: true,
+    });
+    expect(tick2.healthy).toBe(true);
+
+    expect(
+      shouldResetHlsStallWindowAfterProgress({
+        healthy: true,
+        sessionStallEpisodeEnded: false,
+        hasActiveSessionRecovery: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldResetHlsStallWindowAfterProgress({
+        healthy: true,
+        sessionStallEpisodeEnded: true,
+        hasActiveSessionRecovery: true,
+      })
     ).toBe(true);
   });
 });

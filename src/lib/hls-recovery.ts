@@ -144,6 +144,12 @@ export interface HlsRecoveryProgressInput {
   healthyWindowStartedAt: number;
   healthyWindowStartedTime: number;
   hasActiveStallWindow: boolean;
+  /**
+   * True while PlaybackSession still has an active Stall Episode or charged
+   * escape budget. Prevents Tick 1's stall-window reset from suppressing Tick 2
+   * of `recovery.progressHealthy` before Session ends the Stall Episode.
+   */
+  hasActiveSessionRecovery?: boolean;
 }
 
 export interface HlsRecoveryProgressUpdate {
@@ -197,6 +203,7 @@ export function getHlsRecoveryProgressUpdate({
   healthyWindowStartedAt,
   healthyWindowStartedTime,
   hasActiveStallWindow,
+  hasActiveSessionRecovery,
 }: HlsRecoveryProgressInput): HlsRecoveryProgressUpdate {
   const safeCurrentTime = Number.isFinite(currentTime) ? currentTime : 0;
   const previousProgressTime = Number.isFinite(lastProgressTime)
@@ -220,8 +227,10 @@ export function getHlsRecoveryProgressUpdate({
   const progressedInWindow = safeCurrentTime - windowStartedTime;
   const progressedSinceLastUpdate = safeCurrentTime - previousProgressTime;
   const windowElapsed = now - windowStartedAt;
+  const needsHealthTick =
+    hasActiveStallWindow || Boolean(hasActiveSessionRecovery);
   const healthy =
-    hasActiveStallWindow &&
+    needsHealthTick &&
     ((windowElapsed <= HEALTHY_PROGRESS_WINDOW_MS &&
       progressedInWindow >= HEALTHY_PROGRESS_SECONDS) ||
       progressedSinceLastUpdate >= SINGLE_HEALTHY_PROGRESS_SECONDS);
@@ -233,6 +242,29 @@ export function getHlsRecoveryProgressUpdate({
     healthyWindowStartedAt: healthy ? now : windowStartedAt,
     healthyWindowStartedTime: healthy ? safeCurrentTime : windowStartedTime,
   };
+}
+
+/**
+ * Determine whether the HLS adapter may clear its local stall window after a
+ * healthy-progress tick. When Session recovery is tracked, clearing MUST wait
+ * until Session has ended the Stall Episode so Tick 2+ of
+ * `recovery.progressHealthy` are never suppressed.
+ */
+export function shouldResetHlsStallWindowAfterProgress(input: {
+  healthy: boolean;
+  sessionStallEpisodeEnded?: boolean;
+  hasActiveSessionRecovery?: boolean;
+}): boolean {
+  if (!input.healthy) {
+    return false;
+  }
+  if (input.sessionStallEpisodeEnded === true) {
+    return true;
+  }
+  if (input.hasActiveSessionRecovery === true) {
+    return false;
+  }
+  return true;
 }
 
 export function shouldTriggerHlsWaitingRecovery({

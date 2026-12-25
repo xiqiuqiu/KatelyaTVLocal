@@ -53,6 +53,13 @@ export function getAutomaticEffectGate(
       return { allowed: true };
     }
 
+    if (kind === 'ad-skip' && state.seekSettledAdSkipGuardMs != null) {
+      if (elapsed < state.seekSettledAdSkipGuardMs) {
+        return { allowed: false, deniedBy: 'seek-settled' };
+      }
+      return { allowed: true };
+    }
+
     if (elapsed < state.seekSettledShortGuardMs) {
       return { allowed: false, deniedBy: 'seek-settled' };
     }

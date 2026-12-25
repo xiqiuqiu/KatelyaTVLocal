@@ -296,6 +296,22 @@ export interface RecoveryLadderResult {
   effects: PlaybackSessionEffect[];
 }
 
+function resolveR1ErrorClass(
+  evidence: RecoveryRuntimeEvidence | null
+): 'network' | 'media' | 'buffer-stall' | 'unknown' {
+  if (evidence?.errorClass) {
+    return evidence.errorClass;
+  }
+  const errorType = evidence?.hls?.errorType;
+  if (errorType === 'networkError') {
+    return 'network';
+  }
+  if (errorType === 'mediaError') {
+    return 'media';
+  }
+  return 'unknown';
+}
+
 function pickR1Action(
   evidence: RecoveryRuntimeEvidence | null,
   attempt: number,
@@ -312,6 +328,29 @@ function pickR1Action(
   ) {
     return 'restart-load';
   }
+
+  const errorClass = resolveR1ErrorClass(evidence);
+  if (errorClass === 'network') {
+    // Pure network / empty-buffer stall (Decision 1A / Exp 1A Arm C):
+    // Do NOT call recoverMediaError() (detaching MediaSource) and do NOT
+    // blind-rewind -1.5s or abort an active fragment retry on attempt 1.
+    return attempt <= 1 ? 'resume-playback' : 'restart-load';
+  }
+
+  if (errorClass === 'media') {
+    if (attempt <= 1) {
+      return 'nudge-playback';
+    }
+    if (attempt === 2) {
+      return 'recover-media';
+    }
+    return 'restart-load';
+  }
+
+  if (errorClass === 'buffer-stall') {
+    return attempt <= 1 ? 'nudge-playback' : 'restart-load';
+  }
+
   if (attempt <= 1) {
     return 'nudge-playback';
   }
@@ -319,6 +358,43 @@ function pickR1Action(
     return 'restart-load';
   }
   return 'recover-media';
+}
+
+/**
+ * Decision 1A: A mid-play single-segment fatal or fatal BUFFER_STALLED_ERROR
+ * gets one silent R2 Segment-Scaled Escape before escalating to R3.
+ */
+export function isSingleSegmentRecoverableFault(
+  state: PlaybackSessionState,
+  snapshot: VideoSnapshot,
+  evidence: RecoveryRuntimeEvidence | null | undefined
+): boolean {
+  if (!evidence) {
+    return false;
+  }
+  const isSingleSegOrFatalBufferStall =
+    Boolean(evidence.singleSegmentFault) ||
+    (evidence.errorClass === 'buffer-stall' &&
+      Boolean(evidence.hardFailure || evidence.hls?.fatal));
+  if (!isSingleSegOrFatalBufferStall) {
+    return false;
+  }
+  if (!Number.isFinite(snapshot.currentTime) || snapshot.currentTime < 1) {
+    return false;
+  }
+  if (
+    isCollapsedMediaTimeline({
+      readyState: snapshot.readyState,
+      duration: snapshot.duration,
+    })
+  ) {
+    return false;
+  }
+  return (
+    state.escapeCount < STALL_EPISODE_MAX_FORWARD_ESCAPES &&
+    state.escapeCount < MAX_ESCAPE_COUNT &&
+    state.escapeForwardSpanSeconds < MAX_ESCAPE_FORWARD_SPAN_SECONDS
+  );
 }
 
 function shouldAccelerateToR3(
@@ -354,7 +430,8 @@ export function isStarvationSwitch(
 function planR2Escape(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
-  nowMs: number
+  nowMs: number,
+  options: { forceForwardEscape?: boolean } = {}
 ): {
   state: PlaybackSessionState;
   targetTime: number;
@@ -363,9 +440,23 @@ function planR2Escape(
   escapeScale: 'playlist' | 'fallback' | null;
   escapeSpanSeconds: number | null;
 } | null {
+  const seedBadPoints =
+    options.forceForwardEscape &&
+    !findNearbyPlaybackBadPoint(state.badPoints, {
+      timeSeconds: snapshot.currentTime,
+      sourceKey: state.currentSourceKey,
+      mode: 'same-source',
+    })
+      ? rememberPlaybackBadPoint(state.badPoints, {
+          sourceKey: state.currentSourceKey,
+          timeSeconds: snapshot.currentTime,
+          nowMs,
+        })
+      : state.badPoints;
+
   const escape = planStallEscapeResume({
     currentPlayTime: snapshot.currentTime,
-    badPoints: state.badPoints,
+    badPoints: seedBadPoints,
     sourceKey: state.currentSourceKey,
     mode: 'same-source',
     nearbySegmentDurationSeconds: snapshot.nearbySegmentDurationSeconds,
@@ -443,6 +534,11 @@ export function advanceRecoveryLadder(
      * in-place buffering (R0 observe + R1 reload) a real chance first.
      */
     suppressSkipForward?: boolean;
+    /**
+     * Decision 1A: mid-play single-segment fatal / BUFFER_STALLED_ERROR(fatal)
+     * routes to 1 silent R2 Segment-Scaled Escape before R3.
+     */
+    singleSegmentR2?: boolean;
   }
 ): RecoveryLadderResult {
   const evidence = input.evidence || null;
@@ -450,6 +546,8 @@ export function advanceRecoveryLadder(
   const accelerate = shouldAccelerateToR3(evidence, hardFailure);
   const suppressSkipForward =
     Boolean(input.suppressSkipForward) && !hardFailure;
+  const singleSegmentR2 =
+    Boolean(input.singleSegmentR2) && !input.forceR3Evaluation;
 
   // Enter / keep Stall Episode at R0 when Intent-eligible stall arrives.
   if (!state.stallEpisodeActive || state.recoveryStage === 'idle') {
@@ -463,7 +561,7 @@ export function advanceRecoveryLadder(
       recoveryInFlight: null,
     };
 
-    if (!accelerate && !input.forceR3Evaluation) {
+    if (!accelerate && !input.forceR3Evaluation && !singleSegmentR2) {
       return {
         state: next,
         effects: [
@@ -485,7 +583,8 @@ export function advanceRecoveryLadder(
       evidence,
       accelerate,
       input.forceR3Evaluation,
-      suppressSkipForward
+      suppressSkipForward,
+      singleSegmentR2
     );
   }
 
@@ -510,7 +609,8 @@ export function advanceRecoveryLadder(
       evidence,
       accelerate,
       input.forceR3Evaluation,
-      suppressSkipForward
+      suppressSkipForward,
+      singleSegmentR2
     );
   }
 
@@ -521,7 +621,8 @@ export function advanceRecoveryLadder(
       input.nowMs,
       evidence,
       accelerate,
-      suppressSkipForward
+      suppressSkipForward,
+      singleSegmentR2
     );
   }
 
@@ -530,7 +631,8 @@ export function advanceRecoveryLadder(
       state,
       input.snapshot,
       input.nowMs,
-      accelerate || Boolean(input.forceR3Evaluation)
+      accelerate || Boolean(input.forceR3Evaluation),
+      singleSegmentR2
     );
   }
 
@@ -544,14 +646,24 @@ function advanceFromR0(
   evidence: RecoveryRuntimeEvidence | null,
   accelerate: boolean,
   forceR3?: boolean,
-  suppressSkipForward?: boolean
+  suppressSkipForward?: boolean,
+  singleSegmentR2?: boolean
 ): RecoveryLadderResult {
   const elapsed = state.r0EnteredAtMs != null ? nowMs - state.r0EnteredAtMs : 0;
   const observeDone =
-    accelerate || forceR3 || elapsed >= RECOVERY_R0_SOFT_OBSERVE_MS;
+    accelerate ||
+    forceR3 ||
+    singleSegmentR2 ||
+    elapsed >= RECOVERY_R0_SOFT_OBSERVE_MS;
 
   if (!observeDone) {
     return { state, effects: [] };
+  }
+
+  if (singleSegmentR2 && !forceR3) {
+    return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
+      forceForwardEscape: true,
+    });
   }
 
   if (
@@ -601,8 +713,15 @@ function advanceFromR1(
   nowMs: number,
   evidence: RecoveryRuntimeEvidence | null,
   accelerate: boolean,
-  suppressSkipForward?: boolean
+  suppressSkipForward?: boolean,
+  singleSegmentR2?: boolean
 ): RecoveryLadderResult {
+  if (singleSegmentR2) {
+    return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
+      forceForwardEscape: true,
+    });
+  }
+
   const faultShortcut =
     !suppressSkipForward && isPlayheadInKnownFault(state, snapshot);
 
@@ -628,8 +747,15 @@ function advanceFromR2(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
   nowMs: number,
-  accelerate: boolean
+  accelerate: boolean,
+  singleSegmentR2?: boolean
 ): RecoveryLadderResult {
+  if (singleSegmentR2) {
+    return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
+      forceForwardEscape: true,
+    });
+  }
+
   if (state.r2AttemptCount >= RECOVERY_R2_MAX_ATTEMPTS || accelerate) {
     // Signal exhaustion of same-source — caller evaluates R3.
     return {
@@ -679,12 +805,14 @@ function emitR1(
   }
 
   const action = pickR1Action(evidence, attempt, snapshot);
+  // Never blind-rewind -1.5s at R1 (Decision 1A / Exp 1A Arm C): avoids wiping
+  // starvation state on network stalls and double-rewinding before R2.
   const escape = planStallEscapeResume({
     currentPlayTime: snapshot.currentTime,
     badPoints: state.badPoints,
     sourceKey: state.currentSourceKey,
     mode: 'same-source',
-    preferExistingWithoutRewind: action !== 'nudge-playback',
+    preferExistingWithoutRewind: true,
     nearbySegmentDurationSeconds: snapshot.nearbySegmentDurationSeconds,
   });
 
@@ -787,15 +915,11 @@ function emitR1(
         type: 'sameSourceRecover',
         stage: 'R1',
         action,
-        // nudge-playback may still rewind in place (targetTime < currentTime).
-        // restart-load carries the remembered playhead so startLoad does not
-        // resume from 0 after a collapsed media element (readyState 0).
-        targetTime:
-          action === 'nudge-playback'
-            ? escape.resumeTime
-            : action === 'restart-load'
-            ? snapshot.currentTime
-            : null,
+        // R1 never blind-rewinds -1.5s; nudge-playback passes null so the
+        // adapter nudges forward in buffered media. restart-load carries the
+        // remembered playhead so startLoad does not resume from 0 after a
+        // collapsed media element (readyState 0).
+        targetTime: action === 'restart-load' ? snapshot.currentTime : null,
         reason,
       },
     ],
@@ -806,7 +930,8 @@ function emitR2(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
   nowMs: number,
-  reason: string
+  reason: string,
+  options: { forceForwardEscape?: boolean } = {}
 ): RecoveryLadderResult {
   // Primary ladder (ADR 0007): one forward Segment-Scaled Escape per Stall
   // Episode, then R3. Safety-valve caps remain as a backstop across episodes.
@@ -838,7 +963,7 @@ function emitR2(
     };
   }
 
-  const planned = planR2Escape(state, snapshot, nowMs);
+  const planned = planR2Escape(state, snapshot, nowMs, options);
   if (!planned) {
     return {
       state: withStage(

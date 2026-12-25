@@ -42,6 +42,7 @@ export function probeRecoverySources(
         const video = document.createElement('video');
         video.muted = true;
         video.disableRemotePlayback = true;
+        video.setAttribute('disableRemotePlayback', '');
         const instance = new Hls({
           startPosition: probe.position,
           testBandwidth: false,

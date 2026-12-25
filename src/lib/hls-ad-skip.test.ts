@@ -1,5 +1,6 @@
 import type { M3U8AdCandidate } from './hls-ad-filter';
 import {
+  AD_SKIP_POST_SEEK_GUARD_MS,
   AD_WINDOW_CONFIRM_SILENT_THRESHOLD,
   AD_WINDOW_UNDO_DEMOTE_THRESHOLD,
   getHlsAdSkipDecision,
@@ -11,9 +12,9 @@ import {
 describe('resolveAdWindowTrustTier', () => {
   it('defaults cold-start seeds (no confirmation history) to recoverable', () => {
     expect(resolveAdWindowTrustTier({})).toBe('recoverable');
-    expect(
-      resolveAdWindowTrustTier({ confirmCount: 0, undoCount: 0 })
-    ).toBe('recoverable');
+    expect(resolveAdWindowTrustTier({ confirmCount: 0, undoCount: 0 })).toBe(
+      'recoverable'
+    );
   });
 
   it('demotes to observe when undo count reaches the repeated-undo threshold', () => {
@@ -148,11 +149,36 @@ describe('getHlsAdSkipDecision', () => {
     expect(decision.shouldSkip).toBe(true);
     expect(decision.reason).toBe('ad-window');
   });
+
+  it('supports dedicated 0.9s AD_SKIP_POST_SEEK_GUARD_MS for prompt backward-scrub re-skip', () => {
+    expect(AD_SKIP_POST_SEEK_GUARD_MS).toBe(900);
+    expect(
+      getHlsAdSkipDecision({
+        currentTimeSeconds: 12,
+        windows,
+        lastUserSeekAtMs: 10_000,
+        nowMs: 10_899,
+        manualSeekGraceMs: AD_SKIP_POST_SEEK_GUARD_MS,
+      })
+    ).toMatchObject({ shouldSkip: false, reason: 'manual-seek-grace' });
+
+    expect(
+      getHlsAdSkipDecision({
+        currentTimeSeconds: 12,
+        windows,
+        lastUserSeekAtMs: 10_000,
+        nowMs: 10_900,
+        manualSeekGraceMs: AD_SKIP_POST_SEEK_GUARD_MS,
+      })
+    ).toMatchObject({ shouldSkip: true, reason: 'ad-window' });
+  });
 });
 
 describe('toUserMarkAdSkipWindow', () => {
   it('builds a session-local high-confidence user mark window', () => {
-    expect(toUserMarkAdSkipWindow({ startTimeSeconds: 10, endTimeSeconds: 14 })).toEqual({
+    expect(
+      toUserMarkAdSkipWindow({ startTimeSeconds: 10, endTimeSeconds: 14 })
+    ).toEqual({
       startTimeSeconds: 10,
       endTimeSeconds: 14,
       ruleId: 'user-mark',

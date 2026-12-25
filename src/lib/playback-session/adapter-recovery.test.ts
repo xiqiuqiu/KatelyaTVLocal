@@ -2,6 +2,7 @@ import type { PlaybackSessionEffect } from '@/lib/playback-session';
 import {
   applySameSourceRecoverAction,
   executePlaybackSessionEffects,
+  executeSaveProgressEffects,
 } from '@/lib/playback-session/adapter-effects';
 
 describe('Playback Session recovery adapter mapping', () => {
@@ -53,6 +54,11 @@ describe('Playback Session recovery adapter mapping', () => {
         targetTime: 10,
         windowKey: 'rule-1:10.000-20.000',
       },
+      {
+        type: 'saveProgress',
+        reason: 'episode-change',
+        episodeIndex: 1,
+      },
     ];
 
     executePlaybackSessionEffects(effects, {
@@ -66,6 +72,8 @@ describe('Playback Session recovery adapter mapping', () => {
       onShowInPlayerFailure: (effect) => seen.push(`failure:${effect.reason}`),
       onRestoreAdSkipWindow: (effect) =>
         seen.push(`restore:${effect.targetTime}`),
+      onSaveProgress: (effect) =>
+        seen.push(`save:${effect.reason}:${effect.episodeIndex}`),
     });
 
     expect(seen).toEqual([
@@ -75,6 +83,28 @@ describe('Playback Session recovery adapter mapping', () => {
       'auto-switch-undo:current-1',
       'failure:recovery-exhausted',
       'restore:10',
+      'save:episode-change:1',
     ]);
+  });
+
+  it('executes saveProgress effects sequentially via executeSaveProgressEffects', async () => {
+    const saved: string[] = [];
+    await executeSaveProgressEffects(
+      [
+        { type: 'applyRecoveryResume', resumeTime: 10 },
+        {
+          type: 'saveProgress',
+          reason: 'episode-ended',
+          episodeIndex: 2,
+          completed: true,
+        },
+      ],
+      async (effect) => {
+        saved.push(
+          `${effect.reason}:${effect.episodeIndex}:${effect.completed}`
+        );
+      }
+    );
+    expect(saved).toEqual(['episode-ended:2:true']);
   });
 });

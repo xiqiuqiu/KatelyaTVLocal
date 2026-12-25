@@ -3,6 +3,7 @@ import { toHlsAdSkipWindows } from '@/lib/hls-ad-skip';
 import {
   allowsAutomaticEffect,
   createInitialPlaybackSessionState,
+  DEFAULT_SEEK_SETTLED_AD_SKIP_GUARD_MS,
   reducePlaybackSession,
 } from '@/lib/playback-session';
 import type { SearchResult, SourceStatus } from '@/lib/types';
@@ -865,7 +866,7 @@ describe('Playback Session automatic recovery', () => {
     expect(result.state.recoveredSourceKeys.has('direct-5')).toBe(true);
   });
 
-  it('removes a failed recovery target while keeping the previous source excluded', () => {
+  it('keeps a failed recovery target excluded alongside the previous source to prevent retry loops', () => {
     const switched = reducePlaybackSession(
       loadSources({
         sourceStatuses: new Map<string, SourceStatus>([
@@ -888,8 +889,565 @@ describe('Playback Session automatic recovery', () => {
 
     expect(switched.recoverableAutoSourceSwitch).not.toBeNull();
     expect(result.state.recoveredSourceKeys.has('current-1')).toBe(true);
-    expect(result.state.recoveredSourceKeys.has('direct-5')).toBe(false);
+    expect(result.state.recoveredSourceKeys.has('direct-5')).toBe(true);
     expect(result.state.recoverableAutoSourceSwitch).toBeNull();
+  });
+
+  it('preserves explicit or pending resumeTime on user.switchSource', () => {
+    const base = loadSources();
+    const withExplicit = reducePlaybackSession(base, {
+      type: 'user.switchSource',
+      sourceKey: 'direct-5',
+      nowMs: 10_000,
+      resumeTime: 185.5,
+    });
+    expect(withExplicit.state.recoveryResumeTime).toBe(185.5);
+    expect(withExplicit.state.pendingResumeTime).toBe(185.5);
+    expect(withExplicit.state.recoveryInFlight).toBe('resume');
+
+    // Pending resume in-flight carried across a manual switch without explicit arg
+    const carried = reducePlaybackSession(withExplicit.state, {
+      type: 'user.switchSource',
+      sourceKey: 'spare-4',
+      nowMs: 12_000,
+    });
+    expect(carried.state.recoveryResumeTime).toBe(185.5);
+    expect(carried.state.recoveryInFlight).toBe('resume');
+  });
+
+  it('keeps suppressedAdSkipWindowKeys across adSkipWindows.loaded reloads and clears adSkipInFlightWindowKey on adSkip.settled', () => {
+    let state = reducePlaybackSession(loadSources(), {
+      type: 'adSkipWindows.loaded',
+      windows: [
+        {
+          startTimeSeconds: 10,
+          endTimeSeconds: 20,
+          ruleId: 'rule-1',
+          confidence: 'high',
+          action: 'filter',
+        },
+      ],
+    }).state;
+
+    // Trigger ad skip -> adSkipInFlightWindowKey set
+    const skipped = reducePlaybackSession(state, {
+      type: 'video.timeupdate',
+      nowMs: 10_000,
+      snapshot: { currentTime: 12 },
+    });
+    expect(skipped.state.adSkipInFlightWindowKey).toBe('rule-1:10.000-20.000');
+
+    // adSkip.settled clears in-flight cleanly (mismatched key ignored)
+    const wrongSettle = reducePlaybackSession(skipped.state, {
+      type: 'adSkip.settled',
+      windowKey: 'other',
+    });
+    expect(wrongSettle.state.adSkipInFlightWindowKey).toBe(
+      'rule-1:10.000-20.000'
+    );
+    const settled = reducePlaybackSession(skipped.state, {
+      type: 'adSkip.settled',
+      windowKey: 'rule-1:10.000-20.000',
+    });
+    expect(settled.state.adSkipInFlightWindowKey).toBeNull();
+
+    // User clicks Undo -> window suppressed
+    const undone = reducePlaybackSession(settled.state, {
+      type: 'user.undoAdSkip',
+      windowKey: 'rule-1:10.000-20.000',
+      nowMs: 10_500,
+    });
+    expect(
+      undone.state.suppressedAdSkipWindowKeys.has('rule-1:10.000-20.000')
+    ).toBe(true);
+
+    // Level reload dispatches adSkipWindows.loaded -> suppression stays intact!
+    state = reducePlaybackSession(undone.state, {
+      type: 'adSkipWindows.loaded',
+      windows: [
+        {
+          startTimeSeconds: 10,
+          endTimeSeconds: 20,
+          ruleId: 'rule-1',
+          confidence: 'high',
+          action: 'filter',
+        },
+      ],
+    }).state;
+    expect(state.suppressedAdSkipWindowKeys.has('rule-1:10.000-20.000')).toBe(
+      true
+    );
+  });
+
+  it('clears recoverableAdSkip when R3 auto source switch fires', () => {
+    let state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['direct-5', { kind: 'direct' }],
+      ]),
+    });
+    state = reducePlaybackSession(state, {
+      type: 'adSkipWindows.loaded',
+      windows: [
+        {
+          startTimeSeconds: 10,
+          endTimeSeconds: 20,
+          ruleId: 'rule-1',
+          confidence: 'high',
+          action: 'filter',
+        },
+      ],
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'video.timeupdate',
+      nowMs: 10_000,
+      snapshot: { currentTime: 12 },
+    }).state;
+    expect(state.recoverableAdSkip).not.toBeNull();
+
+    const switched = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 11_000,
+      snapshot: { currentTime: 25 },
+      evidence: { platform: 'hlsjs', starved: true },
+    });
+    expect(switched.effects.some((e) => e.type === 'switchSource')).toBe(true);
+    expect(switched.state.recoverableAdSkip).toBeNull();
+  });
+
+  it('supports dedicated 0.9s ad-skip post-seek guard distinct from 4s/10s recovery guards', () => {
+    let state = createInitialPlaybackSessionState({
+      seekSettledAdSkipGuardMs: DEFAULT_SEEK_SETTLED_AD_SKIP_GUARD_MS,
+    });
+    state = reducePlaybackSession(state, {
+      type: 'adSkipWindows.loaded',
+      windows: [
+        {
+          startTimeSeconds: 60,
+          endTimeSeconds: 68,
+          ruleId: 'short-ad',
+          confidence: 'high',
+          action: 'filter',
+        },
+      ],
+    }).state;
+
+    // First skip
+    state = reducePlaybackSession(state, {
+      type: 'video.timeupdate',
+      nowMs: 10_000,
+      snapshot: { currentTime: 61 },
+    }).state;
+
+    // Backward scrub into ad window
+    state = reducePlaybackSession(state, {
+      type: 'user.seekStarted',
+      nowMs: 20_000,
+      confirmedUserGesture: true,
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'user.seekSettled',
+      nowMs: 20_200,
+    }).state;
+
+    // At +500ms (< 900ms): ad-skip blocked
+    const insideShort = reducePlaybackSession(state, {
+      type: 'video.timeupdate',
+      nowMs: 20_700,
+      snapshot: { currentTime: 61 },
+    });
+    expect(insideShort.effects).toEqual([]);
+
+    // At +950ms (>= 900ms): ad-skip re-fires promptly, while recovery remains guarded!
+    expect(allowsAutomaticEffect(state, 'ad-skip', 21_150)).toBe(true);
+    expect(allowsAutomaticEffect(state, 'same-source-recovery', 21_150)).toBe(
+      false
+    );
+    expect(allowsAutomaticEffect(state, 'auto-source-switch', 21_150)).toBe(
+      false
+    );
+    const afterShort = reducePlaybackSession(state, {
+      type: 'video.timeupdate',
+      nowMs: 21_150,
+      snapshot: { currentTime: 61.5 },
+    });
+    expect(afterShort.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'skipAdWindow',
+        windowKey: 'short-ad:60.000-68.000',
+      })
+    );
+    // Subsequent timeupdate in same window does not loop
+    const noLoop = reducePlaybackSession(afterShort.state, {
+      type: 'video.timeupdate',
+      nowMs: 21_300,
+      snapshot: { currentTime: 61.7 },
+    });
+    expect(noLoop.effects).toEqual([]);
+  });
+
+  it('refunds unverifiedRecoveryAttempts when recovery.switchSkipped skips an unverified candidate', () => {
+    const state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['bad-3', { kind: 'idle' }],
+        ['spare-4', { kind: 'idle' }],
+        ['direct-5', { kind: 'idle' }],
+      ]),
+    });
+
+    const first = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 10_000,
+      snapshot: { currentTime: 100 },
+      evidence: { platform: 'hlsjs', starved: true },
+    });
+    const firstSwitch = first.effects.find((e) => e.type === 'switchSource');
+    expect(firstSwitch?.type).toBe('switchSource');
+    expect(first.state.unverifiedRecoveryAttempts).toBe(1);
+
+    // Candidate was skipped before media load -> refund + advance to next
+    const skipped = reducePlaybackSession(first.state, {
+      type: 'recovery.switchSkipped',
+      sourceKey:
+        firstSwitch && firstSwitch.type === 'switchSource'
+          ? firstSwitch.sourceKey
+          : 'bad-3',
+      reason: 'auto-recovery',
+      nowMs: 10_100,
+      snapshot: { currentTime: 100 },
+    });
+    expect(skipped.effects.some((e) => e.type === 'switchSource')).toBe(true);
+    // Refunded 1 then spent 1 on next unverified candidate => still 1 (not 2!)
+    expect(skipped.state.unverifiedRecoveryAttempts).toBe(1);
+  });
+
+  it('routes mid-play single-segment fatal and fatal buffer-stall to 1 silent R2 escape before R3 (Decision 1A)', () => {
+    const state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['direct-5', { kind: 'direct' }],
+      ]),
+    });
+
+    // 1st single-segment fatal at t=120 with 4s segment -> 1 silent R2 forward escape
+    const r2 = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 10_000,
+      snapshot: {
+        currentTime: 120,
+        duration: 600,
+        readyState: 3,
+        nearbySegmentDurationSeconds: 4,
+      },
+      evidence: {
+        platform: 'hlsjs',
+        hardFailure: true,
+        singleSegmentFault: true,
+        errorClass: 'network',
+        hls: { stallCount: 1, fatal: true, errorType: 'networkError' },
+      },
+    });
+    expect(r2.effects.some((e) => e.type === 'switchSource')).toBe(false);
+    expect(r2.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'sameSourceRecover',
+        stage: 'R2',
+        action: 'escape-bad-point',
+        targetTime: 124,
+      })
+    );
+    expect(r2.state.escapeCount).toBe(1);
+
+    const settled = reducePlaybackSession(r2.state, {
+      type: 'recovery.effectSettled',
+      kind: 'R2',
+      nowMs: 10_200,
+    }).state;
+
+    // 2nd fatal after R2 forward escape spent -> escalates straight to R3!
+    const r3 = reducePlaybackSession(settled, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 11_000,
+      snapshot: {
+        currentTime: 124,
+        duration: 600,
+        readyState: 3,
+        nearbySegmentDurationSeconds: 4,
+      },
+      evidence: {
+        platform: 'hlsjs',
+        hardFailure: true,
+        errorClass: 'buffer-stall',
+        hls: { stallCount: 2, fatal: true, errorType: 'mediaError' },
+      },
+    });
+    expect(r3.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'switchSource',
+        sourceKey: 'direct-5',
+      })
+    );
+  });
+
+  it('uses error-typed R1 actions without blind -1.5s rewind or MediaSource detach on network stalls', () => {
+    let state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['direct-5', { kind: 'direct' }],
+      ]),
+    });
+
+    // Enter R0 with network errorClass
+    state = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 10_000,
+      snapshot: { currentTime: 100, duration: 600, readyState: 3 },
+      evidence: {
+        platform: 'hlsjs',
+        stallCandidate: true,
+        errorClass: 'network',
+        hls: { stallCount: 1, fatal: false, errorType: 'networkError' },
+      },
+    }).state;
+
+    // R1 attempt 1 on network stall -> resume-playback (no rewind, no XHR abort)
+    const r1a = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 12_600,
+      snapshot: { currentTime: 100, duration: 600, readyState: 3 },
+      evidence: {
+        platform: 'hlsjs',
+        stallCandidate: true,
+        errorClass: 'network',
+        hls: { stallCount: 2, fatal: false, errorType: 'networkError' },
+      },
+    });
+    expect(r1a.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'sameSourceRecover',
+        stage: 'R1',
+        action: 'resume-playback',
+        targetTime: null,
+      })
+    );
+
+    // Attempts 2 & 3 on network stall -> restart-load, NEVER recover-media
+    let cursor = reducePlaybackSession(r1a.state, {
+      type: 'recovery.effectSettled',
+      kind: 'R1',
+      nowMs: 12_700,
+    }).state;
+    const seenActions: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const next = reducePlaybackSession(cursor, {
+        type: 'recovery.runtimeEvidence',
+        nowMs: 14_000 + i * 2_000,
+        snapshot: { currentTime: 100, duration: 600, readyState: 3 },
+        evidence: {
+          platform: 'hlsjs',
+          stallCandidate: true,
+          errorClass: 'network',
+          hls: { stallCount: 3 + i, fatal: false, errorType: 'networkError' },
+        },
+      });
+      const rec = next.effects.find((e) => e.type === 'sameSourceRecover');
+      if (rec && rec.type === 'sameSourceRecover') {
+        seenActions.push(rec.action);
+      }
+      cursor = reducePlaybackSession(next.state, {
+        type: 'recovery.effectSettled',
+        kind: 'R1',
+        nowMs: 14_100 + i * 2_000,
+      }).state;
+    }
+    expect(seenActions).toEqual(['restart-load', 'restart-load']);
+    expect(seenActions).not.toContain('recover-media');
+  });
+
+  it('clears stuck R2 seek via recovery.seekTimeout and escalates to R3 without deadlock', () => {
+    const state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['direct-5', { kind: 'direct' }],
+      ]),
+    });
+
+    const r2 = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: 10_000,
+      snapshot: {
+        currentTime: 80,
+        duration: 600,
+        readyState: 3,
+        nearbySegmentDurationSeconds: 4,
+      },
+      evidence: {
+        platform: 'hlsjs',
+        hardFailure: true,
+        singleSegmentFault: true,
+        hls: { stallCount: 1, fatal: true },
+      },
+    });
+    expect(r2.state.recoveryInFlight).toBe('R2');
+
+    // R2 seek hangs -> bounded recovery.seekTimeout escalates to R3
+    const timedOut = reducePlaybackSession(r2.state, {
+      type: 'recovery.seekTimeout',
+      kind: 'R2',
+      nowMs: 13_500,
+      snapshot: { currentTime: 80, duration: 600, readyState: 1 },
+    });
+    expect(timedOut.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'switchSource',
+        sourceKey: 'direct-5',
+      })
+    );
+    expect(timedOut.state.recoveryStage).toBe('R3');
+  });
+
+  it('probes unknown candidates on mid-play soft-stall R3 when verified candidates are exhausted and does not burn probe batch on success', () => {
+    let state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['bad-3', { kind: 'idle' }],
+        ['spare-4', { kind: 'idle' }],
+        ['direct-5', { kind: 'idle' }],
+      ]),
+    });
+
+    let probeEffect:
+      | Extract<
+          ReturnType<typeof reducePlaybackSession>['effects'][number],
+          { type: 'probeRecoverySources' }
+        >
+      | undefined;
+
+    for (let tick = 0; tick < 20; tick += 1) {
+      const nowMs = 10_000 + tick * 3_000;
+      const result = reducePlaybackSession(state, {
+        type: 'video.waiting',
+        nowMs,
+        snapshot: { currentTime: 120, duration: 600, readyState: 3 },
+      });
+      state = result.state;
+      const foundProbe = result.effects.find(
+        (e): e is Extract<typeof e, { type: 'probeRecoverySources' }> =>
+          e.type === 'probeRecoverySources'
+      );
+      if (foundProbe) {
+        probeEffect = foundProbe;
+        break;
+      }
+      const sameSource = result.effects.find(
+        (e) => e.type === 'sameSourceRecover'
+      );
+      if (sameSource && sameSource.type === 'sameSourceRecover') {
+        state = reducePlaybackSession(state, {
+          type: 'recovery.effectSettled',
+          kind: sameSource.stage,
+          nowMs: nowMs + 100,
+        }).state;
+      }
+    }
+
+    expect(probeEffect).toBeDefined();
+    expect(state.unverifiedRecoveryAttempts).toBe(0);
+    if (!probeEffect) throw new Error('Expected probeRecoverySources');
+
+    // Successful probe winner must NOT burn a failed probe batch slot
+    const winner = probeEffect.probe.candidates[0].sourceKey;
+    const finished = reducePlaybackSession(state, {
+      type: 'recovery.probeFinished',
+      probe: probeEffect.probe,
+      winner,
+      nowMs: 80_000,
+    });
+    expect(finished.effects).toContainEqual(
+      expect.objectContaining({ type: 'switchSource', sourceKey: winner })
+    );
+    expect(finished.state.recoveryProbeBatches).toBe(0);
+  });
+
+  it('defers timer.sourceChangeTimeout during seek-settled when viable candidates exist instead of falsely exhausting', () => {
+    let state = loadSources({
+      sourceStatuses: new Map<string, SourceStatus>([
+        ['direct-5', { kind: 'direct' }],
+      ]),
+    });
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 2,
+      sourceKey: 'current-1',
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'user.seekStarted',
+      nowMs: 10_000,
+      confirmedUserGesture: true,
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'user.seekSettled',
+      nowMs: 10_200,
+    }).state;
+
+    // Timeout arrives inside seek-settled long guard (10s)
+    const timedOut = reducePlaybackSession(state, {
+      type: 'timer.sourceChangeTimeout',
+      attemptId: 2,
+      sourceKey: 'current-1',
+      nowMs: 12_000,
+      snapshot: { currentTime: 60 },
+    });
+    expect(timedOut.state.recoveryStage).not.toBe('exhausted');
+    expect(timedOut.effects.some((e) => e.type === 'showInPlayerFailure')).toBe(
+      false
+    );
+    expect(timedOut.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'emitDebugEvent',
+        eventType: 'source-timeout.deferred',
+      })
+    );
+  });
+
+  it('supports badPoints.purgeOverlap, badPoints.remember, episode.syncScope, and recoveredSources.reset actions', () => {
+    let state = {
+      ...loadSources({ currentEpisodeIndex: 0 }),
+      contentKey: 'show::2026' as string | null,
+    };
+    state = reducePlaybackSession(state, {
+      type: 'badPoints.remember',
+      timeSeconds: 65,
+      nowMs: 10_000,
+    }).state;
+    expect(state.badPoints).toHaveLength(1);
+    expect(state.badPointsByScope.get('show::2026::0')).toHaveLength(1);
+
+    state = reducePlaybackSession(state, {
+      type: 'badPoints.purgeOverlap',
+      startTimeSeconds: 60,
+      endTimeSeconds: 75,
+    }).state;
+    expect(state.badPoints).toHaveLength(0);
+    expect(state.badPointsByScope.get('show::2026::0')).toHaveLength(0);
+
+    state = {
+      ...state,
+      recoveredSourceKeys: new Set(['bad-3']),
+      unverifiedRecoveryAttempts: 1,
+    };
+    state = reducePlaybackSession(state, {
+      type: 'episode.syncScope',
+      episodeIndex: 1,
+    }).state;
+    expect(state.currentEpisodeIndex).toBe(1);
+    expect(state.recoveredSourceKeys.size).toBe(0);
+
+    state = {
+      ...state,
+      recoveredSourceKeys: new Set(['spare-4']),
+      unverifiedRecoveryAttempts: 2,
+    };
+    state = reducePlaybackSession(state, {
+      type: 'recoveredSources.reset',
+    }).state;
+    expect(state.recoveredSourceKeys.size).toBe(0);
+    expect(state.unverifiedRecoveryAttempts).toBe(0);
   });
 });
 
