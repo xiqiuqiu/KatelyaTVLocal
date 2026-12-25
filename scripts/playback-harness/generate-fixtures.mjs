@@ -43,6 +43,20 @@ export const FIXTURE_SPECS = [
     description: 'Episode 2 (smptebars + 660Hz tone, 30s, 2s segments)',
   },
   {
+    id: 'ep500',
+    durationSeconds: 30,
+    segmentDurationSeconds: 2,
+    videoInput: 'testsrc2=size=480x270:rate=15:duration=30',
+    audioInput: 'sine=frequency=520:sample_rate=44100:duration=30',
+    segmentPrefix: 'seg',
+    videoBitrate: '480k',
+    maxBitrate: '540k',
+    bufSize: '960k',
+    audioBitrate: '64k',
+    description:
+      'Episode 500kbps (testsrc2 480x270 + 520Hz tone, 30s, 2s segments, ~550kbps avg)',
+  },
+  {
     id: 'ad',
     durationSeconds: 8,
     segmentDurationSeconds: 2,
@@ -120,11 +134,11 @@ function generateSingleStream(ffmpegBin, outDir, spec) {
       '-pix_fmt',
       'yuv420p',
       '-b:v',
-      '180k',
+      spec.videoBitrate || '180k',
       '-maxrate',
-      '220k',
+      spec.maxBitrate || '220k',
       '-bufsize',
-      '360k',
+      spec.bufSize || '360k',
       '-g',
       String(gopFrames),
       '-keyint_min',
@@ -136,7 +150,7 @@ function generateSingleStream(ffmpegBin, outDir, spec) {
       '-c:a',
       'aac',
       '-b:a',
-      '32k',
+      spec.audioBitrate || '32k',
       '-ac',
       '1',
       '-ar',
@@ -190,7 +204,7 @@ export function ensureFixtures(options = {}) {
       const allPresent = FIXTURE_SPECS.every((spec) =>
         fs.existsSync(path.join(outDir, spec.id, 'index.m3u8'))
       );
-      if (allPresent && existing.schemaVersion === 1) {
+      if (allPresent && existing.schemaVersion === 2) {
         return { ...existing, outDir, reused: true };
       }
     } catch {
@@ -212,7 +226,7 @@ export function ensureFixtures(options = {}) {
   const totalElapsedMs = Number((performance.now() - t0).toFixed(1));
 
   const manifest = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     ffmpegBin: bin,
     ffmpegVersion: version,
@@ -235,5 +249,5 @@ if (isMain) {
   const outDir = outIdx >= 0 ? args[outIdx + 1] : undefined;
   const force = args.includes('--force');
   const result = ensureFixtures({ outDir, force });
-  console.log(JSON.stringify(result, null, 2));
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
