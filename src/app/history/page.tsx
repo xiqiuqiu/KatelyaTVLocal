@@ -2,7 +2,7 @@
 
 import { CheckSquare, ChevronRight, Square, Trash2 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Swal from 'sweetalert2';
 
 import {
@@ -17,6 +17,7 @@ import {
   resolveContinueWatchingRoute,
 } from '@/lib/play-records';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
 import PageLayout from '@/components/PageLayout';
 import ActionLink from '@/components/ui/ActionLink';
@@ -189,6 +190,24 @@ function HistoryEntries({
   selectedKeys: Set<string>;
   tvMode: boolean;
 }) {
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const renderedCount = dateGroups.reduce(
+    (sum, group) => sum + group.items.length,
+    0
+  );
+
+  useInfiniteLoadMore({
+    enabled: !loading && items.length > 0,
+    hasMore,
+    itemCount: renderedCount,
+    onLoadMore,
+    tvMode,
+    tvPrefetchTailCount: 3,
+    containerRef: listContainerRef,
+    sentinelRef,
+  });
+
   return (
     <>
       {loading ? (
@@ -209,7 +228,7 @@ function HistoryEntries({
           </ActionLink>
         </div>
       ) : (
-        <>
+        <div className='space-y-6' ref={listContainerRef}>
           {dateGroups.map((group) => (
             <section
               key={group.title}
@@ -327,17 +346,23 @@ function HistoryEntries({
             </section>
           ))}
           {hasMore ? (
-            <div className='flex justify-center pt-2' data-tv-focus-band='true'>
-              <button
-                className='ui-secondary-button'
-                onClick={onLoadMore}
-                type='button'
-              >
-                显示更多历史
-              </button>
+            <div
+              className='flex justify-center pt-2'
+              data-tv-focus-band='true'
+              ref={sentinelRef}
+            >
+              {!tvMode ? (
+                <button
+                  className='ui-secondary-button'
+                  onClick={onLoadMore}
+                  type='button'
+                >
+                  显示更多历史
+                </button>
+              ) : null}
             </div>
           ) : null}
-        </>
+        </div>
       )}
     </>
   );

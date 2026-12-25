@@ -14,6 +14,7 @@ import {
   isNavigationItemActive,
 } from '@/lib/ui/navigation';
 import { getDoubanPageMeta } from '@/lib/ui/page-meta';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
 import DoubanSelector, {
   resolveDoubanSelections,
@@ -50,6 +51,7 @@ function DoubanPageClient() {
   const [hasMore, setHasMore] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+  const listContainerRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef<HTMLDivElement>(null);
 
   const [primarySelection, setPrimarySelection] = useState<string>(
@@ -172,40 +174,22 @@ function DoubanPageClient() {
     };
   }, [currentPage, getRequestParams]);
 
-  // 设置滚动监听
-  useEffect(() => {
-    // 如果没有更多数据或正在加载，则不设置监听
-    if (
-      tvMode ||
-      error ||
-      !hasMore ||
-      isLoadingMore ||
-      loading ||
-      typeof IntersectionObserver === 'undefined'
-    ) {
-      return;
-    }
+  const loadNextPage = useCallback(() => {
+    setCurrentPage((prev) => prev + 1);
+  }, []);
 
-    // 确保 loadingRef 存在
-    if (!loadingRef.current) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && hasMore && !isLoadingMore) {
-          setCurrentPage((prev) => prev + 1);
-        }
-      },
-      { threshold: 0.1 }
-    );
-
-    observer.observe(loadingRef.current);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [tvMode, error, hasMore, isLoadingMore, loading]);
+  // 统一懒加载：网页滚动与电视遥控聚焦末尾行均自动加载下一页
+  useInfiniteLoadMore({
+    enabled: !error && !loading,
+    hasMore,
+    itemCount: doubanData.length,
+    loading: isLoadingMore,
+    onLoadMore: loadNextPage,
+    tvMode,
+    tvPrefetchTailCount: 5,
+    containerRef: listContainerRef,
+    sentinelRef: loadingRef,
+  });
 
   const syncSelectionsToUrl = useCallback(
     (nextPrimary: string, nextSecondary: string) => {
@@ -305,7 +289,7 @@ function DoubanPageClient() {
           </Surface>
         </section>
 
-        <div className='ui-library-posters min-w-0'>
+        <div className='ui-library-posters min-w-0' ref={listContainerRef}>
           {/* 内容网格 */}
           <PosterGrid className='grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
             {loading
@@ -343,30 +327,10 @@ function DoubanPageClient() {
                 ))}
           </PosterGrid>
 
-          {/* 加载更多指示器 */}
+          {/* 加载更多哨兵与状态 */}
           {hasMore && !loading && !error && (
-            <div
-              ref={(el) => {
-                if (el && el.offsetParent !== null) {
-                  (
-                    loadingRef as React.MutableRefObject<HTMLDivElement | null>
-                  ).current = el;
-                }
-              }}
-              className='flex justify-center mt-12 py-8'
-              data-tv-focus-band='true'
-            >
-              {tvMode ? (
-                <button
-                  type='button'
-                  className='ui-secondary-button'
-                  disabled={isLoadingMore}
-                  data-tv-focus-key='discovery-more'
-                  onClick={() => setCurrentPage((prev) => prev + 1)}
-                >
-                  {isLoadingMore ? '加载中…' : '加载更多'}
-                </button>
-              ) : isLoadingMore ? (
+            <div ref={loadingRef} className='mt-12 flex justify-center py-8'>
+              {isLoadingMore ? (
                 <div
                   role='status'
                   className='flex items-center gap-3 text-[rgb(var(--ui-text-muted))]'

@@ -293,6 +293,47 @@ describe('HistoryPage', () => {
     ).toBeInTheDocument();
   });
 
+  it('auto-loads remaining history rows in TV mode when focus reaches the trailing rows without a manual button', async () => {
+    mockSearchParams.set('tv', '1');
+    const manyRecords: Record<string, dbClient.PlayRecord> = {};
+    for (let i = 1; i <= 24; i += 1) {
+      manyRecords[`source-a+${i}`] = {
+        title: `电视记录${i}`,
+        source_name: '测试源',
+        year: '2026',
+        cover: '',
+        index: 1,
+        total_episodes: 1,
+        play_time: 100,
+        total_time: 1000,
+        save_time: 100 - i,
+        search_title: `电视记录${i}`,
+      };
+    }
+    (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue(manyRecords);
+
+    render(<HistoryPage />);
+
+    const row20 = await screen.findByRole('button', {
+      name: '继续播放 电视记录20',
+    });
+    expect(
+      screen.queryByRole('button', { name: '显示更多历史' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '继续播放 电视记录21' })
+    ).not.toBeInTheDocument();
+
+    fireEvent.focusIn(row20);
+
+    expect(
+      await screen.findByRole('button', { name: '继续播放 电视记录21' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '继续播放 电视记录24' })
+    ).toBeInTheDocument();
+  });
+
   it('keeps TV mode history rows in flex layout without trapping row content in a narrow grid column or overlaying the delete button', async () => {
     mockSearchParams.set('tv', '1');
     const { container } = render(<HistoryPage />);

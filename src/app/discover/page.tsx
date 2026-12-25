@@ -25,6 +25,7 @@ import {
 } from '@/lib/tmdb/discover';
 import { buildTmdbImageUrl } from '@/lib/tmdb/matching';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
 import PageLayout from '@/components/PageLayout';
 import ActionLink from '@/components/ui/ActionLink';
@@ -144,6 +145,7 @@ function DiscoverPageClient() {
   const [error, setError] = useState('');
   const [disabled, setDisabled] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+  const listContainerRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
   const media = filters.media;
@@ -253,31 +255,18 @@ function DiscoverPageClient() {
     page,
   ]);
 
-  // 无限滚动
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (
-      tvMode ||
-      !sentinel ||
-      loading ||
-      loadingMore ||
-      !hasMore ||
-      error ||
-      typeof IntersectionObserver === 'undefined'
-    ) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        loadMore();
-      },
-      { rootMargin: '400px' }
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [error, hasMore, loadMore, loading, loadingMore, tvMode]);
+  // 统一懒加载：网页滚动与电视遥控聚焦末尾行均自动加载下一页
+  useInfiniteLoadMore({
+    enabled: !loading && !error && !disabled,
+    hasMore,
+    itemCount: items.length,
+    loading: loadingMore,
+    onLoadMore: loadMore,
+    tvMode,
+    tvPrefetchTailCount: 5,
+    containerRef: listContainerRef,
+    sentinelRef,
+  });
 
   const applyFilters = useCallback(
     (next: DiscoverFilters) => {
@@ -526,6 +515,7 @@ function DiscoverPageClient() {
           <div
             className='ui-discovery-grid'
             data-loading={loading || undefined}
+            ref={listContainerRef}
           >
             <PosterGrid className={gridClass}>
               {items.map((item) => (
@@ -551,19 +541,6 @@ function DiscoverPageClient() {
             </PosterGrid>
           </div>
         )}
-
-        {tvMode && hasMore && !loading && !disabled ? (
-          <div className='ui-discovery-more' data-tv-focus-band='true'>
-            <button
-              className='ui-secondary-button'
-              disabled={loadingMore}
-              onClick={loadMore}
-              type='button'
-            >
-              {loadingMore ? '正在加载' : '加载更多'}
-            </button>
-          </div>
-        ) : null}
 
         <div className='ui-discovery-sentinel' ref={sentinelRef} />
         {loadingMore ? (

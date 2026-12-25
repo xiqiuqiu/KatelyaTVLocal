@@ -93,7 +93,7 @@ it('hydrates primary and secondary selections from URL searchParams', async () =
   );
 });
 
-it('keeps TV category values and paginates explicitly in 25 item pages', async () => {
+it('keeps TV category values and auto-loads next 25 item page when TV focus approaches the list tail', async () => {
   mockParams = new URLSearchParams('type=tv&tv=1');
   fetchCategories.mockResolvedValueOnce({
     code: 200,
@@ -111,7 +111,10 @@ it('keeps TV category values and paginates explicitly in 25 item pages', async (
     'data-tv-mode',
     'true'
   );
-  fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+  expect(
+    screen.queryByRole('button', { name: '加载更多' })
+  ).not.toBeInTheDocument();
+  fireEvent.focusIn(screen.getByRole('button', { name: '剧集24' }));
   await waitFor(() =>
     expect(fetchCategories).toHaveBeenLastCalledWith({
       kind: 'tv',

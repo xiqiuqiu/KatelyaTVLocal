@@ -39,6 +39,7 @@ import {
   playbackPreferences,
   readBooleanPreference,
 } from '@/lib/ui/preferences';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
 import AiFindPanel from '@/components/AiFindPanel';
 import CapsuleSwitch from '@/components/CapsuleSwitch';
@@ -209,10 +210,36 @@ function SearchErrorSection({ session }: { session: SearchPageSession }) {
 
 function SearchResultCards({ session }: { session: SearchPageSession }) {
   const [visibleCount, setVisibleCount] = useState(SEARCH_RESULTS_PAGE_SIZE);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setVisibleCount(SEARCH_RESULTS_PAGE_SIZE);
   }, [session.searchQuery, session.viewMode, session.resultCategory]);
+
+  const totalCount =
+    session.viewMode === 'agg'
+      ? session.aggregatedResults.length
+      : session.filteredSearchResults.length;
+  const visibleAggregated = session.aggregatedResults.slice(0, visibleCount);
+  const visibleFiltered = session.filteredSearchResults.slice(0, visibleCount);
+  const renderedCount =
+    session.viewMode === 'agg'
+      ? visibleAggregated.length
+      : visibleFiltered.length;
+  const hasMoreResults = totalCount > visibleCount;
+
+  useInfiniteLoadMore({
+    enabled: session.filteredSearchResults.length > 0,
+    hasMore: hasMoreResults,
+    itemCount: renderedCount,
+    onLoadMore: () =>
+      setVisibleCount((count) => count + SEARCH_RESULTS_PAGE_SIZE),
+    tvMode: session.tvMode,
+    tvPrefetchTailCount: 4,
+    containerRef: listContainerRef,
+    sentinelRef,
+  });
 
   if (session.filteredSearchResults.length === 0) {
     return (
@@ -231,16 +258,8 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
     );
   }
 
-  const totalCount =
-    session.viewMode === 'agg'
-      ? session.aggregatedResults.length
-      : session.filteredSearchResults.length;
-  const visibleAggregated = session.aggregatedResults.slice(0, visibleCount);
-  const visibleFiltered = session.filteredSearchResults.slice(0, visibleCount);
-  const hasMoreResults = totalCount > visibleCount;
-
   return (
-    <div className='space-y-6'>
+    <div className='space-y-6' ref={listContainerRef}>
       <PosterGrid
         key={`search-results-${session.viewMode}-${session.resultCategory}`}
         className={session.resultGridClass}
@@ -301,16 +320,22 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
             })}
       </PosterGrid>
       {hasMoreResults ? (
-        <div className='flex justify-center' data-tv-focus-band='true'>
-          <button
-            type='button'
-            onClick={() =>
-              setVisibleCount((count) => count + SEARCH_RESULTS_PAGE_SIZE)
-            }
-            className='ui-secondary-button'
-          >
-            显示更多
-          </button>
+        <div
+          className='flex justify-center'
+          data-tv-focus-band='true'
+          ref={sentinelRef}
+        >
+          {!session.tvMode ? (
+            <button
+              type='button'
+              onClick={() =>
+                setVisibleCount((count) => count + SEARCH_RESULTS_PAGE_SIZE)
+              }
+              className='ui-secondary-button'
+            >
+              显示更多
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

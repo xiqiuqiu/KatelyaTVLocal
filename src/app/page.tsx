@@ -4,7 +4,14 @@
 
 import { ChevronRight } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 // 客户端收藏 API
 import {
@@ -21,6 +28,7 @@ import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 import { DoubanItem } from '@/lib/types';
 import { catalogNavigationItems } from '@/lib/ui/navigation';
 import { homeTabMeta, pageSectionLabels } from '@/lib/ui/page-meta';
+import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 import { useMediaQuery } from '@/lib/ui/use-media-query';
 
 import CapsuleSwitch from '@/components/CapsuleSwitch';
@@ -187,6 +195,8 @@ function HomeFavorites({
   tvMode: boolean;
 }) {
   const [visibleCount, setVisibleCount] = useState(FAVORITES_PAGE_SIZE);
+  const listContainerRef = useRef<HTMLElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setVisibleCount(FAVORITES_PAGE_SIZE);
@@ -194,6 +204,17 @@ function HomeFavorites({
 
   const visibleFavorites = filteredFavorites.slice(0, visibleCount);
   const hasMoreFavorites = filteredFavorites.length > visibleCount;
+
+  useInfiniteLoadMore({
+    enabled: !favoritesLoading && !favoritesError,
+    hasMore: hasMoreFavorites,
+    itemCount: visibleFavorites.length,
+    onLoadMore: () => setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE),
+    tvMode,
+    tvPrefetchTailCount: 5,
+    containerRef: listContainerRef,
+    sentinelRef,
+  });
 
   const handleClearAll = async () => {
     const { default: Swal } = await import('sweetalert2');
@@ -221,7 +242,11 @@ function HomeFavorites({
         title={currentHeaderMeta.title}
       />
       <div className='ui-home-content'>
-        <section aria-label='收藏片单' className='ui-library-posters space-y-4'>
+        <section
+          aria-label='收藏片单'
+          className='ui-library-posters space-y-4'
+          ref={listContainerRef}
+        >
           {favoriteItems.length > 0 && (
             <div className='flex flex-wrap items-center justify-between gap-3'>
               <CapsuleSwitch
@@ -314,16 +339,22 @@ function HomeFavorites({
               )}
           </PosterGrid>
           {!favoritesLoading && hasMoreFavorites ? (
-            <div className='flex justify-center pt-2' data-tv-focus-band='true'>
-              <button
-                type='button'
-                className='ui-secondary-button'
-                onClick={() =>
-                  setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE)
-                }
-              >
-                显示更多收藏
-              </button>
+            <div
+              className='flex justify-center pt-2'
+              data-tv-focus-band='true'
+              ref={sentinelRef}
+            >
+              {!tvMode ? (
+                <button
+                  type='button'
+                  className='ui-secondary-button'
+                  onClick={() =>
+                    setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE)
+                  }
+                >
+                  显示更多收藏
+                </button>
+              ) : null}
             </div>
           ) : null}
         </section>

@@ -173,4 +173,50 @@ describe('DiscoverPage', () => {
       ).not.toBeInTheDocument()
     );
   });
+
+  it('auto-loads next page in TV mode without a manual 加载更多 button when focus enters the trailing row', async () => {
+    const requestedPages: number[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/tmdb/genre/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ genres: [{ id: 28, name: '动作' }] }),
+        } as Response;
+      }
+      const parsed = new URL(url, 'https://tv.local');
+      const page = Number(parsed.searchParams.get('page') || '1');
+      requestedPages.push(page);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          results: Array.from({ length: 6 }, (_, i) => ({
+            id: page * 100 + i,
+            title: `筛选片-${page}-${i}`,
+            poster_path: `/p-${page}-${i}.jpg`,
+            release_date: '2025-01-01',
+            vote_average: 8.1,
+          })),
+          total_pages: 3,
+        }),
+      } as Response;
+    }) as typeof fetch;
+
+    mockSearchParams = new URLSearchParams('tv=1');
+    render(<DiscoverPage />);
+
+    const lastCard = await screen.findByText('筛选片-1-5');
+    expect(
+      screen.queryByRole('button', { name: '加载更多' })
+    ).not.toBeInTheDocument();
+
+    const focusButton = document.createElement('button');
+    lastCard.parentElement?.appendChild(focusButton);
+    fireEvent.focusIn(focusButton);
+
+    await waitFor(() => expect(requestedPages).toEqual([1, 2]));
+    expect(await screen.findByText('筛选片-2-0')).toBeInTheDocument();
+  });
 });
