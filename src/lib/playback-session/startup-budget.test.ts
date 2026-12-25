@@ -7,6 +7,7 @@ import {
 import {
   getStartupSourceTimeoutMs,
   isStartupWorkAllowed,
+  STARTUP_SOURCE_TIMEOUT_MS,
 } from './startup-budget';
 import type { PlaybackSessionEvent, PlaybackSessionState } from './types';
 import type { SearchResult } from '../types';
@@ -77,21 +78,24 @@ describe('startup budget authority', () => {
     const progress = {
       attemptId: 1,
       sourceKey: 'first-1',
-      lastProgressAtMs: 9950,
+      lastProgressAtMs: STARTUP_SOURCE_TIMEOUT_MS - 50,
       extraWaitMs: 2000,
     };
-    const normalDeadline = { type: 'startup.tick', nowMs: 10000 } as const;
+    const normalDeadline = {
+      type: 'startup.tick',
+      nowMs: STARTUP_SOURCE_TIMEOUT_MS,
+    } as const;
     const active = reducePlaybackSession(state, normalDeadline, progress);
     expect(active.effects).toEqual([]);
     expect(active.state.startup).not.toBeNull();
     if (!active.state.startup) throw new Error('Expected active startup');
     expect(getStartupSourceTimeoutMs(active.state.startup, progress)).toBe(
-      11150
+      STARTUP_SOURCE_TIMEOUT_MS + 1150
     );
     const releasedProgress = {
       attemptId: 1,
       sourceKey: 'first-1',
-      lastProgressAtMs: 9950,
+      lastProgressAtMs: STARTUP_SOURCE_TIMEOUT_MS - 50,
     };
     const released = reducePlaybackSession(
       state,
@@ -103,19 +107,19 @@ describe('startup budget authority', () => {
     if (!released.state.startup) throw new Error('Expected active startup');
     expect(
       getStartupSourceTimeoutMs(released.state.startup, releasedProgress)
-    ).toBe(11150);
+    ).toBe(STARTUP_SOURCE_TIMEOUT_MS + 1150);
 
     const hardCap = reducePlaybackSession(
       active.state,
-      { type: 'startup.tick', nowMs: 12000 },
-      { ...progress, lastProgressAtMs: 11990 }
+      { type: 'startup.tick', nowMs: STARTUP_SOURCE_TIMEOUT_MS + 2000 },
+      { ...progress, lastProgressAtMs: STARTUP_SOURCE_TIMEOUT_MS + 1990 }
     );
     expect(hardCap.effects).toEqual([
       { type: 'startupSourceTimeout', attemptId: 1, sourceKey: 'first-1' },
     ]);
     const noLongerReceiving = reducePlaybackSession(
       active.state,
-      { type: 'startup.tick', nowMs: 11150 },
+      { type: 'startup.tick', nowMs: STARTUP_SOURCE_TIMEOUT_MS + 1150 },
       progress
     );
     expect(noLongerReceiving.effects).toEqual(hardCap.effects);
@@ -180,12 +184,13 @@ describe('startup budget authority', () => {
         nowMs: 20_000,
         [flag]: false,
       }).state;
-      expect(tick(state, 25_999).effects).toEqual([]);
-      const due = tick(state, 26_000);
+      const remaining = STARTUP_SOURCE_TIMEOUT_MS - 4000;
+      expect(tick(state, 20_000 + remaining - 1).effects).toEqual([]);
+      const due = tick(state, 20_000 + remaining);
       expect(due.effects).toEqual([
         { type: 'startupSourceTimeout', attemptId: 1, sourceKey: 'first-1' },
       ]);
-      expect(tick(due.state, 27_000).effects).toEqual([]);
+      expect(tick(due.state, 20_000 + remaining + 1000).effects).toEqual([]);
     }
   );
 
@@ -479,6 +484,99 @@ describe('startup budget authority', () => {
         ])
       );
     }
+  });
+
+  it('leaves budget headroom for probeRecoverySources after 2 blind startup switches inside 30s', () => {
+    const coldSources: SearchResult[] = [
+      'first',
+      'second',
+      'third',
+      'fourth',
+      'fifth',
+    ].map((key) => ({
+      source: key,
+      id: '1',
+      title: '测试',
+      year: '2026',
+      poster: '',
+      source_name: key,
+      episodes: [`https://${key}.example.com/video.m3u8`],
+    }));
+
+    let state = reducePlaybackSession(createInitialPlaybackSessionState(), {
+      type: 'sources.loaded',
+      sources: coldSources,
+      currentSourceKey: 'first-1',
+      currentEpisodeIndex: 0,
+      contentKey: '测试::2026',
+      sourceStatuses: new Map(),
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'startup.started',
+      nowMs: 0,
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 1,
+      sourceKey: 'first-1',
+    }).state;
+
+    // 1st timeout at 8s -> blind switch #1 to second-1
+    const t1 = tick(state, STARTUP_SOURCE_TIMEOUT_MS);
+    expect(t1.effects).toEqual([
+      { type: 'startupSourceTimeout', attemptId: 1, sourceKey: 'first-1' },
+    ]);
+    const sw1 = sourceTimeout(t1.state, 1, 'first-1');
+    expect(sw1.effects).toContainEqual(
+      expect.objectContaining({ type: 'switchSource', sourceKey: 'second-1' })
+    );
+    state = reducePlaybackSession(sw1.state, {
+      type: 'sources.loaded',
+      sources: coldSources,
+      currentSourceKey: 'second-1',
+      currentEpisodeIndex: 0,
+      contentKey: '测试::2026',
+      sourceStatuses: new Map(),
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 2,
+      sourceKey: 'second-1',
+    }).state;
+
+    // 2nd timeout at 16s -> blind switch #2 to third-1
+    const t2 = tick(state, STARTUP_SOURCE_TIMEOUT_MS * 2);
+    expect(t2.effects).toEqual([
+      { type: 'startupSourceTimeout', attemptId: 2, sourceKey: 'second-1' },
+    ]);
+    const sw2 = sourceTimeout(t2.state, 2, 'second-1');
+    expect(sw2.effects).toContainEqual(
+      expect.objectContaining({ type: 'switchSource', sourceKey: 'third-1' })
+    );
+    state = reducePlaybackSession(sw2.state, {
+      type: 'sources.loaded',
+      sources: coldSources,
+      currentSourceKey: 'third-1',
+      currentEpisodeIndex: 0,
+      contentKey: '测试::2026',
+      sourceStatuses: new Map(),
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 3,
+      sourceKey: 'third-1',
+    }).state;
+
+    // 3rd timeout at 24s (< 30s!) -> emits probeRecoverySources with 6s left!
+    const t3 = tick(state, STARTUP_SOURCE_TIMEOUT_MS * 3);
+    expect(t3.state.startup?.status).toBe('active');
+    expect(t3.effects).toEqual([
+      { type: 'startupSourceTimeout', attemptId: 3, sourceKey: 'third-1' },
+    ]);
+    const probed = sourceTimeout(t3.state, 3, 'third-1');
+    expect(probed.effects).toContainEqual(
+      expect.objectContaining({ type: 'probeRecoverySources' })
+    );
   });
 
   it('supports optional adapter sinks without changing existing effect handlers', () => {

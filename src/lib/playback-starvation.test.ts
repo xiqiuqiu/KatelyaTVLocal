@@ -1,9 +1,11 @@
 import {
   createPlaybackStarvationState,
   getForwardBufferSeconds,
+  resetPlaybackStarvationForR2Seek,
   samplePlaybackStarvation,
   STARVATION_REBUFFER_THRESHOLD,
   STARVATION_SUSTAIN_MS,
+  STARVATION_THROUGHPUT_DEFER_MAX_MS,
 } from './playback-starvation';
 
 describe('playback starvation', () => {
@@ -251,4 +253,111 @@ describe('playback starvation', () => {
       expect(recovered.state.rebufferTimesMs).toHaveLength(1);
     }
   );
+
+  describe('Exp 1B throughput-gated starvation', () => {
+    it('defers low-buffer starvation past 6000ms up to upper cap for a single hung segment on a fast source', () => {
+      let state = createPlaybackStarvationState();
+      const gate = {
+        recentFragmentBitrateBps: 4_000_000,
+        videoBitrateBps: 2_000_000, // 2.0x >= 1.5x
+        activeFragZeroBytes: true,
+        r2AttemptedInEpisode: false,
+      };
+
+      // At 0ms -> start starving runway
+      state = samplePlaybackStarvation(state, {
+        nowMs: 10_000,
+        currentTime: 60,
+        forwardBufferSeconds: 0.1,
+        throughputGate: gate,
+      }).state;
+
+      // At +7000ms (> 6000ms, < 12000ms cap) -> deferred so R2 can rescue
+      const deferred = samplePlaybackStarvation(state, {
+        nowMs: 17_000,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: gate,
+      });
+      expect(deferred.starved).toBe(false);
+      expect(deferred.deferredByThroughputGate).toBe(true);
+
+      // At +12000ms (upper cap reached) -> starves cleanly
+      const capped = samplePlaybackStarvation(deferred.state, {
+        nowMs: 10_000 + STARVATION_THROUGHPUT_DEFER_MAX_MS,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: gate,
+      });
+      expect(capped.starved).toBe(true);
+      expect(capped.reason).toBe('low-buffer');
+    });
+
+    it('preserves 6000ms R3 on chronic slow sources (< 1.5x bitrate) or after R2 attempted or >1 rebuffer', () => {
+      // Chronic slow source: throughput 1.0x < 1.5x
+      const start = samplePlaybackStarvation(createPlaybackStarvationState(), {
+        nowMs: 1_000,
+        currentTime: 60,
+        forwardBufferSeconds: 0.1,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_000_000,
+          activeFragZeroBytes: true,
+          r2AttemptedInEpisode: false,
+        },
+      }).state;
+      const slow = samplePlaybackStarvation(start, {
+        nowMs: 1_000 + STARVATION_SUSTAIN_MS,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_000_000,
+          activeFragZeroBytes: true,
+          r2AttemptedInEpisode: false,
+        },
+      });
+      expect(slow.starved).toBe(true);
+      expect(slow.reason).toBe('low-buffer');
+
+      // Already attempted R2 -> does not defer
+      const afterR2 = samplePlaybackStarvation(start, {
+        nowMs: 1_000 + STARVATION_SUSTAIN_MS,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          recentFragmentBitrateBps: 4_000_000,
+          videoBitrateBps: 2_000_000,
+          activeFragZeroBytes: true,
+          r2AttemptedInEpisode: true,
+        },
+      });
+      expect(afterR2.starved).toBe(true);
+
+      // More than 1 prior rebuffer -> does not defer
+      const multiRebuffer = samplePlaybackStarvation(
+        {
+          ...start,
+          rebufferTimesMs: [500, 900],
+        },
+        {
+          nowMs: 1_000 + STARVATION_SUSTAIN_MS,
+          currentTime: 60,
+          forwardBufferSeconds: 0,
+          throughputGate: {
+            recentFragmentBitrateBps: 4_000_000,
+            videoBitrateBps: 2_000_000,
+            activeFragZeroBytes: true,
+            r2AttemptedInEpisode: false,
+          },
+        }
+      );
+      expect(multiRebuffer.starved).toBe(true);
+    });
+
+    it('provides a clean reset helper for R2 seek initiation', () => {
+      const reset = resetPlaybackStarvationForR2Seek();
+      expect(reset).toEqual(createPlaybackStarvationState());
+    });
+  });
 });

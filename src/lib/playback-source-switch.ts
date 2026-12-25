@@ -26,10 +26,23 @@ interface SourceSwitchResumePlan {
   recordBadPointAt?: number | null;
 }
 
-interface SourceSwitchTargetEpisodeInput {
+export interface SourceSwitchTargetEpisodeInput {
   currentEpisodeIndex: number;
   episodeCount: number;
+  /** Optional episode URL array to detect sparse empty-string entries. */
+  episodes?: readonly string[] | null;
   requireCurrentEpisode?: boolean;
+  /**
+   * Decision 5A: explicit opt-in to fall back to Episode 0 when Episode N is
+   * missing. Defaults to false so callers never silently jump to Ep 0.
+   */
+  allowFallbackToFirstEpisode?: boolean;
+}
+
+export interface SourceSwitchTargetEpisodeResolution {
+  targetEpisodeIndex: number | null;
+  missingCurrentEpisode: boolean;
+  fallbackAvailable: boolean;
 }
 
 type RecoverySourceStatusKind =
@@ -113,22 +126,74 @@ function isAutoRecoveryStatusUsable(
   return statusKind === 'direct' || statusKind === 'playable';
 }
 
-export function getSourceSwitchTargetEpisodeIndex({
+/** Consistent with source-availability: reject sparse blank episode URLs. */
+export function hasValidEpisodeUrl(
+  episodes: readonly string[] | null | undefined,
+  episodeIndex: number
+): boolean {
+  if (!episodes || episodeIndex < 0 || episodeIndex >= episodes.length) {
+    return false;
+  }
+  const entry = episodes[episodeIndex];
+  return typeof entry === 'string' && entry.trim().length > 0;
+}
+
+export function resolveSourceSwitchTargetEpisode({
   currentEpisodeIndex,
   episodeCount,
+  episodes,
   requireCurrentEpisode = false,
-}: SourceSwitchTargetEpisodeInput): number | null {
-  if (episodeCount <= 0) {
-    return null;
+  allowFallbackToFirstEpisode = false,
+}: SourceSwitchTargetEpisodeInput): SourceSwitchTargetEpisodeResolution {
+  const effectiveCount = episodes ? episodes.length : episodeCount;
+  if (effectiveCount <= 0) {
+    return {
+      targetEpisodeIndex: null,
+      missingCurrentEpisode: false,
+      fallbackAvailable: false,
+    };
   }
 
   const safeCurrentEpisodeIndex = Math.max(0, currentEpisodeIndex);
+  const hasCurrentEpisode = episodes
+    ? hasValidEpisodeUrl(episodes, safeCurrentEpisodeIndex)
+    : safeCurrentEpisodeIndex < effectiveCount;
 
-  if (safeCurrentEpisodeIndex < episodeCount) {
-    return safeCurrentEpisodeIndex;
+  if (hasCurrentEpisode) {
+    return {
+      targetEpisodeIndex: safeCurrentEpisodeIndex,
+      missingCurrentEpisode: false,
+      fallbackAvailable: false,
+    };
   }
 
-  return requireCurrentEpisode ? null : 0;
+  const fallbackAvailable = episodes
+    ? hasValidEpisodeUrl(episodes, 0)
+    : effectiveCount > 0;
+
+  if (
+    !requireCurrentEpisode &&
+    allowFallbackToFirstEpisode &&
+    fallbackAvailable
+  ) {
+    return {
+      targetEpisodeIndex: 0,
+      missingCurrentEpisode: true,
+      fallbackAvailable: true,
+    };
+  }
+
+  return {
+    targetEpisodeIndex: null,
+    missingCurrentEpisode: true,
+    fallbackAvailable,
+  };
+}
+
+export function getSourceSwitchTargetEpisodeIndex(
+  input: SourceSwitchTargetEpisodeInput
+): number | null {
+  return resolveSourceSwitchTargetEpisode(input).targetEpisodeIndex;
 }
 
 export function getAutoRecoveryResumePlan(
@@ -332,6 +397,13 @@ export function selectLegacyRecoverySourceCandidate<
       }
 
       if (getEpisodeCount(candidate) <= targetEpisodeIndex) {
+        return false;
+      }
+
+      if (
+        candidate.episodes &&
+        !hasValidEpisodeUrl(candidate.episodes, targetEpisodeIndex)
+      ) {
         return false;
       }
 

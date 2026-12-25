@@ -1,7 +1,10 @@
 import { selectRecoveryCandidate } from '@/lib/source-availability/index';
 import type { SearchResult, SourceStatus } from '@/lib/types';
 
-import { getRewoundPlaybackResumeTime } from './playback-source-switch';
+import {
+  getRewoundPlaybackResumeTime,
+  hasValidEpisodeUrl,
+} from './playback-source-switch';
 import { buildWatchProgressContentKey } from './watch-progress';
 
 export interface PlaybackHistoryRecord {
@@ -34,6 +37,10 @@ interface ResolvePlaybackHistoryRecoveryResult {
   resumeTime: number | null;
   error: string | null;
   errorKind: 'not-found' | 'missing-episode' | null;
+  /** Decision 5A: true when the requested episode N is absent or blank. */
+  missingRequestedEpisode?: boolean;
+  /** 0-based episode index that was requested (explicit URL or history). */
+  requestedEpisodeIndex?: number | null;
 }
 
 function isRequestedSource(
@@ -65,11 +72,8 @@ function resolveResumeEpisodeIndex(
   }
 
   if (urlEpisodeIndex != null) {
-    if (urlEpisodeIndex >= 0 && urlEpisodeIndex < detail.episodes.length) {
+    if (hasValidEpisodeUrl(detail.episodes, urlEpisodeIndex)) {
       return urlEpisodeIndex;
-    }
-    if (detail.episodes.length > 0) {
-      return Math.min(urlEpisodeIndex, detail.episodes.length - 1);
     }
     return null;
   }
@@ -168,7 +172,10 @@ export function resolvePlaybackHistoryRecovery({
   );
   const requestedEpisodeIndex =
     urlEpisodeIndex ?? (historyRecord ? historyRecord.index - 1 : 0);
-  const missingRequestedEpisode = !detail.episodes[requestedEpisodeIndex];
+  const missingRequestedEpisode = !hasValidEpisodeUrl(
+    detail.episodes,
+    requestedEpisodeIndex
+  );
   if (
     isFromPlayRecord &&
     (missingRequestedEpisode ||
@@ -195,8 +202,33 @@ export function resolvePlaybackHistoryRecovery({
         resumeTime: null,
         error: `当前线路及候选暂未提供第 ${requestedEpisodeIndex + 1} 集`,
         errorKind: 'missing-episode',
+        missingRequestedEpisode: true,
+        requestedEpisodeIndex,
       };
     }
+  } else if (
+    !isFromPlayRecord &&
+    urlEpisodeIndex != null &&
+    missingRequestedEpisode
+  ) {
+    const contentKey =
+      contentKeyInput ||
+      buildWatchProgressContentKey({
+        title: historyRecord?.title || detail.title,
+        year: historyRecord?.year || detail.year,
+      });
+    return {
+      detail: null,
+      sources,
+      fellBackFromHistory: false,
+      contentKey,
+      resumeEpisodeIndex: null,
+      resumeTime: null,
+      error: `当前线路暂未提供第 ${requestedEpisodeIndex + 1} 集`,
+      errorKind: 'missing-episode',
+      missingRequestedEpisode: true,
+      requestedEpisodeIndex,
+    };
   }
   const contentKey =
     contentKeyInput ||
@@ -218,5 +250,7 @@ export function resolvePlaybackHistoryRecovery({
     ...resumePosition,
     error: null,
     errorKind: null,
+    missingRequestedEpisode: false,
+    requestedEpisodeIndex,
   };
 }

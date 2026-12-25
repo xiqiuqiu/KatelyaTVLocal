@@ -4,7 +4,9 @@ import {
   getNextRecoverySourceCandidate,
   getSourceSwitchResumePlan,
   getSourceSwitchTargetEpisodeIndex,
+  hasValidEpisodeUrl,
   resolveAutoSourceSwitchSeedTime,
+  resolveSourceSwitchTargetEpisode,
   shouldApplyQueuedResumeTime,
   shouldDeferQueuedResumeUntilDurationReady,
   shouldIgnoreSourceChangeTimeout,
@@ -195,13 +197,51 @@ describe('getSourceSwitchTargetEpisodeIndex', () => {
     ).toBe(6);
   });
 
-  it('lets manual source changes fall back to the first episode when the same index is missing', () => {
+  it('does not silently fall back to episode 0 when the same index is missing unless explicitly requested (Decision 5A)', () => {
     expect(
       getSourceSwitchTargetEpisodeIndex({
         currentEpisodeIndex: 6,
         episodeCount: 3,
       })
+    ).toBeNull();
+
+    expect(
+      resolveSourceSwitchTargetEpisode({
+        currentEpisodeIndex: 6,
+        episodeCount: 3,
+      })
+    ).toEqual({
+      targetEpisodeIndex: null,
+      missingCurrentEpisode: true,
+      fallbackAvailable: true,
+    });
+
+    expect(
+      getSourceSwitchTargetEpisodeIndex({
+        currentEpisodeIndex: 6,
+        episodeCount: 3,
+        allowFallbackToFirstEpisode: true,
+      })
     ).toBe(0);
+  });
+
+  it('distinguishes sparse empty-string episode entries as missing', () => {
+    const sparse = ['https://cdn.example/ep1.m3u8', '   ', ''];
+    expect(hasValidEpisodeUrl(sparse, 0)).toBe(true);
+    expect(hasValidEpisodeUrl(sparse, 1)).toBe(false);
+    expect(hasValidEpisodeUrl(sparse, 2)).toBe(false);
+
+    expect(
+      resolveSourceSwitchTargetEpisode({
+        currentEpisodeIndex: 1,
+        episodeCount: sparse.length,
+        episodes: sparse,
+      })
+    ).toEqual({
+      targetEpisodeIndex: null,
+      missingCurrentEpisode: true,
+      fallbackAvailable: true,
+    });
   });
 
   it('does not let automatic recovery source changes fall back to the first episode', () => {

@@ -140,3 +140,137 @@ export function resolveHlsPlaybackPolicy({
     disableRemotePlayback: appleCapabilities.isAppleDevice,
   };
 }
+
+export interface HlsBufferProfile {
+  maxBufferLength: number;
+  maxMaxBufferLength: number;
+  backBufferLength: number;
+  maxBufferSize: number;
+}
+
+export interface HlsLoadRetryPolicy {
+  maxNumRetry: number;
+  retryDelayMs: number;
+  maxRetryDelayMs: number;
+}
+
+export interface HlsLoaderPolicyConfig {
+  default: {
+    maxTimeToFirstByteMs: number;
+    maxLoadTimeMs: number;
+    timeoutRetry: HlsLoadRetryPolicy;
+    errorRetry: HlsLoadRetryPolicy;
+  };
+}
+
+export interface HlsTunedRecoveryConfig {
+  maxBufferHole: number;
+  nudgeMaxRetry: number;
+  fragLoadPolicy: HlsLoaderPolicyConfig;
+  keyLoadPolicy: HlsLoaderPolicyConfig;
+}
+
+/**
+ * Decision 6A: Mobile-unified buffer profile (iOS Apple MMS Runtime & Android)
+ * bounds forward/back buffers and memory at 30s / 30s / 30MB while desktop
+ * retains 60s / 90s.
+ */
+export const HLS_BUFFER_PROFILES: Record<
+  'mobile' | 'desktop',
+  HlsBufferProfile
+> = {
+  mobile: {
+    maxBufferLength: 30,
+    maxMaxBufferLength: 30,
+    backBufferLength: 30,
+    maxBufferSize: 30 * 1024 * 1024,
+  },
+  desktop: {
+    maxBufferLength: 60,
+    maxMaxBufferLength: 60,
+    backBufferLength: 90,
+    maxBufferSize: 60 * 1024 * 1024,
+  },
+};
+
+/**
+ * Decision 6A & Exp 1A Arm C: Tuned hls.js recovery/loader defaults aligned
+ * with PlaybackSession's R0–R3 ladder and single-segment R2 escape.
+ */
+export const HLS_TUNED_RECOVERY_CONFIG: HlsTunedRecoveryConfig = {
+  maxBufferHole: 0.3,
+  nudgeMaxRetry: 3,
+  fragLoadPolicy: {
+    default: {
+      maxTimeToFirstByteMs: 5000,
+      maxLoadTimeMs: 10000,
+      timeoutRetry: {
+        maxNumRetry: 1,
+        retryDelayMs: 500,
+        maxRetryDelayMs: 1000,
+      },
+      errorRetry: {
+        maxNumRetry: 1,
+        retryDelayMs: 500,
+        maxRetryDelayMs: 1000,
+      },
+    },
+  },
+  keyLoadPolicy: {
+    default: {
+      maxTimeToFirstByteMs: 5000,
+      maxLoadTimeMs: 8000,
+      timeoutRetry: {
+        maxNumRetry: 1,
+        retryDelayMs: 500,
+        maxRetryDelayMs: 1000,
+      },
+      errorRetry: {
+        maxNumRetry: 1,
+        retryDelayMs: 500,
+        maxRetryDelayMs: 1000,
+      },
+    },
+  },
+};
+
+export function resolveHlsBufferProfile(
+  platform: PlaybackProbePlatform
+): HlsBufferProfile {
+  if (platform === 'apple-hlsjs' || platform === 'android-hlsjs') {
+    return { ...HLS_BUFFER_PROFILES.mobile };
+  }
+  return { ...HLS_BUFFER_PROFILES.desktop };
+}
+
+export function buildHlsPlaybackConfig(
+  platform: PlaybackProbePlatform
+): HlsBufferProfile & HlsTunedRecoveryConfig {
+  return {
+    ...resolveHlsBufferProfile(platform),
+    maxBufferHole: HLS_TUNED_RECOVERY_CONFIG.maxBufferHole,
+    nudgeMaxRetry: HLS_TUNED_RECOVERY_CONFIG.nudgeMaxRetry,
+    fragLoadPolicy: {
+      default: {
+        ...HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy.default,
+        timeoutRetry: {
+          ...HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy.default.timeoutRetry,
+        },
+        errorRetry: {
+          ...HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy.default.errorRetry,
+        },
+      },
+    },
+    keyLoadPolicy: {
+      default: {
+        ...HLS_TUNED_RECOVERY_CONFIG.keyLoadPolicy.default,
+        timeoutRetry: {
+          ...HLS_TUNED_RECOVERY_CONFIG.keyLoadPolicy.default.timeoutRetry,
+        },
+        errorRetry: {
+          ...HLS_TUNED_RECOVERY_CONFIG.keyLoadPolicy.default.errorRetry,
+        },
+      },
+    },
+  };
+}

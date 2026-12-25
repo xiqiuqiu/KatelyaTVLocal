@@ -7,10 +7,7 @@
  * gates automatic recovery (prod session 8bd17d7d: deniedBy=seeking ×44).
  */
 
-export type SeekIntentClassification =
-  | 'user'
-  | 'system'
-  | 'ambiguous-browser';
+export type SeekIntentClassification = 'user' | 'system' | 'ambiguous-browser';
 
 export interface ClassifySeekingEventInput {
   systemSeekInFlight: boolean;
@@ -25,6 +22,12 @@ export interface ClassifySeekingEventInput {
    * seeking-time playhead, when known. Null when the adapter has no sample.
    */
   seekDeltaSeconds: number | null;
+  /**
+   * Explicit user interaction (UI scrubber pointer drag, keyboard seek, TV
+   * remote). Never downgraded to 'ambiguous-browser' during recoveryInFlight
+   * or post-switch settle (ADR 0007 §5 & REVIEW.md Invariant #2).
+   */
+  confirmedUserGesture?: boolean;
 }
 
 /** Tiny discontinuities are almost never intentional scrubbing. */
@@ -38,6 +41,10 @@ export const STALL_EPISODE_AMBIGUOUS_SEEK_DELTA_SECONDS = 3;
 export function classifySeekingEvent(
   input: ClassifySeekingEventInput
 ): SeekIntentClassification {
+  if (input.confirmedUserGesture === true) {
+    return 'user';
+  }
+
   if (input.systemSeekInFlight) {
     return 'system';
   }

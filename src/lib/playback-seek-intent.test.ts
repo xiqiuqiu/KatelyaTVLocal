@@ -21,9 +21,9 @@ describe('classifySeekingEvent (iOS spurious seeking gate)', () => {
   });
 
   it('classifies system seeks as system', () => {
-    expect(
-      classifySeekingEvent({ ...base, systemSeekInFlight: true })
-    ).toBe('system');
+    expect(classifySeekingEvent({ ...base, systemSeekInFlight: true })).toBe(
+      'system'
+    );
     expect(
       shouldStampSeekingPlaybackIntent({ ...base, systemSeekInFlight: true })
     ).toBe(false);
@@ -32,7 +32,11 @@ describe('classifySeekingEvent (iOS spurious seeking gate)', () => {
   it('does not stamp seeking during automatic recovery in-flight', () => {
     for (const recoveryInFlight of ['R1', 'R2', 'R3', 'resume'] as const) {
       expect(
-        classifySeekingEvent({ ...base, recoveryInFlight, seekDeltaSeconds: 20 })
+        classifySeekingEvent({
+          ...base,
+          recoveryInFlight,
+          seekDeltaSeconds: 20,
+        })
       ).toBe('ambiguous-browser');
     }
   });
@@ -85,5 +89,37 @@ describe('classifySeekingEvent (iOS spurious seeking gate)', () => {
         seekDeltaSeconds: 90,
       })
     ).toBe('user');
+  });
+
+  it('never downgrades explicit confirmedUserGesture during recoveryInFlight or post-switch settle', () => {
+    for (const recoveryInFlight of ['R1', 'R2', 'R3', 'resume'] as const) {
+      expect(
+        classifySeekingEvent({
+          ...base,
+          recoveryInFlight,
+          seekDeltaSeconds: 0.4,
+          confirmedUserGesture: true,
+        })
+      ).toBe('user');
+    }
+
+    expect(
+      classifySeekingEvent({
+        ...base,
+        automaticRecoveryGraceActive: true,
+        stallEpisodeActive: true,
+        escapeBudgetCharged: true,
+        seekDeltaSeconds: 0.2,
+        confirmedUserGesture: true,
+      })
+    ).toBe('user');
+    expect(
+      shouldStampSeekingPlaybackIntent({
+        ...base,
+        recoveryInFlight: 'R2',
+        automaticRecoveryGraceActive: true,
+        confirmedUserGesture: true,
+      })
+    ).toBe(true);
   });
 });

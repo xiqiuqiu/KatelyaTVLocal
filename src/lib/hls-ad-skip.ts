@@ -130,6 +130,11 @@ export interface HlsAdSkipDecision {
 
 const DEFAULT_PADDING_SECONDS = 0.35;
 const DEFAULT_MANUAL_SEEK_GRACE_MS = 2500;
+/**
+ * Decision 2A & Exp 3B: dedicated short post-seek guard (0.9s) for backward
+ * scrub re-entry into Ad Skip Windows without infinite loops.
+ */
+export const AD_SKIP_POST_SEEK_GUARD_MS = 900;
 
 export function toHlsAdSkipWindows(
   candidates: M3U8AdCandidate[]
