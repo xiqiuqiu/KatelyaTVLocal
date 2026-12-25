@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 interface SettingsRowProps {
   title: ReactNode;
   description?: ReactNode;
+  tooltip?: string;
   icon?: LucideIcon;
   control?: ReactNode;
   href?: string;
@@ -16,12 +17,13 @@ interface SettingsRowProps {
 }
 
 /**
- * 设置面板共用的行结构：左侧图标 + 标题/说明，右侧控件或箭头。
+ * 设置页共用的行结构：左侧图标 + 标题/说明，右侧控件或箭头。
  * href 渲染为链接行，onClick 渲染为按钮行，否则是普通信息行。
  */
 export default function SettingsRow({
   title,
   description,
+  tooltip,
   icon: Icon,
   control,
   href,
@@ -66,6 +68,7 @@ export default function SettingsRow({
         className={baseClass}
         href={href}
         onClick={onClick}
+        title={tooltip}
       >
         {content}
       </Link>
@@ -78,6 +81,7 @@ export default function SettingsRow({
         className={`ui-settings-row ${
           danger ? 'ui-settings-row-danger' : ''
         } ui-settings-row-action cursor-pointer ${className}`.trim()}
+        title={tooltip}
         onClick={(event) => {
           if (
             (event.target as HTMLElement).closest(
@@ -106,6 +110,7 @@ export default function SettingsRow({
         aria-label={accessibleLabel}
         className={baseClass}
         onClick={onClick}
+        title={tooltip}
         type='button'
       >
         {content}
@@ -113,5 +118,9 @@ export default function SettingsRow({
     );
   }
 
-  return <div className={baseClass}>{content}</div>;
+  return (
+    <div className={baseClass} title={tooltip}>
+      {content}
+    </div>
+  );
 }

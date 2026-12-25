@@ -1,0 +1,224 @@
+'use client';
+
+import { useSyncExternalStore } from 'react';
+
+export function useRuntimeStorageType(): string | null {
+  return useSyncExternalStore(
+    () => () => undefined,
+    () => window.RUNTIME_CONFIG?.STORAGE_TYPE ?? null,
+    () => null
+  );
+}
+
+export function useStableNow(): number {
+  return useSyncExternalStore(
+    () => () => undefined,
+    () => Date.now(),
+    () => 0
+  );
+}
+
+export type FeedbackState = {
+  tone: 'success' | 'error';
+  message: string;
+  details?: string[];
+} | null;
+
+export interface SiteConfig {
+  SiteName: string;
+  Announcement: string;
+  SearchDownstreamMaxPage: number;
+  SiteInterfaceCacheTime: number;
+  ImageProxy: string;
+  DoubanProxy: string;
+  PlaybackDebugEnabled?: boolean;
+}
+
+export interface DataSource {
+  name: string;
+  key: string;
+  api: string;
+  detail?: string;
+  disabled?: boolean;
+  from: 'config' | 'custom';
+}
+
+export interface AiUsageSummary {
+  dayKey: string;
+  find: number;
+  group: number;
+  total: number;
+}
+
+export interface AiUsageSubject {
+  subject: string;
+  scope: 'user' | 'ip' | 'global';
+  endpoint: 'find' | 'group';
+  count: number;
+  updatedAt: number;
+}
+
+export interface AiUsageReport {
+  generatedAt: number;
+  days: AiUsageSummary[];
+  today: {
+    dayKey: string;
+    find: {
+      total: number;
+      global: number;
+    };
+    group: {
+      total: number;
+      global: number;
+    };
+  };
+  topSubjects: AiUsageSubject[];
+  topUsers: AiUsageSubject[];
+  topIps: AiUsageSubject[];
+}
+
+export interface PlaybackDebugLogEntry {
+  id: string;
+  sessionId: string;
+  eventType: string;
+  sourceKey: string | null;
+  playbackUrl: string | null;
+  playbackDomain: string | null;
+  title: string | null;
+  runtime: string | null;
+  playlistFilter: string | null;
+  segmentMode: string | null;
+  recoveryProfile: string | null;
+  currentTime: number | null;
+  duration: number | null;
+  readyState: number | null;
+  networkState: number | null;
+  paused: boolean | null;
+  ended: boolean | null;
+  details: unknown;
+  userAgent: string | null;
+  createdAt: number;
+}
+
+export interface PlaybackDebugLogResponse {
+  enabled: boolean;
+  logs: PlaybackDebugLogEntry[];
+}
+
+export interface RegistrationInvite {
+  code: string;
+  maxUses: number;
+  usedCount: number;
+  disabled: boolean;
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const FieldTip = ({ text }: { text: string }) => (
+  <span
+    aria-hidden='true'
+    title={text}
+    className='ml-1.5 inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-[rgb(var(--ui-border))] text-[11px] font-normal text-[rgb(var(--ui-text-muted))]'
+  >
+    ?
+  </span>
+);
+
+export const InlineFeedback = ({
+  feedback,
+  onDismiss,
+}: {
+  feedback: FeedbackState;
+  onDismiss: () => void;
+}) => {
+  if (!feedback) return null;
+  const isError = feedback.tone === 'error';
+  return (
+    <div
+      role={isError ? 'alert' : 'status'}
+      className={`rounded-ui-sm px-4 py-3 text-sm ${
+        isError
+          ? 'bg-[rgb(var(--ui-critical)/0.12)] text-[rgb(var(--ui-critical))]'
+          : 'bg-[rgb(var(--ui-success)/0.12)] text-[rgb(var(--ui-success))]'
+      }`}
+    >
+      <div className='flex items-start justify-between gap-3'>
+        <div className='min-w-0 flex-1 space-y-1'>
+          <p>{feedback.message}</p>
+          {feedback.details && feedback.details.length > 0 && (
+            <details className='text-xs text-[rgb(var(--ui-text-muted))]'>
+              <summary className='cursor-pointer'>
+                查看错误详情（{feedback.details.length} 条）
+              </summary>
+              <ul className='mt-2 max-h-32 space-y-1 overflow-y-auto'>
+                {feedback.details.map((item, index) => (
+                  <li key={index}>{item}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+        <button
+          type='button'
+          aria-label='关闭提示'
+          onClick={onDismiss}
+          className='ui-admin-ghost-button shrink-0'
+        >
+          关闭
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const InlineConfirmBar = ({
+  title,
+  description,
+  confirmLabel,
+  confirmVariant = 'danger',
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  confirmVariant?: 'danger' | 'primary';
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) => (
+  <div
+    role='region'
+    aria-label={title}
+    className='flex flex-col gap-3 rounded-ui-sm bg-[rgb(var(--ui-critical)/0.1)] p-4 sm:flex-row sm:items-center sm:justify-between'
+  >
+    <div className='space-y-1 text-sm'>
+      <p className='font-medium text-[rgb(var(--ui-text))]'>{title}</p>
+      <p className='text-xs text-[rgb(var(--ui-text-muted))]'>{description}</p>
+    </div>
+    <div className='flex shrink-0 items-center gap-2'>
+      <button
+        type='button'
+        disabled={busy}
+        onClick={onCancel}
+        className='ui-secondary-button ui-admin-compact'
+      >
+        取消
+      </button>
+      <button
+        type='button'
+        disabled={busy}
+        onClick={onConfirm}
+        className={
+          confirmVariant === 'danger'
+            ? 'ui-admin-compact ui-admin-danger-button'
+            : 'ui-primary-button ui-admin-compact'
+        }
+      >
+        {confirmLabel}
+      </button>
+    </div>
+  </div>
+);

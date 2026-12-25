@@ -11,7 +11,6 @@ import TvSearchForm from '@/components/TvSearchForm';
 import AppShell from '@/components/ui/AppShell';
 import useTvBrowseNavigation from '@/components/useTvBrowseNavigation';
 
-jest.mock('@/components/UserMenu', () => ({ UserMenu: () => null }));
 jest.mock('@/components/TopSearchBar', () => () => <div>网页搜索栏</div>);
 jest.mock('@/components/Sidebar', () => () => <div>网页侧栏</div>);
 jest.mock('@/components/MobileBottomNav', () => () => <div>手机导航</div>);
@@ -456,7 +455,10 @@ describe('TV browse interaction', () => {
     expect(
       screen.queryByRole('link', { name: '退出电视模式' })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '设置' })).toHaveAttribute(
+      'href',
+      '/settings?tv=1'
+    );
     expect(screen.getByRole('link', { name: '搜索' })).toHaveAttribute(
       'href',
       '/search?tv=1'

@@ -9,6 +9,7 @@ import {
   Home,
   Search,
   Settings,
+  Shield,
   SlidersHorizontal,
   Tv,
 } from 'lucide-react';
@@ -24,12 +25,12 @@ import {
   personalNavigationItems,
   sidebarNavigationItems,
 } from '@/lib/ui/navigation';
+import { useCurrentUser } from '@/lib/ui/use-current-user';
 
 interface SidebarProps {
   onToggle?: (collapsed: boolean) => void;
   activePath?: string;
   collapsed?: boolean;
-  onOpenMenu?: () => void;
 }
 
 // 在浏览器环境下通过全局变量缓存折叠状态，避免组件重新挂载时出现初始值闪烁
@@ -51,14 +52,10 @@ const iconMap: Record<NavigationIcon, typeof Home> = {
   sliders: SlidersHorizontal,
 };
 
-const Sidebar = ({
-  onToggle,
-  activePath = '/',
-  collapsed,
-  onOpenMenu,
-}: SidebarProps) => {
+const Sidebar = ({ onToggle, activePath = '/', collapsed }: SidebarProps) => {
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { isAdmin } = useCurrentUser();
 
   const isControlled = typeof collapsed === 'boolean';
   const [localCollapsed, setLocalCollapsed] = useState(false);
@@ -131,6 +128,9 @@ const Sidebar = ({
     );
   };
 
+  const settingsActive = isNavigationItemActive(active, '/settings');
+  const adminActive = isNavigationItemActive(active, '/admin');
+
   return (
     <div className='hidden md:flex'>
       <aside
@@ -155,21 +155,37 @@ const Sidebar = ({
           >
             {personalNavigationItems.map(renderNavItem)}
           </nav>
-          <div className='mt-auto border-t border-[rgb(var(--ui-border))] pt-3'>
-            <button
-              type='button'
-              onClick={onOpenMenu}
+          <nav
+            aria-label='设置与管理'
+            className='ui-sidebar-nav mt-auto space-y-0.5 border-t border-[rgb(var(--ui-border))] pt-3'
+          >
+            <Link
+              href='/settings'
               aria-label='设置'
-              aria-haspopup='dialog'
+              data-active={settingsActive}
+              aria-current={settingsActive ? 'page' : undefined}
               title={isCollapsed ? '设置' : undefined}
-              className={`ui-nav-item w-full ${
-                isCollapsed ? 'justify-center' : ''
-              }`}
+              onClick={() => setActive('/settings')}
+              className={`ui-nav-item ${isCollapsed ? 'justify-center' : ''}`}
             >
               <Settings aria-hidden className='h-5 w-5 shrink-0' />
               {!isCollapsed && <span>设置</span>}
-            </button>
-          </div>
+            </Link>
+            {isAdmin && (
+              <Link
+                href='/admin'
+                aria-label='站点管理'
+                data-active={adminActive}
+                aria-current={adminActive ? 'page' : undefined}
+                title={isCollapsed ? '站点管理' : undefined}
+                onClick={() => setActive('/admin')}
+                className={`ui-nav-item ${isCollapsed ? 'justify-center' : ''}`}
+              >
+                <Shield aria-hidden className='h-5 w-5 shrink-0' />
+                {!isCollapsed && <span>站点管理</span>}
+              </Link>
+            )}
+          </nav>
         </div>
       </aside>
     </div>

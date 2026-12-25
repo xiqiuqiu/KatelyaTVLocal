@@ -93,6 +93,7 @@ describe('TV automatic entry middleware', () => {
     '/discover?media=tv',
     '/search?q=test',
     '/history',
+    '/settings',
     '/play?source=a&id=1',
   ])(
     'persists an explicit TV preference across supported routes on desktop browsers: %s',
