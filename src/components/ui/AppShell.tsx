@@ -9,6 +9,7 @@ import {
   Settings,
   SlidersHorizontal,
 } from 'lucide-react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
@@ -138,21 +139,32 @@ export default function AppShell({
               activePath={activePath}
               onToggle={setIsSidebarCollapsed}
               collapsed={isSidebarCollapsed}
-              showCollapseToggle={false}
               onOpenMenu={() => setMenuOpen(true)}
             />
           </div>
         )}
         <main
           id='main-content'
-          className={`min-w-0 transition-[padding-left] duration-200 ease-out ${
+          className={`min-w-0 ${
             tvMode ? '' : isSidebarCollapsed ? 'md:pl-[72px]' : 'md:pl-56'
           }`}
         >
           <div className='ui-shell-content' data-home={activePath === '/'}>
             {tvMode && (
               <nav aria-label='电视导航' className='ui-tv-nav'>
-                <span className='ui-brand'>{siteName}</span>
+                <span className='ui-brand'>
+                  <span className='ui-brand-mark'>
+                    <Image
+                      src='/logo.png'
+                      alt=''
+                      width={32}
+                      height={32}
+                      aria-hidden
+                      className='h-8 w-8 shrink-0 object-cover'
+                    />
+                  </span>
+                  <span>{siteName}</span>
+                </span>
                 {tvNavigation.map(({ href, label, key, icon: Icon }) => (
                   <Link
                     key={key}

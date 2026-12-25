@@ -39,9 +39,18 @@ jest.mock('@/components/ThemeToggle', () => ({
   ThemeToggle: () => <button type='button'>Theme</button>,
 }));
 
+const getLoginSubmitButton = () => {
+  const button = screen
+    .getAllByRole('button', { name: '登录' })
+    .find((btn) => btn.getAttribute('type') === 'submit');
+  if (!button) throw new Error('登录提交按钮未找到');
+  return button;
+};
+
 describe('LoginPage invite link', () => {
   beforeEach(() => {
     mockSearchParams = new URLSearchParams();
+    window.history.replaceState(null, '', '/login');
     localStorage.clear();
     document.getElementById('cf-turnstile-script')?.remove();
     delete window.turnstile;
@@ -124,11 +133,37 @@ describe('LoginPage invite link', () => {
       'autocomplete',
       'new-password'
     );
-    expect(
-      screen.getByRole('button', { name: '创建 KatelyaTV 账号' })
-    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: '创建账号' })).toBeDisabled();
+    expect(new URLSearchParams(window.location.search).get('mode')).toBe(
+      'register'
+    );
     expect(await screen.findByLabelText('邀请码')).toBeInTheDocument();
     expect(document.getElementById('register-turnstile')).not.toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '登录', pressed: false })
+    );
+    expect(new URLSearchParams(window.location.search).get('mode')).toBeNull();
+  });
+
+  it('opens registration mode when URL has mode=register and registration is enabled', async () => {
+    mockSearchParams = new URLSearchParams('mode=register');
+    window.RUNTIME_CONFIG = {
+      STORAGE_TYPE: 'd1',
+      ENABLE_REGISTER: true,
+      REGISTER_INVITE_REQUIRED: true,
+      TURNSTILE_SITE_KEY: 'site-key',
+    };
+
+    render(<LoginPage />);
+
+    expect(
+      await screen.findByRole('heading', { name: '创建账号' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '注册', pressed: true })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '创建账号' })).toBeDisabled();
   });
 
   it('sanitizes unsafe post-login redirect targets', async () => {
@@ -167,7 +202,7 @@ describe('LoginPage invite link', () => {
       fireEvent.change(await screen.findByLabelText('访问密码'), {
         target: { value: 'password123' },
       });
-      fireEvent.click(screen.getByRole('button', { name: '进入 KatelyaTV' }));
+      fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
       await waitFor(() => {
         expect(fetchMock).toHaveBeenCalled();
@@ -242,7 +277,7 @@ describe('LoginPage invite link', () => {
       'aria-pressed',
       'true'
     );
-    fireEvent.click(screen.getByRole('button', { name: '进入 KatelyaTV' }));
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('密码错误');
     expect(password).toHaveAttribute('aria-invalid', 'true');
     expect(password).toHaveAttribute('aria-describedby', 'auth-error');
@@ -286,7 +321,7 @@ describe('LoginPage invite link', () => {
     fireEvent.change(screen.getByLabelText('访问密码'), {
       target: { value: 'password123' },
     });
-    fireEvent.click(screen.getByRole('button', { name: '进入 KatelyaTV' }));
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalled();
@@ -341,7 +376,7 @@ describe('LoginPage invite link', () => {
       fireEvent.click(
         screen.getByRole('checkbox', { name: '在此设备保持登录 30 天' })
       );
-      fireEvent.click(screen.getByRole('button', { name: '进入 KatelyaTV' }));
+      fireEvent.click(getLoginSubmitButton());
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
       expect(JSON.parse(fetchMock.mock.calls[0][1].body).rememberMe).toBe(true);
       await waitFor(() =>
@@ -359,7 +394,7 @@ describe('LoginPage invite link', () => {
       fireEvent.change(screen.getByLabelText('访问密码'), {
         target: { value: 'password123' },
       });
-      fireEvent.click(screen.getByRole('button', { name: '进入 KatelyaTV' }));
+      fireEvent.click(getLoginSubmitButton());
       await waitFor(() =>
         expect(localStorage.getItem('katelya.rememberLogin')).toBeNull()
       );
@@ -384,7 +419,7 @@ describe('LoginPage invite link', () => {
     fireEvent.click(
       screen.getByRole('checkbox', { name: '在此设备保持登录 30 天' })
     );
-    fireEvent.click(screen.getByRole('button', { name: '进入 KatelyaTV' }));
+    fireEvent.click(getLoginSubmitButton());
     expect(await screen.findByText('密码错误')).toBeInTheDocument();
     expect(localStorage.getItem('katelya.rememberLogin')).toBeNull();
     expect(localStorage.getItem('katelya.rememberedUsername')).toBeNull();

@@ -47,14 +47,13 @@ interface HomeHeroProps {
   testSession?: boolean;
 }
 
-function HomeHeroSkeleton() {
+export function HomeHeroSkeleton() {
   return (
     <section aria-busy='true' aria-label='为你推荐' className='ui-home-feature'>
       <div className='ui-home-feature-stage'>
         <div className='ui-skeleton-block ui-home-feature-stage-fill' />
         <div className='ui-home-feature-body'>
           <div className='ui-home-feature-copy'>
-            <div className='ui-skeleton-block h-3 w-24 rounded-ui-sm' />
             <div className='ui-skeleton-block h-9 w-3/4 rounded-ui-sm' />
             <div className='ui-skeleton-block h-4 w-1/2 rounded-ui-sm' />
             <div className='ui-skeleton-block h-11 w-28 rounded-ui-sm' />
@@ -209,7 +208,7 @@ export default function HomeHero({
 
   const extraMeta = activeEnrichment?.matched
     ? [
-        (activeEnrichment.genres ?? []).slice(0, 2).join(' / '),
+        ...(activeEnrichment.genres ?? []).slice(0, 2),
         activeEnrichment.runtime ? `${activeEnrichment.runtime} 分钟` : '',
       ].filter(Boolean)
     : [];
@@ -218,9 +217,7 @@ export default function HomeHero({
     '&from=home-banner' +
     (testSession ? '&playbackTest=1' : '');
   const playHref = tvMode ? buildTvModeHref(href, true) : href;
-  const metadata = [item.year, MEDIA_TYPE_LABEL[type]]
-    .filter(Boolean)
-    .join(' · ');
+  const metadataItems = [item.year, MEDIA_TYPE_LABEL[type]].filter(Boolean);
   const playbackCardKey = `hero:douban:${item.id || item.title}`;
 
   const handlePlay = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -290,7 +287,6 @@ export default function HomeHero({
 
         <div className='ui-home-feature-body'>
           <div className='ui-home-feature-copy'>
-            <p className='ui-home-feature-kicker'>今日私人放映</p>
             <h2 className='ui-home-feature-title line-clamp-2'>{item.title}</h2>
             <div className='ui-home-feature-meta'>
               {item.rate && (
@@ -303,7 +299,9 @@ export default function HomeHero({
                   豆瓣 {item.rate}
                 </span>
               )}
-              {metadata && <span>{metadata}</span>}
+              {metadataItems.map((entry) => (
+                <span key={entry}>{entry}</span>
+              ))}
               {extraMeta.map((entry) => (
                 <span key={entry}>{entry}</span>
               ))}

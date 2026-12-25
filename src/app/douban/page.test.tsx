@@ -6,7 +6,11 @@ import { getDoubanCategories } from '@/lib/douban.client';
 import DoubanPage from './page';
 
 let mockParams = new URLSearchParams();
-jest.mock('next/navigation', () => ({ useSearchParams: () => mockParams }));
+const replace = jest.fn();
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ replace }),
+  useSearchParams: () => mockParams,
+}));
 jest.mock('@/lib/douban.client', () => ({ getDoubanCategories: jest.fn() }));
 jest.mock('@/components/PageLayout', () => ({
   __esModule: true,
@@ -35,13 +39,18 @@ const item = {
 
 beforeEach(() => {
   mockParams = new URLSearchParams('type=movie');
+  replace.mockReset();
   fetchCategories.mockReset();
   fetchCategories.mockResolvedValue({ code: 200, message: '', list: [item] });
 });
 
-it('retains movie filter request values through the shared selectors', async () => {
+it('retains movie filter request values through the shared selectors and syncs to URL', async () => {
   render(<DoubanPage />);
   await screen.findByRole('button', { name: '测试影片' });
+  expect(screen.queryByText('精选片单')).not.toBeInTheDocument();
+  expect(screen.getByRole('navigation', { name: '影片分类' })).toHaveClass(
+    'md:hidden'
+  );
   fireEvent.click(screen.getByRole('button', { name: '最新电影' }));
   fireEvent.click(screen.getByRole('button', { name: '日本' }));
   await waitFor(() =>
@@ -53,7 +62,32 @@ it('retains movie filter request values through the shared selectors', async () 
       pageStart: 0,
     })
   );
+  expect(replace).toHaveBeenLastCalledWith(
+    '/douban?type=movie&tag=%E6%9C%80%E6%96%B0&region=%E6%97%A5%E6%9C%AC',
+    { scroll: false }
+  );
   expect(screen.getByRole('button', { name: '最新电影' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+});
+
+it('hydrates primary and secondary selections from URL searchParams', async () => {
+  mockParams = new URLSearchParams('type=movie&tag=豆瓣高分&region=韩国');
+  render(<DoubanPage />);
+  await screen.findByRole('button', { name: '测试影片' });
+  expect(fetchCategories).toHaveBeenCalledWith({
+    kind: 'movie',
+    category: '豆瓣高分',
+    type: '韩国',
+    pageLimit: 25,
+    pageStart: 0,
+  });
+  expect(screen.getByRole('button', { name: '豆瓣高分' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  expect(screen.getByRole('button', { name: '韩国' })).toHaveAttribute(
     'aria-pressed',
     'true'
   );

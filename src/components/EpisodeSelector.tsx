@@ -161,7 +161,6 @@ interface EpisodeSelectorProps {
   currentId?: string;
   currentPlaybackVerified?: boolean;
   videoTitle?: string;
-  videoYear?: string;
   availableSources?: SearchResult[];
   sourceSearchLoading?: boolean;
   sourceSearchError?: string | null;
@@ -266,7 +265,7 @@ function useEpisodeSelectorState({
   const [localTab, setLocalTab] = useState<'episodes' | 'sources'>(
     totalEpisodes > 1 ? 'episodes' : 'sources'
   );
-  const activeTab = controlledTab ?? localTab;
+  const activeTab = totalEpisodes <= 1 ? 'sources' : controlledTab ?? localTab;
   const setActiveTab = onTabChange ?? setLocalTab;
 
   // 当前分页索引（0 开始）
@@ -1159,7 +1158,6 @@ function useEpisodeSelectorState({
 
   return {
     activeTab,
-    availableSources,
     currentPage,
     descending,
     episodesPerPage,
@@ -1184,7 +1182,6 @@ function useEpisodeSelectorState({
 const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
   const {
     activeTab,
-    availableSources,
     currentPage,
     descending,
     episodesPerPage,
@@ -1210,15 +1207,13 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
       data-tv-mode={tvMode ? 'true' : undefined}
       className='ui-player-selector flex max-h-[640px] min-h-[260px] flex-col text-[rgb(var(--ui-text))]'
     >
-      {/* 主要的 Tab 切换 */}
-      <div
-        className={`mb-3 grid flex-shrink-0 gap-1 rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] p-1 ${
-          totalEpisodes > 1 ? 'grid-cols-2' : 'grid-cols-1'
-        }`}
-        role='tablist'
-        aria-label='播放控制'
-      >
-        {totalEpisodes > 1 && (
+      {/* 主要的 Tab 切换（单集影片仅展示线路，无需单标签 Tab 栏） */}
+      {totalEpisodes > 1 ? (
+        <div
+          className='mb-3 grid flex-shrink-0 grid-cols-2 gap-1 rounded-ui-sm bg-[rgb(var(--ui-surface-strong))] p-1'
+          role='tablist'
+          aria-label='播放控制'
+        >
           <button
             type='button'
             role='tab'
@@ -1234,23 +1229,23 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
           >
             选集
           </button>
-        )}
-        <button
-          type='button'
-          role='tab'
-          aria-selected={activeTab === 'sources'}
-          onClick={handleSourceTabClick}
-          className={`min-h-11 rounded-ui-sm px-4 py-2.5 text-center text-sm font-semibold transition-colors duration-150
+          <button
+            type='button'
+            role='tab'
+            aria-selected={activeTab === 'sources'}
+            onClick={handleSourceTabClick}
+            className={`min-h-11 rounded-ui-sm px-4 py-2.5 text-center text-sm font-semibold transition-colors duration-150
                 ${
                   activeTab === 'sources'
                     ? 'bg-[rgb(var(--ui-accent))] text-[rgb(var(--ui-on-accent))]'
                     : 'text-[rgb(var(--ui-text-muted))] hover:bg-[rgb(var(--ui-surface))] hover:text-[rgb(var(--ui-text))]'
                 }
             `.trim()}
-        >
-          线路
-        </button>
-      </div>
+          >
+            线路
+          </button>
+        </div>
+      ) : null}
 
       {activeTab === 'episodes' && (
         <EpisodeSelectorEpisodes
@@ -1269,9 +1264,9 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
       {activeTab === 'sources' && (
         <EpisodeSelectorSources
           tvMode={tvMode}
+          totalEpisodes={totalEpisodes}
           sourceSearchLoading={sourceSearchLoading}
           sourceSearchError={sourceSearchError}
-          availableSourcesCount={availableSources.length}
           sourceAvailabilityList={sourceAvailabilityList}
           currentPlaybackVerified={props.currentPlaybackVerified}
           videoTitle={videoTitle}

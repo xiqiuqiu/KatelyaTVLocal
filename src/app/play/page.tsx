@@ -12,7 +12,14 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useReducer, useRef, useState } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 
 import { shouldShowMarkAdControl } from '@/lib/ad-skip-mark-control';
 import {
@@ -523,7 +530,7 @@ function StartupBudgetPanel({
               className='ui-secondary-button'
               onClick={onManual}
             >
-              手动换线
+              切换线路
             </button>
           </>
         )}
@@ -553,7 +560,7 @@ function StartupBudgetPanel({
           className='ui-secondary-button'
           onClick={onLeave}
         >
-          返回
+          返回上一页
         </button>
       </div>
     </dialog>
@@ -604,50 +611,42 @@ function PlayErrorView({
 }) {
   const errorCopy: Record<
     PlaybackErrorKind,
-    { title: string; description: string; eyebrow: string }
+    { title: string; description: string }
   > = {
     'missing-params': {
-      eyebrow: '播放参数缺失',
       title: '缺少必要播放信息',
-      description: '当前链接没有提供可用于定位影片的片名或播放源。',
+      description: '当前链接没有提供可用于定位影片的片名或线路。',
     },
     'not-found': {
-      eyebrow: '资源未命中',
       title: '未找到匹配结果',
-      description: '当前片名或播放源没有匹配到可播放资源，可以重新搜索片名。',
+      description: '当前片名或线路没有匹配到可播放资源，可以重新搜索片名。',
     },
     'missing-episode': {
-      eyebrow: '目标集暂不可用',
       title: '暂未找到这一集',
       description:
         '当前线路和其他候选暂未提供所选集数，可以稍后重试，或搜索片名查找其他资源。',
     },
     'history-expired': {
-      eyebrow: '历史记录已过期',
       title: '旧播放记录暂时不可用',
       description:
         '这条历史记录对应的资源站资源可能已经下架或更换编号，当前也没有找到可替代线路。',
     },
     'device-unsupported': {
-      eyebrow: '设备不受支持',
       title: '当前 Apple 播放环境不可用',
       description:
-        '请升级到支持 ManagedMediaSource 的 iOS 或 iPadOS 版本后重试。',
+        '当前系统版本不支持播放，请升级至 iOS / iPadOS 17.1 及以上版本',
     },
     'source-unavailable': {
-      eyebrow: '线路不可用',
-      title: '当前播放源不可用',
-      description: '可以重新尝试，或返回搜索页选择其他播放源。',
+      title: '当前线路不可用',
+      description: '可以重新加载，或返回搜索页选择其他线路。',
     },
     player: {
-      eyebrow: '播放器异常',
       title: '播放器初始化失败',
       description: '播放环境没有正常创建，可以刷新后重试。',
     },
     generic: {
-      eyebrow: '播放异常',
       title: '播放遇到问题',
-      description: '请检查网络连接，或稍后重新尝试。',
+      description: '请检查网络连接，或稍后重新加载。',
     },
   };
   const copy = errorCopy[session.errorKind] || errorCopy.generic;
@@ -668,16 +667,13 @@ function PlayErrorView({
             <h2 className='text-2xl font-semibold tracking-tight text-[rgb(var(--ui-text))] sm:text-3xl'>
               {copy.title}
             </h2>
-            <p className='mx-auto max-w-md text-sm leading-6 text-[rgb(var(--ui-text-muted))]'>
+            <p className='text-sm leading-6 text-[rgb(var(--ui-text-muted))]'>
               {copy.description}
             </p>
           </div>
 
           <div className='mt-7 rounded-ui-md border border-[rgb(var(--ui-critical)/0.22)] bg-[rgb(var(--ui-critical)/0.08)] px-4 py-3 text-sm font-medium text-[rgb(var(--ui-text))]'>
-            <p className='font-semibold text-[rgb(var(--ui-critical))]'>
-              {copy.eyebrow}
-            </p>
-            <p className='mt-1'>{session.error}</p>
+            <p>{session.error}</p>
           </div>
 
           <div className='mt-8 grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(140px,1fr))]'>
@@ -687,7 +683,7 @@ function PlayErrorView({
               className='ui-primary-button'
             >
               <RefreshCw className='h-4 w-4' />
-              重新尝试
+              重新加载
             </button>
 
             {searchTarget ? (
@@ -737,7 +733,7 @@ function PlayErrorView({
               className='ui-secondary-button'
             >
               <ArrowLeft className='h-4 w-4' />
-              返回上页
+              返回上一页
             </button>
           </div>
         </Surface>
@@ -751,18 +747,18 @@ function PlayPageHeading({
 }: {
   session: Extract<ReturnType<typeof usePlayPageSession>, { phase: 'ready' }>;
 }) {
+  const subtitleItems = [
+    session.totalEpisodes > 1
+      ? `第 ${session.currentEpisodeIndex + 1} 集`
+      : null,
+    session.detail?.source_name || null,
+    session.detail?.year || session.videoYear || null,
+  ].filter((item): item is string => Boolean(item));
+
   return (
     <PlayerHeader
-      title={session.videoTitle || '影片标题'}
-      subtitle={[
-        session.totalEpisodes > 1
-          ? `第 ${session.currentEpisodeIndex + 1} 集`
-          : null,
-        session.detail?.source_name || null,
-        session.detail?.year || session.videoYear || null,
-      ]
-        .filter(Boolean)
-        .join(' · ')}
+      title={session.videoTitle || session.detail?.title || ''}
+      subtitleItems={subtitleItems}
       actions={
         <>
           <button
@@ -846,7 +842,7 @@ function PlayVideoSurface({
               role='status'
               className='rounded-ui-sm bg-black/80 px-4 py-2 text-sm text-white'
             >
-              备用线路已用完，继续播放已缓冲内容
+              其他线路暂不可用，将继续播放已加载画面
             </p>
           </div>
         )}
@@ -856,22 +852,19 @@ function PlayVideoSurface({
             className='absolute inset-0 z-[80] flex items-center justify-center bg-black/85 px-4'
           >
             <div className='w-full max-w-sm rounded-ui-md border border-white/15 bg-black/90 p-5 text-center text-white shadow-ui-strong'>
-              <p className='text-xs font-semibold uppercase tracking-[0.22em] text-amber-200/90'>
-                播放中断
-              </p>
-              <h3 className='mt-2 text-lg font-semibold'>
+              <h3 className='text-lg font-semibold'>
                 {session.inPlayerFailure.reason === 'source-unavailable-paused'
                   ? '暂停期间线路已中断'
                   : '当前线路无法继续恢复'}
               </h3>
               <p className='mt-2 text-sm leading-6 text-white/70'>
                 {session.inPlayerFailure.reason === 'source-unavailable-paused'
-                  ? '已保持暂停。可以重试当前线路、手动切换其他源，或离开播放页。'
+                  ? '已保持暂停。可以重试当前线路、切换其他线路，或返回上一页。'
                   : missingAlternateEpisode
                   ? `其他线路暂未提供第 ${
                       session.currentEpisodeIndex + 1
-                    } 集。可重试当前线路，或选择其他集数后换线。`
-                  : '可以重试当前线路、手动切换其他源，或离开播放页。'}
+                    } 集。可重试当前线路，或选择其他集数后切换线路。`
+                  : '可以重试当前线路、切换其他线路，或返回上一页。'}
               </p>
               <div className='mt-5 grid gap-2'>
                 <button
@@ -879,14 +872,14 @@ function PlayVideoSurface({
                   onClick={session.handleRetryPlayback}
                   className='inline-flex min-h-11 items-center justify-center rounded-ui-md bg-white px-4 text-sm font-semibold text-black transition hover:bg-white/90'
                 >
-                  重试
+                  重试当前线路
                 </button>
                 <button
                   type='button'
                   onClick={() => session.handleOpenRecoveryPanel('sources')}
                   className='inline-flex min-h-11 items-center justify-center rounded-ui-md border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
                 >
-                  手动换源
+                  切换线路
                 </button>
                 {session.totalEpisodes > 1 && (
                   <button
@@ -902,7 +895,7 @@ function PlayVideoSurface({
                   onClick={() => session.router.back()}
                   className='inline-flex min-h-11 items-center justify-center rounded-ui-md px-4 text-sm font-semibold text-white/80 transition hover:text-white'
                 >
-                  离开
+                  返回上一页
                 </button>
               </div>
             </div>
@@ -1017,7 +1010,7 @@ function PlayEpisodeColumn({
       <div className='mb-4 flex items-center justify-between gap-3'>
         <div>
           <h2 className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
-            选集与线路
+            {session.totalEpisodes > 1 ? '选集与线路' : '播放线路'}
           </h2>
         </div>
         {!session.isEpisodeSelectorCollapsed && (
@@ -1028,10 +1021,10 @@ function PlayEpisodeColumn({
               )
             }
             className='ui-secondary-button'
-            title='隐藏选集面板'
+            title='收起面板'
             type='button'
           >
-            隐藏
+            收起面板
           </button>
         )}
       </div>
@@ -1064,12 +1057,13 @@ function PlayEpisodeColumn({
 
       {session.isEpisodeSelectorCollapsed && (
         <button
+          data-episode-sidebar-expand='true'
           onClick={() => session.setIsEpisodeSelectorCollapsed(false)}
           className='ui-secondary-button w-full'
-          title='显示选集面板'
+          title={session.totalEpisodes > 1 ? '展开面板' : '展开线路'}
           type='button'
         >
-          显示选集
+          {session.totalEpisodes > 1 ? '展开面板' : '展开线路'}
         </button>
       )}
     </PlayerSidebar>
@@ -1597,7 +1591,7 @@ function usePlayPageSession() {
     return (
       Array.from(
         document.querySelectorAll<HTMLElement>(
-          '.ui-player-selector [role="tab"][aria-selected="true"], .ui-player-sidebar button[title="显示选集面板"]'
+          '.ui-player-selector [role="tab"][aria-selected="true"], .ui-player-selector .ui-player-source-grid button, .ui-player-sidebar button[data-episode-sidebar-expand="true"]'
         )
       ).find(
         (candidate) =>
@@ -2066,9 +2060,31 @@ function usePlayPageSession() {
   // 折叠状态（仅在 lg 及以上屏幕有效）
   const [isEpisodeSelectorCollapsed, setIsEpisodeSelectorCollapsed] =
     useState(false);
-  const [episodeSelectorTab, setEpisodeSelectorTab] = useState<
+  const syncPlayUrlParam = useCallback((key: string, value: string | null) => {
+    if (typeof window === 'undefined') return;
+    const nextUrl = new URL(window.location.href);
+    if (value === null) {
+      nextUrl.searchParams.delete(key);
+    } else {
+      nextUrl.searchParams.set(key, value);
+    }
+    if (nextUrl.toString() !== window.location.href) {
+      window.history.replaceState({}, '', nextUrl.toString());
+    }
+  }, []);
+  const [episodeSelectorTab, setEpisodeSelectorTabState] = useState<
     'episodes' | 'sources' | undefined
-  >();
+  >(() => {
+    const tab = searchParams.get('tab');
+    return tab === 'sources' || tab === 'episodes' ? tab : undefined;
+  });
+  const setEpisodeSelectorTab = useCallback(
+    (tab: 'episodes' | 'sources' | undefined) => {
+      setEpisodeSelectorTabState(tab);
+      syncPlayUrlParam('tab', tab === 'sources' ? 'sources' : null);
+    },
+    [syncPlayUrlParam]
+  );
 
   // 播放进度保存相关
   const saveIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -3794,7 +3810,7 @@ function usePlayPageSession() {
     const playlist = latestMediaPlaylistRef.current;
     const clickTimeSeconds = video?.currentTime ?? currentPlayTimeRef.current;
     if (!playlist?.content || !Number.isFinite(clickTimeSeconds)) {
-      showAdSkipMarkFeedback('暂无法标记：播放列表尚未就绪');
+      showAdSkipMarkFeedback('视频加载中，请稍后再试');
       emitPlaybackDebugLog('adSkip.mark-miss', '手动标记广告缺少播放列表', {
         clickTimeSeconds,
         hasPlaylist: Boolean(playlist?.content),
@@ -3808,7 +3824,7 @@ function usePlayPageSession() {
       playlist.url
     );
     if (!snapped) {
-      showAdSkipMarkFeedback('当前位置不在可识别的广告结构块内');
+      showAdSkipMarkFeedback('当前位置未检测到可跳过的广告片段');
       emitPlaybackDebugLog(
         'adSkip.mark-miss',
         '手动标记广告未命中结构块（弱信号）',
@@ -5797,7 +5813,7 @@ function usePlayPageSession() {
       dispatchVideoPlaybackUi({ type: 'url.clear' });
       dispatchVideoPlaybackUi({ type: 'loading.end' });
       setPlaybackError(
-        '当前 Apple 设备不支持 ManagedMediaSource，请升级到 iOS 或 iPadOS 17.1 及以上版本。',
+        '当前系统版本不支持播放，请升级至 iOS / iPadOS 17.1 及以上版本',
         'device-unsupported'
       );
       return;
@@ -6771,7 +6787,7 @@ function usePlayPageSession() {
             if (cancelled) return;
             if (!preferredSource) {
               setPlaybackError(
-                '当前没有可直连的播放源，请稍后重试',
+                '当前没有可直连的线路，请稍后重试',
                 'source-unavailable'
               );
               setLoading(false);
@@ -7028,7 +7044,7 @@ function usePlayPageSession() {
             );
       if (rememberedStatus?.kind === 'unavailable') {
         dispatchVideoPlaybackUi({ type: 'loading.end' });
-        const message = rememberedStatus.reason || '该播放源当前不可用';
+        const message = rememberedStatus.reason || '该线路当前不可用';
         // Stay on the line that is still playing; only a page with no live
         // player falls back to the error view.
         if (artPlayerRef.current) {
@@ -7197,7 +7213,7 @@ function usePlayPageSession() {
     } catch (err) {
       // 隐藏换源加载状态
       dispatchVideoPlaybackUi({ type: 'loading.end' });
-      setPlaybackError(err instanceof Error ? err.message : '换源失败');
+      setPlaybackError(err instanceof Error ? err.message : '切换线路失败');
       return false;
     }
   };
@@ -7477,6 +7493,7 @@ function usePlayPageSession() {
       });
     }
     setCurrentEpisodeIndex(episodeIndex);
+    syncPlayUrlParam('episode', String(episodeIndex + 1));
   };
 
   const handleEpisodeChange = (episodeNumber: number) => {
@@ -8592,7 +8609,7 @@ function usePlayPageSession() {
                     console.error(reason);
                     hls.destroy();
                     setPlaybackError(
-                      '当前播放源不可恢复，请稍后重试或手动换源',
+                      '当前线路不可恢复，请稍后重试或切换线路',
                       'source-unavailable'
                     );
                     return true;
@@ -9175,7 +9192,7 @@ function usePlayPageSession() {
           },
           icons: {
             loading:
-              '<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgdmlld0JveD0iMCAwIDUwIDUwIj48cGF0aCBkPSJNMjUuMjUxIDYuNDYxYy0xMC4zMTggMC0xOC42ODMgOC4zNjUtMTguNjgzIDE4LjY4M2g0LjA2OGMwLTguMDcgNi41NDUtMTQuNjE1IDE0LjYxNS0xNC42MTVWNi40NjF6IiBmaWxsPSIjMDA5Njg4Ij48YW5pbWF0ZVRyYW5zZm9ybSBhdHRyaWJ1dGVOYW1lPSJ0cmFuc2Zvcm0iIGF0dHJpYnV0ZVR5cGU9IlhNTCIgZHVyPSIxcyIgZnJvbT0iMCAyNSAyNSIgcmVwZWF0Q291bnQ9ImluZGVmaW5pdGUiIHRvPSIzNjAgMjUgMjUiIHR5cGU9InJvdGF0ZSIvPjwvcGF0aD48L3N2Zz4=">',
+              '<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 50 50"><path d="M25.251 6.461c-10.318 0-18.683 8.365-18.683 18.683h4.068c0-8.07 6.545-14.615 14.615-14.615V6.461z" fill="rgb(var(--ui-accent))"><animateTransform attributeName="transform" attributeType="XML" dur="1s" from="0 25 25" repeatCount="indefinite" to="360 25 25" type="rotate"/></path></svg>',
           },
           // 控制栏配置
           controls: [
@@ -9183,6 +9200,13 @@ function usePlayPageSession() {
               name: 'nextEpisode',
               position: 'left',
               index: 13,
+              style:
+                detailRef.current?.episodes &&
+                detailRef.current.episodes.length > 1 &&
+                currentEpisodeIndexRef.current <
+                  detailRef.current.episodes.length - 1
+                  ? {}
+                  : { display: 'none' },
               html: '<i class="art-icon flex"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" fill="currentColor"/></svg></i>',
               tooltip: '播放下一集',
               click: function () {
@@ -9582,6 +9606,7 @@ function usePlayPageSession() {
                   return;
                 }
                 setCurrentEpisodeIndex(nextEpisodeIndex);
+                syncPlayUrlParam('episode', String(nextEpisodeIndex + 1));
               }, 1000);
             });
           }
@@ -9619,6 +9644,20 @@ function usePlayPageSession() {
       cancelled = true;
     };
   }, [videoUrl, loading, playerSetupGeneration]);
+
+  useEffect(() => {
+    const playerEl = artPlayerRef.current?.template?.$player as
+      | HTMLElement
+      | undefined;
+    const nextControl = playerEl?.querySelector<HTMLElement>(
+      '.art-control-nextEpisode'
+    );
+    if (!nextControl) return;
+    const hasNext =
+      totalEpisodes > 1 && currentEpisodeIndex < totalEpisodes - 1;
+    nextControl.style.display = hasNext ? '' : 'none';
+    nextControl.hidden = !hasNext;
+  }, [totalEpisodes, currentEpisodeIndex, videoUrl, loading]);
 
   // 当组件卸载时清理定时器
   useEffect(() => {

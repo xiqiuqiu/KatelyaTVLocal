@@ -477,7 +477,7 @@ export function getSourceStatusLabel(status: SourceStatus): string {
     case 'probing':
       return '检测中';
     case 'direct':
-      return '推荐·直连';
+      return '推荐直连';
     case 'playable':
       return '可尝试';
     case 'unavailable':
@@ -508,7 +508,7 @@ export function getSourceStatusDescription(
     case 'direct':
       return '推荐优先使用，浏览器可直接播放';
     case 'playable':
-      return '可尝试播放，失败时可换源';
+      return '可尝试播放，失败时可切换线路';
     case 'unavailable':
       return '该线路当前不可用';
     default:

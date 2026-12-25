@@ -5,6 +5,7 @@ import { getSearchHistory, subscribeToDataUpdates } from '@/lib/db.client';
 import SearchPage from '@/app/search/page';
 
 const push = jest.fn();
+const replace = jest.fn();
 let mockSearchParams = new URLSearchParams();
 const mockSearchParamsAdapter = {
   get: (key: string) => mockSearchParams.get(key),
@@ -14,6 +15,7 @@ const mockSearchParamsAdapter = {
 jest.mock('next/navigation', () => ({
   useRouter: () => ({
     push,
+    replace,
   }),
   useSearchParams: () => mockSearchParamsAdapter,
 }));
@@ -124,6 +126,7 @@ jest.mock(
 );
 
 jest.mock('@/components/ui/LoadingPrimitives', () => ({
+  SkeletonBlock: () => <div data-testid='skeleton-block' />,
   SkeletonPosterCard: () => <div>loading</div>,
   SkeletonResultCard: () => <div>loading</div>,
 }));
@@ -244,7 +247,7 @@ describe('SearchPage', () => {
 
     expect(screen.queryByTestId('ai-find-panel')).not.toBeInTheDocument();
     expect(screen.getByRole('region', { name: '开始搜索' })).toHaveTextContent(
-      '找到下一部想看的'
+      '搜索影片'
     );
     expect(global.fetch).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '普通搜索' })).toHaveAttribute(
@@ -262,6 +265,9 @@ describe('SearchPage', () => {
       'aria-pressed',
       'true'
     );
+    expect(replace).toHaveBeenLastCalledWith('/search?mode=ai', {
+      scroll: false,
+    });
   });
 
   it('opens AI mode from URL params and passes the search query into the panel', async () => {
@@ -420,18 +426,22 @@ describe('SearchPage', () => {
     });
 
     expect(await screen.findByText('只有电影')).toBeInTheDocument();
-    expect(screen.getByLabelText('聚合')).toBeInTheDocument();
-
-    const aggregateToggle = screen.getByRole('checkbox');
-    expect(aggregateToggle).toBeChecked();
+    const aggregateToggle = screen.getByRole('switch', { name: '聚合' });
+    expect(aggregateToggle).toHaveAttribute('aria-checked', 'true');
 
     fireEvent.click(aggregateToggle);
-    expect(aggregateToggle).not.toBeChecked();
+    expect(aggregateToggle).toHaveAttribute('aria-checked', 'false');
+    expect(replace).toHaveBeenLastCalledWith(
+      '/search?q=%E5%BA%86%E4%BD%99%E5%B9%B4&view=all',
+      { scroll: false }
+    );
     expect(screen.getByText('只有电影')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '剧集 0' }));
     expect(screen.getByText('该分类下暂无结果')).toBeInTheDocument();
     expect(screen.queryByText('只有电影')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看全部结果' }));
+    expect(screen.getByText('只有电影')).toBeInTheDocument();
   });
 
   it('submits trimmed TV queries and keeps history in TV mode', async () => {
@@ -462,7 +472,9 @@ describe('SearchPage', () => {
       'data-tv-mode',
       'true'
     );
-    expect(push).toHaveBeenLastCalledWith('/search?tv=1&mode=ai');
+    expect(replace).toHaveBeenLastCalledWith('/search?tv=1&mode=ai', {
+      scroll: false,
+    });
   });
 
   it('opens TV AI directly without searching the description through normal search and retains mode on switching', async () => {
@@ -475,7 +487,12 @@ describe('SearchPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '普通搜索' }));
     await act(async () => undefined);
     expect(screen.getByRole('searchbox')).toHaveValue('港片');
-    expect(push).toHaveBeenLastCalledWith('/search?tv=1&q=%E6%B8%AF%E7%89%87');
+    expect(replace).toHaveBeenLastCalledWith(
+      '/search?tv=1&q=%E6%B8%AF%E7%89%87',
+      {
+        scroll: false,
+      }
+    );
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -587,4 +604,115 @@ describe('SearchPage', () => {
       errorSpy.mockRestore();
     }
   );
+
+  it('reads initial category and view params from URL and avoids flashing start empty state before history loads', async () => {
+    let resolveHistory: (value: string[]) => void = () => undefined;
+    mockedGetSearchHistory.mockReturnValue(
+      new Promise<string[]>((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    const view = render(<SearchPage />);
+    expect(
+      screen.queryByRole('region', { name: '开始搜索' })
+    ).not.toBeInTheDocument();
+    await act(async () => {
+      resolveHistory([]);
+    });
+    expect(screen.getByRole('region', { name: '开始搜索' })).toHaveTextContent(
+      '搜索影片'
+    );
+    view.unmount();
+
+    mockSearchParams = new URLSearchParams('q=庆余年&category=movie&view=all');
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = jest
+      .fn()
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ results: sampleResults }),
+      });
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    expect(screen.getByText('电影甲')).toBeInTheDocument();
+    expect(screen.queryByText('剧集乙')).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: '聚合' })).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    expect(global.requestAnimationFrame).not.toHaveBeenCalled();
+  });
+
+  it('caps long search history and long result lists with progressive disclosure and offers AI CTA on empty results', async () => {
+    mockedGetSearchHistory.mockResolvedValue(
+      Array.from({ length: 12 }, (_, index) => `历史词${index + 1}`)
+    );
+
+    const historyView = render(<SearchPage />);
+    await act(async () => undefined);
+
+    expect(
+      screen.getByRole('button', { name: '清空历史' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '历史词10' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '历史词11' })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '显示更多' }));
+    expect(
+      screen.getByRole('button', { name: '历史词12' })
+    ).toBeInTheDocument();
+    historyView.unmount();
+
+    mockSearchParams = new URLSearchParams('q=冷门词');
+    const manyResults = Array.from({ length: 26 }, (_, index) => ({
+      id: `item-${index + 1}`,
+      title: `影片${index + 1}`,
+      poster: 'https://img.example/a.jpg',
+      episodes: ['1'],
+      source: 's1',
+      source_name: '源1',
+      year: '2024',
+      type_name: '电影',
+    }));
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = jest
+      .fn()
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ results: manyResults }),
+      });
+
+    const resultsView = render(<SearchPage />);
+    await act(async () => undefined);
+
+    expect(screen.getAllByTestId('video-card')).toHaveLength(24);
+    fireEvent.click(screen.getByRole('button', { name: '显示更多' }));
+    expect(screen.getAllByTestId('video-card')).toHaveLength(26);
+    resultsView.unmount();
+
+    mockSearchParams = new URLSearchParams('q=不存在的片名');
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = jest
+      .fn()
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({ results: [] }),
+      });
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    expect(screen.getByText('未找到相关结果')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '试试 AI 找片' }));
+    expect(screen.getByTestId('ai-find-panel')).toBeInTheDocument();
+    expect(replace).toHaveBeenLastCalledWith(
+      '/search?q=%E4%B8%8D%E5%AD%98%E5%9C%A8%E7%9A%84%E7%89%87%E5%90%8D&mode=ai',
+      { scroll: false }
+    );
+  });
 });

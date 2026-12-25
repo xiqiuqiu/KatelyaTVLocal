@@ -2,15 +2,7 @@
 
 export const runtime = 'edge';
 
-import {
-  Eye,
-  EyeOff,
-  Hash,
-  Loader2,
-  LockKeyhole,
-  Tv,
-  UserRound,
-} from 'lucide-react';
+import { Eye, EyeOff, Loader2, Tv } from 'lucide-react';
 import Image from 'next/image';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
@@ -51,10 +43,6 @@ function LoginPageClient() {
   const tvMode = isTvMode(searchParams);
   const rootRef = useRef<HTMLDivElement>(null);
   useTvBrowseNavigation(rootRef, tvMode, '/login', true);
-  const modeHref = buildTvModeHref(
-    `/login?${searchParams.toString()}`,
-    !tvMode
-  );
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [username, setUsername] = useState('');
@@ -68,16 +56,71 @@ function LoginPageClient() {
   const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
   const [loginTurnstileRequired, setLoginTurnstileRequired] = useState(false);
   const [registerInviteRequired, setRegisterInviteRequired] = useState(true);
-  const [authMode, setAuthMode] = useState<AuthMode>(() =>
-    getInviteCodeFromSearchParams(searchParams) ? 'register' : 'login'
+  const [authMode, setAuthMode] = useState<AuthMode>(() => {
+    if (getInviteCodeFromSearchParams(searchParams)) return 'register';
+    if (
+      searchParams.get('mode') === 'register' &&
+      typeof window !== 'undefined' &&
+      Boolean(
+        window.RUNTIME_CONFIG?.STORAGE_TYPE &&
+          window.RUNTIME_CONFIG.STORAGE_TYPE !== 'localstorage' &&
+          window.RUNTIME_CONFIG?.ENABLE_REGISTER
+      )
+    ) {
+      return 'register';
+    }
+    return 'login';
+  });
+
+  const modeHrefParams = new URLSearchParams(searchParams.toString());
+  if (authMode === 'register' && shouldAskUsername && enableRegister) {
+    modeHrefParams.set('mode', 'register');
+  } else {
+    modeHrefParams.delete('mode');
+  }
+  const modeHrefQuery = modeHrefParams.toString();
+  const modeHref = buildTvModeHref(
+    modeHrefQuery ? `/login?${modeHrefQuery}` : '/login',
+    !tvMode
   );
+
+  const handleSwitchAuthMode = (nextMode: AuthMode) => {
+    setError(null);
+    setAuthMode(nextMode);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        if (nextMode === 'register') {
+          url.searchParams.set('mode', 'register');
+        } else {
+          url.searchParams.delete('mode');
+        }
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `${url.pathname}${url.search}${url.hash}`
+        );
+      } catch {
+        // Keep tab state working even if history API is restricted.
+      }
+    }
+  };
+
   useEffect(() => {
     const inviteCodeFromUrl = getInviteCodeFromSearchParams(searchParams);
     if (inviteCodeFromUrl) {
       setInviteCode(inviteCodeFromUrl);
       setAuthMode('register');
+      return;
     }
-  }, [searchParams]);
+    if (
+      searchParams.get('mode') === 'register' &&
+      shouldAskUsername &&
+      enableRegister
+    ) {
+      setAuthMode('register');
+    }
+  }, [searchParams, shouldAskUsername, enableRegister]);
 
   // 在客户端挂载后设置配置
   useEffect(() => {
@@ -311,8 +354,7 @@ function LoginPageClient() {
               />
             </div>
             <div className='ui-auth-story-copy'>
-              <p className='ui-auth-kicker'>{siteName} · Private Screening</p>
-              <h2 className='ui-auth-story-title mt-3 font-semibold'>
+              <h2 className='ui-auth-story-title font-semibold'>
                 你的私人放映厅
               </h2>
               <p className='ui-auth-story-desc mt-3'>
@@ -332,11 +374,6 @@ function LoginPageClient() {
                 <h1 className='ui-auth-title font-semibold'>
                   {authMode === 'register' ? '创建账号' : '欢迎回来'}
                 </h1>
-                <p className='ui-auth-hint mt-3 text-base leading-6 text-[rgb(var(--ui-text-muted))]'>
-                  {authMode === 'register'
-                    ? '完成验证，加入你的私人放映厅'
-                    : '登录后继续你的观影旅程'}
-                </p>
               </div>
 
               {shouldAskUsername && enableRegister && (
@@ -350,10 +387,7 @@ function LoginPageClient() {
                       type='button'
                       aria-pressed={authMode === mode}
                       data-tv-focus-key={`auth-tab-${mode}`}
-                      onClick={() => {
-                        setError(null);
-                        setAuthMode(mode as AuthMode);
-                      }}
+                      onClick={() => handleSwitchAuthMode(mode as AuthMode)}
                       className='ui-auth-tab'
                     >
                       {label}
@@ -386,10 +420,6 @@ function LoginPageClient() {
                       用户名
                     </label>
                     <div className='ui-auth-input-wrap relative'>
-                      <UserRound
-                        aria-hidden
-                        className='ui-auth-input-icon pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[rgb(var(--ui-text-muted))]'
-                      />
                       <input
                         id='username'
                         name='username'
@@ -405,7 +435,7 @@ function LoginPageClient() {
                             ? 'auth-tv-input-hint'
                             : undefined
                         }
-                        className='ui-auth-input ui-input block w-full !pl-12'
+                        className='ui-auth-input ui-input block w-full'
                         placeholder='输入用户名'
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
@@ -422,10 +452,6 @@ function LoginPageClient() {
                     访问密码
                   </label>
                   <div className='ui-auth-input-wrap relative'>
-                    <LockKeyhole
-                      aria-hidden
-                      className='ui-auth-input-icon pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[rgb(var(--ui-text-muted))]'
-                    />
                     <input
                       id='password'
                       name='password'
@@ -445,7 +471,7 @@ function LoginPageClient() {
                           ? 'auth-tv-input-hint'
                           : undefined
                       }
-                      className='ui-auth-input ui-input block w-full !pl-12 !pr-14'
+                      className='ui-auth-input ui-input block w-full !pr-14'
                       placeholder='输入访问密码'
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -495,10 +521,6 @@ function LoginPageClient() {
                             邀请码
                           </label>
                           <div className='ui-auth-input-wrap relative'>
-                            <Hash
-                              aria-hidden
-                              className='ui-auth-input-icon pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[rgb(var(--ui-text-muted))]'
-                            />
                             <input
                               id='inviteCode'
                               type='text'
@@ -512,7 +534,7 @@ function LoginPageClient() {
                                   ? 'auth-tv-input-hint'
                                   : undefined
                               }
-                              className='ui-auth-input ui-input block w-full !pl-12'
+                              className='ui-auth-input ui-input block w-full'
                               placeholder='输入邀请码'
                               value={inviteCode}
                               onChange={(e) => setInviteCode(e.target.value)}
@@ -582,9 +604,9 @@ function LoginPageClient() {
                       {authMode === 'register' ? '注册中...' : '登录中...'}
                     </>
                   ) : authMode === 'register' ? (
-                    `创建 ${siteName} 账号`
+                    '创建账号'
                   ) : (
-                    `进入 ${siteName}`
+                    '登录'
                   )}
                 </button>
               </form>

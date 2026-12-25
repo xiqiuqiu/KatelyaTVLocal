@@ -849,7 +849,7 @@ describe('PlayPage source initialization', () => {
         expect(
           screen.getByText('这次连接已等待 30 秒，暂未开始播放。')
         ).toBeVisible();
-        for (const name of ['继续尝试', '手动换线', '返回'])
+        for (const name of ['继续尝试', '切换线路', '返回上一页'])
           expect(screen.getByRole('button', { name })).toBeEnabled();
         const startupRequests = jest
           .mocked(global.fetch)
@@ -937,7 +937,7 @@ describe('PlayPage source initialization', () => {
         );
         render(<PlayPage />);
         await expire();
-        fireEvent.click(screen.getByRole('button', { name: '手动换线' }));
+        fireEvent.click(screen.getByRole('button', { name: '切换线路' }));
         expect(
           screen.getByText('暂未获取到线路，可重新获取线路或返回搜索。')
         ).toBeVisible();
@@ -1051,7 +1051,7 @@ describe('PlayPage source initialization', () => {
         await readyWithoutFrame();
         const previous = media();
         await expire();
-        fireEvent.click(screen.getByRole('button', { name: '手动换线' }));
+        fireEvent.click(screen.getByRole('button', { name: '切换线路' }));
         expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
           'data-source',
           ''
@@ -1234,7 +1234,7 @@ describe('PlayPage source initialization', () => {
         requests(pending.promise, pending.promise);
         render(<PlayPage />);
         await expire();
-        fireEvent.click(screen.getByRole('button', { name: '返回' }));
+        fireEvent.click(screen.getByRole('button', { name: '返回上一页' }));
         expect(mockRouterBack).toHaveBeenCalledTimes(1);
         expect(
           qualityRecords().some(
@@ -1777,11 +1777,12 @@ describe('PlayPage source initialization', () => {
         );
         render(<PlayPage />);
         await screen.findByRole('heading', { name: '暂未找到这一集' });
-        expect(screen.getByText('目标集暂不可用')).toBeVisible();
         expect(screen.getByText('当前线路及候选暂未提供第 3 集')).toBeVisible();
-        expect(screen.queryByText('历史记录已过期')).toBeNull();
+        expect(
+          screen.queryByRole('heading', { name: '旧播放记录暂时不可用' })
+        ).toBeNull();
         expect(screen.queryByText(/资源可能已经下架/)).toBeNull();
-        expect(screen.getByRole('button', { name: '重新尝试' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: '重新加载' })).toBeEnabled();
         expect(screen.getByRole('button', { name: '搜索片名' })).toBeEnabled();
         expect(media()).toBeUndefined();
       }
@@ -1795,8 +1796,10 @@ describe('PlayPage source initialization', () => {
       );
       render(<PlayPage />);
       await screen.findByRole('heading', { name: '旧播放记录暂时不可用' });
-      expect(screen.getByText('历史记录已过期')).toBeVisible();
-      expect(screen.queryByText('目标集暂不可用')).toBeNull();
+      expect(screen.getByText(/资源可能已经下架/)).toBeVisible();
+      expect(
+        screen.queryByRole('heading', { name: '暂未找到这一集' })
+      ).toBeNull();
       expect(media()).toBeUndefined();
     });
 
@@ -2380,8 +2383,8 @@ describe('PlayPage source initialization', () => {
     render(<PlayPage />);
     await settlePlayPage();
 
-    fireEvent.click(screen.getByTitle('隐藏选集面板'));
-    const showEpisodes = screen.getByTitle('显示选集面板');
+    fireEvent.click(screen.getByTitle('收起面板'));
+    const showEpisodes = screen.getByTitle('展开线路');
     showEpisodes.scrollIntoView = jest.fn();
 
     const player = mockArtPlayerInstance;
@@ -2521,7 +2524,7 @@ describe('PlayPage source initialization', () => {
       const home = screen.getByRole('link', { name: '首页' });
       const exitTv = screen.getByRole('button', { name: '退出电视模式' });
       const favorite = screen.getByRole('button', { name: /收藏/ });
-      const hidePanel = screen.getByTitle('隐藏选集面板');
+      const hidePanel = screen.getByTitle('收起面板');
       const episodes = screen.getByRole('tab', { name: '选集' });
       const sources = screen.getByRole('tab', { name: '线路' });
 
@@ -3297,7 +3300,9 @@ describe('PlayPage source initialization', () => {
       act(() => {
         mockArtPlayerEventHandlers.get('video:timeupdate')?.();
       });
-      expect(screen.getByRole('button', { name: '重试' })).toBeVisible();
+      expect(
+        screen.getByRole('button', { name: '重试当前线路' })
+      ).toBeVisible();
       expect(screen.queryByTestId('player-loading')).toBeNull();
     } finally {
       reducer.mockImplementation(actual.reducePlaybackSession);
@@ -3416,24 +3421,24 @@ describe('PlayPage failed history recovery controls', () => {
       mockArtPlayerEventHandlers.get('video:canplay')?.();
     });
     expect(mockArtPlayerInstance?.currentTime).toBe(118.5);
-    expect(screen.queryByRole('button', { name: '离开' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '返回上一页' })).toBeNull();
   });
 
   it('opens the source tab from manual recovery instead of only hiding the failure', async () => {
     await showHistoryFailure();
-    fireEvent.click(screen.getByRole('button', { name: '手动换源' }));
+    fireEvent.click(screen.getByRole('button', { name: '切换线路' }));
     expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
       'data-active-tab',
       'sources'
     );
-    expect(screen.queryByRole('button', { name: '离开' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '返回上一页' })).toBeNull();
   });
 
   it('explains missing alternate episodes and opens an explicit episode choice', async () => {
     await showHistoryFailure();
     expect(
       screen.getByText(
-        '其他线路暂未提供第 16 集。可重试当前线路，或选择其他集数后换线。'
+        '其他线路暂未提供第 16 集。可重试当前线路，或选择其他集数后切换线路。'
       )
     ).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '选择其他集数' }));
@@ -3447,7 +3452,7 @@ describe('PlayPage failed history recovery controls', () => {
     await showHistoryFailure();
     const attempts = mockManifestParsedHandlers.length;
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      fireEvent.click(screen.getByRole('button', { name: '重试当前线路' }));
       await Promise.resolve();
     });
     expect(mockManifestParsedHandlers).toHaveLength(attempts + 1);
@@ -5678,7 +5683,7 @@ describe('PlayPage playback regression coverage', () => {
       screen.queryByRole('heading', { name: '当前线路无法继续恢复' })
     ).toBeNull();
     expect(
-      screen.getByText('备用线路已用完，继续播放已缓冲内容')
+      screen.getByText('其他线路暂不可用，将继续播放已加载画面')
     ).toBeVisible();
     act(() => {
       player.currentTime = 142;
@@ -5765,5 +5770,52 @@ describe('PlayPage playback regression coverage', () => {
     expect(
       screen.getByRole('heading', { name: '当前线路无法继续恢复' })
     ).toBeVisible();
+  });
+
+  it('syncs episode and tab query params to the URL without losing existing params', async () => {
+    mockSearchParams.set('tab', 'sources');
+    mockSearchParams.set('year', '2026');
+    window.history.replaceState(
+      {},
+      '',
+      '/play?source=detail-source&id=detail-id&title=%E8%AF%A6%E6%83%85%E5%BD%B1%E7%89%87&year=2026&tab=sources'
+    );
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/detail')) {
+        return {
+          ok: true,
+          json: async () =>
+            createSource({
+              episodes: [
+                'https://example.com/ep1.m3u8',
+                'https://example.com/ep2.m3u8',
+              ],
+            }),
+        } as Response;
+      }
+      return originalFetch(input, init);
+    });
+    try {
+      render(<PlayPage />);
+      await settlePlayPage();
+
+      expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+        'data-active-tab',
+        'sources'
+      );
+
+      act(() => {
+        mockEpisodeChangeHandler?.(2);
+      });
+
+      const updatedParams = new URL(window.location.href).searchParams;
+      expect(updatedParams.get('episode')).toBe('2');
+      expect(updatedParams.get('tab')).toBe('sources');
+      expect(updatedParams.get('year')).toBe('2026');
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

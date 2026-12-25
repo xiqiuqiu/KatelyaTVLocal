@@ -6,38 +6,34 @@ export interface PageMetaEntry {
 export const pageMeta = {
   '/': {
     title: '首页',
-    subtitle: '聚合首页与继续观看入口',
+    subtitle: '',
   },
   '/search': {
     title: '搜索',
-    subtitle: '按片名、演员或年份检索内容',
+    subtitle: '',
   },
   '/douban?type=movie': {
     title: '电影',
-    subtitle: '豆瓣热门电影',
+    subtitle: '',
   },
   '/douban?type=tv': {
     title: '剧集',
-    subtitle: '豆瓣热门剧集',
+    subtitle: '',
   },
   '/douban?type=show': {
     title: '综艺',
-    subtitle: '豆瓣热门综艺',
-  },
-  '/config': {
-    title: 'TVBox配置',
-    subtitle: '配置 TVBox 数据源',
+    subtitle: '',
   },
   '/play': {
     title: '播放',
-    subtitle: '视频详情与播放控制',
+    subtitle: '',
   },
 } as const satisfies Record<string, PageMetaEntry>;
 
 export const homeTabMeta = {
   favorites: {
     title: '收藏夹',
-    subtitle: '集中查看已保存的内容并快速回到追更进度',
+    subtitle: '',
   },
   home: pageMeta['/'],
 } as const;

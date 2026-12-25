@@ -1,4 +1,5 @@
 import {
+  applyThemeWithTransition,
   playbackPreferences,
   readBooleanPreference,
   writeBooleanPreference,
@@ -21,5 +22,32 @@ describe('user preferences', () => {
   it('ignores malformed stored values', () => {
     window.localStorage.setItem(playbackPreferences[1].storageKey, 'not-json');
     expect(readBooleanPreference(playbackPreferences[1])).toBe(true);
+  });
+
+  it('skips View Transition when prefers-reduced-motion is enabled', () => {
+    const startViewTransition = jest.fn((cb: () => void) => cb());
+    const setTheme = jest.fn();
+    const originalMatchMedia = window.matchMedia;
+    (
+      document as Document & {
+        startViewTransition?: (cb: () => void) => void;
+      }
+    ).startViewTransition = startViewTransition;
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: true,
+    }) as typeof window.matchMedia;
+
+    try {
+      applyThemeWithTransition(setTheme, 'light');
+      expect(setTheme).toHaveBeenCalledWith('light');
+      expect(startViewTransition).not.toHaveBeenCalled();
+    } finally {
+      delete (
+        document as Document & {
+          startViewTransition?: (cb: () => void) => void;
+        }
+      ).startViewTransition;
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

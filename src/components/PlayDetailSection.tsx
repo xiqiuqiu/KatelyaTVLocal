@@ -1,5 +1,7 @@
 'use client';
 
+import { useState } from 'react';
+
 import type { SearchResult } from '@/lib/types';
 import { processImageUrl } from '@/lib/utils';
 
@@ -29,9 +31,6 @@ function buildMetadataParts(
   } else if (detail?.class?.trim()) {
     parts.push(detail.class.trim());
   }
-  if (detail?.source_name?.trim()) {
-    parts.push(detail.source_name.trim());
-  }
   return parts;
 }
 
@@ -45,7 +44,8 @@ export default function PlayDetailSection({
   cover,
   detail,
 }: PlayDetailSectionProps) {
-  const displayTitle = title || '影片标题';
+  const [expanded, setExpanded] = useState(false);
+  const displayTitle = title.trim();
   const posterSrc = cover ? processImageUrl(cover) : '';
   const metadataParts = buildMetadataParts(detail, year);
   const typeLabel = detail?.type_name?.trim() || null;
@@ -54,17 +54,28 @@ export default function PlayDetailSection({
     typeLabel && detail?.class?.trim() && detail.class.trim() !== typeLabel
       ? detail.class.trim()
       : null;
+  const synopsis = detail?.desc?.trim() || '';
+  const canToggleSynopsis =
+    synopsis.length > 140 || synopsis.split('\n').length > 3;
+
+  if (!posterSrc && !synopsis && metadataParts.length === 0 && !genreLabel) {
+    return null;
+  }
 
   return (
     <section aria-label='影片详情' className='ui-play-detail'>
       <Surface
         variant='plain'
-        className='grid grid-cols-[80px_minmax(0,1fr)] items-start gap-4 py-4 sm:grid-cols-[120px_minmax(0,1fr)] sm:gap-6 sm:py-6'
+        className={`grid items-start gap-4 py-4 sm:gap-6 sm:py-6 ${
+          posterSrc
+            ? 'grid-cols-[80px_minmax(0,1fr)] sm:grid-cols-[120px_minmax(0,1fr)]'
+            : 'grid-cols-1'
+        }`}
       >
-        <div className='w-full'>
-          <div className='flex aspect-[2/3] items-center justify-center overflow-hidden rounded-ui-md bg-[rgb(var(--ui-surface-strong))]'>
-            {posterSrc ? (
-              // eslint-disable-next-line @next/next/no-img-element
+        {posterSrc ? (
+          <div className='w-full'>
+            <div className='flex aspect-[2/3] items-center justify-center overflow-hidden rounded-ui-md bg-[rgb(var(--ui-surface-strong))]'>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={posterSrc}
                 alt={displayTitle}
@@ -72,43 +83,56 @@ export default function PlayDetailSection({
                 decoding='async'
                 className='h-full w-full object-cover'
               />
-            ) : (
-              <span className='text-sm text-[rgb(var(--ui-text-muted))]'>
-                封面图片
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className='flex min-w-0 flex-col gap-3 sm:gap-4'>
-          <div className='space-y-2'>
-            <h2 className='break-words text-xl font-semibold text-[rgb(var(--ui-text))] sm:text-2xl'>
-              {displayTitle}
-            </h2>
-
-            <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
-              {genreLabel ? (
-                <span className='font-medium text-[rgb(var(--ui-success))]'>
-                  {genreLabel}
-                </span>
-              ) : null}
-              {metadataParts.map((part) => (
-                <span key={part}>{part}</span>
-              ))}
             </div>
           </div>
+        ) : null}
 
-          {detail?.desc ? (
+        <div className='flex min-w-0 flex-col gap-3 sm:gap-4'>
+          {displayTitle || genreLabel || metadataParts.length > 0 ? (
+            <div className='space-y-2'>
+              {displayTitle ? (
+                <h2 className='break-words text-xl font-semibold text-[rgb(var(--ui-text))] sm:text-2xl'>
+                  {displayTitle}
+                </h2>
+              ) : null}
+
+              {genreLabel || metadataParts.length > 0 ? (
+                <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                  {genreLabel ? (
+                    <span className='font-medium text-[rgb(var(--ui-success))]'>
+                      {genreLabel}
+                    </span>
+                  ) : null}
+                  {metadataParts.map((part) => (
+                    <span key={part}>{part}</span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {synopsis ? (
             <div className='space-y-2'>
               <p className='text-sm font-semibold text-[rgb(var(--ui-text-muted))]'>
                 简介
               </p>
               <div
-                className='max-h-48 max-w-prose overflow-y-auto text-sm leading-relaxed text-[rgb(var(--ui-text-muted))] sm:text-base'
+                className={`text-sm leading-relaxed text-[rgb(var(--ui-text-muted))] sm:text-base ${
+                  expanded ? '' : 'line-clamp-4'
+                }`.trim()}
                 style={{ whiteSpace: 'pre-line' }}
               >
-                {detail.desc}
+                {synopsis}
               </div>
+              {canToggleSynopsis ? (
+                <button
+                  type='button'
+                  onClick={() => setExpanded((prev) => !prev)}
+                  className='text-sm font-medium text-[rgb(var(--ui-accent))] hover:underline'
+                >
+                  {expanded ? '收起简介' : '展开简介'}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>

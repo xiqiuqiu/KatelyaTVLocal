@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface ScrollableRowProps {
   children: React.ReactNode;
@@ -19,7 +19,7 @@ export default function ScrollableRow({
   const [showRightScroll, setShowRightScroll] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
 
-  const checkScroll = () => {
+  const checkScroll = useCallback(() => {
     if (containerRef.current) {
       const { scrollWidth, clientWidth, scrollLeft } = containerRef.current;
 
@@ -32,7 +32,7 @@ export default function ScrollableRow({
       setShowRightScroll(canScrollRight);
       setShowLeftScroll(canScrollLeft);
     }
-  };
+  }, []);
 
   useEffect(() => {
     // 多次延迟检查，确保内容已完全渲染
@@ -41,40 +41,46 @@ export default function ScrollableRow({
     // 监听窗口大小变化
     window.addEventListener('resize', checkScroll);
 
-    // 创建一个 ResizeObserver 来监听容器大小变化
-    const resizeObserver = new ResizeObserver(() => {
-      // 延迟执行检查
-      checkScroll();
-    });
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            checkScroll();
+          })
+        : null;
 
-    if (containerRef.current) {
+    if (resizeObserver && containerRef.current) {
       resizeObserver.observe(containerRef.current);
     }
 
     return () => {
       window.removeEventListener('resize', checkScroll);
-      resizeObserver.disconnect();
+      resizeObserver?.disconnect();
     };
-  }, [children]); // 依赖 children，当子组件变化时重新检查
+  }, [checkScroll, children]); // 依赖 children，当子组件变化时重新检查
 
   // 添加一个额外的效果来监听子组件的变化
   useEffect(() => {
-    if (containerRef.current) {
-      // 监听 DOM 变化
-      const observer = new MutationObserver(() => {
-        setTimeout(checkScroll, 100);
-      });
+    const node = containerRef.current;
+    if (!node || typeof MutationObserver === 'undefined') return;
 
-      observer.observe(containerRef.current, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['style', 'class'],
-      });
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const observer = new MutationObserver(() => {
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(checkScroll, 100);
+    });
 
-      return () => observer.disconnect();
-    }
-  }, []);
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class'],
+    });
+
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      observer.disconnect();
+    };
+  }, [checkScroll]);
 
   const handleScrollRightClick = () => {
     if (containerRef.current) {
@@ -116,7 +122,7 @@ export default function ScrollableRow({
       {showLeftScroll && (
         <div
           className={`absolute inset-y-0 left-0 z-[600] hidden w-20 items-center justify-start bg-gradient-to-r from-[rgb(var(--ui-bg-elevated)/0.92)] via-[rgb(var(--ui-bg-elevated)/0.42)] to-transparent pl-2 transition-opacity duration-150 focus-within:opacity-100 sm:flex ${
-            isHovered ? 'opacity-100' : 'opacity-0'
+            isHovered ? 'opacity-100' : 'opacity-65'
           }`}
         >
           <button
@@ -133,7 +139,7 @@ export default function ScrollableRow({
       {showRightScroll && (
         <div
           className={`absolute inset-y-0 right-0 z-[600] hidden w-20 items-center justify-end bg-gradient-to-l from-[rgb(var(--ui-bg-elevated)/0.92)] via-[rgb(var(--ui-bg-elevated)/0.42)] to-transparent pr-2 transition-opacity duration-150 focus-within:opacity-100 sm:flex ${
-            isHovered ? 'opacity-100' : 'opacity-0'
+            isHovered ? 'opacity-100' : 'opacity-65'
           }`}
         >
           <button

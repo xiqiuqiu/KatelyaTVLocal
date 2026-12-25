@@ -9,6 +9,7 @@ import {
   Suspense,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -44,23 +45,52 @@ import CapsuleSwitch from '@/components/CapsuleSwitch';
 import PageLayout from '@/components/PageLayout';
 import TvSearchForm from '@/components/TvSearchForm';
 import ActionLink from '@/components/ui/ActionLink';
-import { SkeletonResultCard } from '@/components/ui/LoadingPrimitives';
+import {
+  SkeletonBlock,
+  SkeletonResultCard,
+} from '@/components/ui/LoadingPrimitives';
 import PageHeader from '@/components/ui/PageHeader';
 import PosterGrid from '@/components/ui/PosterGrid';
 import SectionHeader from '@/components/ui/SectionHeader';
 import Surface from '@/components/ui/Surface';
+import Switch from '@/components/ui/Switch';
 import VideoCard from '@/components/VideoCard';
 
 export const runtime = 'edge';
 
+const SEARCH_HISTORY_INITIAL_LIMIT = 10;
+const SEARCH_RESULTS_PAGE_SIZE = 24;
+
+function parseSearchCategory(value: string | null): SearchCategory | null {
+  if (
+    value === 'all' ||
+    value === 'movie' ||
+    value === 'tv' ||
+    value === 'variety'
+  ) {
+    return value;
+  }
+  return null;
+}
+
+function parseViewMode(value: string | null): 'agg' | 'all' | null {
+  if (value === 'agg' || value === 'all') {
+    return value;
+  }
+  return null;
+}
+
 type SearchPageSession = {
   aggregatedResults: [string, SearchResult[]][];
   categoryTabOptions: any;
+  changeResultCategory: (category: SearchCategory) => void;
+  changeViewMode: (view: 'agg' | 'all') => void;
   displayedResultCount: any;
   filteredSearchResults: SearchResult[];
+  historyLoaded: boolean;
   isLoading: any;
   modeHref: any;
-  resultCategory: any;
+  resultCategory: SearchCategory;
   resultGridClass: any;
   router: any;
   scrollToTop: any;
@@ -68,62 +98,25 @@ type SearchPageSession = {
   searchHeaderSubtitle: any;
   searchHeaderTitle: any;
   searchHistory: string[];
-  searchMode: any;
+  searchMode: 'normal' | 'ai';
   searchQuery: any;
   searchResults: any;
-  setResultCategory: any;
   setSearchAttempt: Dispatch<SetStateAction<number>>;
-  setSearchMode: any;
   setTvDraft: any;
-  setViewMode: any;
   shouldShowAiFindGuide: any;
   showBackToTop: any;
   showResults: any;
   submitTvSearch: any;
-  switchSearchMode: any;
+  switchSearchMode: (mode: 'normal' | 'ai') => void;
   tvDraft: any;
   tvMode: any;
-  viewMode: any;
+  viewMode: 'agg' | 'all';
 };
 
 function SearchPageHeading({ session }: { session: SearchPageSession }) {
   return (
     <PageHeader
       className='ui-search-header'
-      action={
-        session.searchMode === 'normal' && session.showResults ? (
-          session.tvMode ? (
-            <button
-              type='button'
-              aria-pressed={session.viewMode === 'agg'}
-              onClick={() =>
-                session.setViewMode(session.viewMode === 'agg' ? 'all' : 'agg')
-              }
-              className='rounded-ui-sm border border-[rgb(var(--ui-border))] px-5 py-3 text-lg font-semibold'
-            >
-              聚合：{session.viewMode === 'agg' ? '开' : '关'}
-            </button>
-          ) : (
-            <label className='ui-secondary-button cursor-pointer gap-3'>
-              <span>聚合</span>
-              <div className='relative'>
-                <input
-                  type='checkbox'
-                  className='peer sr-only'
-                  checked={session.viewMode === 'agg'}
-                  onChange={() =>
-                    session.setViewMode(
-                      session.viewMode === 'agg' ? 'all' : 'agg'
-                    )
-                  }
-                />
-                <div className='h-5 w-9 rounded-full bg-[rgb(var(--ui-border))] transition-colors peer-checked:bg-[rgb(var(--ui-accent))] peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[rgb(var(--ui-focus))]' />
-                <div className='absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4' />
-              </div>
-            </label>
-          )
-        ) : null
-      }
       subtitle={session.searchHeaderSubtitle}
       title={session.searchHeaderTitle}
     />
@@ -167,13 +160,29 @@ function searchResultsViewKey(session: SearchPageSession) {
   return `normal-${session.isLoading ? 'loading' : 'ready'}`;
 }
 
+function SearchFilterBarSkeleton() {
+  return (
+    <div
+      aria-hidden='true'
+      className='flex flex-wrap items-center justify-between gap-3'
+    >
+      <div className='flex flex-wrap items-center gap-2'>
+        {Array.from({ length: 4 }).map((_, index) => (
+          <SkeletonBlock
+            key={`search-filter-skeleton-${index}`}
+            className='h-9 w-16 rounded-full'
+          />
+        ))}
+      </div>
+      <SkeletonBlock className='h-7 w-20 rounded-full' />
+    </div>
+  );
+}
+
 function SearchLoadingSection({ session }: { session: SearchPageSession }) {
   return (
     <section aria-label='搜索结果' aria-busy='true' className='space-y-4'>
-      <SectionHeader
-        subtitle='正在整理结果与可用线路'
-        title={pageSectionLabels.searchResults}
-      />
+      <SearchFilterBarSkeleton />
       <PosterGrid className={session.resultGridClass}>
         {Array.from({ length: 12 }).map((_, index) => (
           <SkeletonResultCard key={`search-skeleton-${index}`} />
@@ -199,74 +208,112 @@ function SearchErrorSection({ session }: { session: SearchPageSession }) {
 }
 
 function SearchResultCards({ session }: { session: SearchPageSession }) {
+  const [visibleCount, setVisibleCount] = useState(SEARCH_RESULTS_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleCount(SEARCH_RESULTS_PAGE_SIZE);
+  }, [session.searchQuery, session.viewMode, session.resultCategory]);
+
   if (session.filteredSearchResults.length === 0) {
     return (
-      <Surface className='ui-empty-state' variant='plain'>
-        该分类下暂无结果
+      <Surface className='ui-empty-state space-y-3' variant='plain'>
+        <p>该分类下暂无结果</p>
+        {session.resultCategory !== 'all' ? (
+          <button
+            type='button'
+            onClick={() => session.changeResultCategory('all')}
+            className='ui-secondary-button'
+          >
+            查看全部结果
+          </button>
+        ) : null}
       </Surface>
     );
   }
 
+  const totalCount =
+    session.viewMode === 'agg'
+      ? session.aggregatedResults.length
+      : session.filteredSearchResults.length;
+  const visibleAggregated = session.aggregatedResults.slice(0, visibleCount);
+  const visibleFiltered = session.filteredSearchResults.slice(0, visibleCount);
+  const hasMoreResults = totalCount > visibleCount;
+
   return (
-    <PosterGrid
-      key={`search-results-${session.viewMode}-${session.resultCategory}`}
-      className={session.resultGridClass}
-    >
-      {session.viewMode === 'agg'
-        ? session.aggregatedResults.map(([mapKey, group]) => {
-            const meta = getSearchCardMeta(group[0]);
-            const groupRate = group.find((entry) => entry.rate)?.rate;
-            return (
-              <div key={`agg-${mapKey}`} className='w-full'>
-                <VideoCard
-                  layout='result'
-                  tvMode={session.tvMode}
-                  from='search'
-                  items={group}
-                  query={
-                    session.searchQuery.trim() !== group[0].title
-                      ? session.searchQuery.trim()
-                      : ''
-                  }
-                  statusText={meta.statusText}
-                  typeName={meta.typeChip}
-                  year={meta.year}
-                  rate={groupRate}
-                />
-              </div>
-            );
-          })
-        : session.filteredSearchResults.map((item) => {
-            const meta = getSearchCardMeta(item);
-            return (
-              <div key={`all-${item.source}-${item.id}`} className='w-full'>
-                <VideoCard
-                  layout='result'
-                  tvMode={session.tvMode}
-                  description={item.desc}
-                  id={item.id}
-                  title={item.title}
-                  poster={item.poster}
-                  episodes={item.episodes.length}
-                  source={item.source}
-                  source_name={item.source_name}
-                  douban_id={item.douban_id?.toString()}
-                  query={
-                    session.searchQuery.trim() !== item.title
-                      ? session.searchQuery.trim()
-                      : ''
-                  }
-                  year={meta.year}
-                  from='search'
-                  type={item.episodes.length > 1 ? 'tv' : 'movie'}
-                  typeName={meta.typeChip}
-                  statusText={meta.statusText}
-                  rate={item.rate}
-                />
-              </div>
-            );
-          })}
-    </PosterGrid>
+    <div className='space-y-6'>
+      <PosterGrid
+        key={`search-results-${session.viewMode}-${session.resultCategory}`}
+        className={session.resultGridClass}
+      >
+        {session.viewMode === 'agg'
+          ? visibleAggregated.map(([mapKey, group]) => {
+              const meta = getSearchCardMeta(group[0]);
+              const groupRate = group.find((entry) => entry.rate)?.rate;
+              return (
+                <div key={`agg-${mapKey}`} className='w-full'>
+                  <VideoCard
+                    layout='result'
+                    tvMode={session.tvMode}
+                    from='search'
+                    items={group}
+                    query={
+                      session.searchQuery.trim() !== group[0].title
+                        ? session.searchQuery.trim()
+                        : ''
+                    }
+                    statusText={meta.statusText}
+                    typeName={meta.typeChip}
+                    year={meta.year}
+                    rate={groupRate}
+                  />
+                </div>
+              );
+            })
+          : visibleFiltered.map((item) => {
+              const meta = getSearchCardMeta(item);
+              return (
+                <div key={`all-${item.source}-${item.id}`} className='w-full'>
+                  <VideoCard
+                    layout='result'
+                    tvMode={session.tvMode}
+                    description={item.desc}
+                    id={item.id}
+                    title={item.title}
+                    poster={item.poster}
+                    episodes={item.episodes.length}
+                    source={item.source}
+                    source_name={item.source_name}
+                    douban_id={item.douban_id?.toString()}
+                    query={
+                      session.searchQuery.trim() !== item.title
+                        ? session.searchQuery.trim()
+                        : ''
+                    }
+                    year={meta.year}
+                    from='search'
+                    type={item.episodes.length > 1 ? 'tv' : 'movie'}
+                    typeName={meta.typeChip}
+                    statusText={meta.statusText}
+                    rate={item.rate}
+                  />
+                </div>
+              );
+            })}
+      </PosterGrid>
+      {hasMoreResults ? (
+        <div className='flex justify-center'>
+          <button
+            type='button'
+            onClick={() =>
+              setVisibleCount((count) => count + SEARCH_RESULTS_PAGE_SIZE)
+            }
+            className='ui-secondary-button'
+          >
+            显示更多
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -274,12 +321,6 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
   const showGuide = !session.tvMode && session.shouldShowAiFindGuide;
   return (
     <section className='space-y-4'>
-      <SectionHeader
-        subtitle={`当前显示 ${session.displayedResultCount} 条${
-          session.viewMode === 'agg' ? '聚合结果' : '原始结果'
-        }`}
-        title={pageSectionLabels.searchResults}
-      />
       {showGuide ? (
         <Surface className='ui-ai-search-guide p-4 sm:p-5' variant='plain'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
@@ -293,7 +334,7 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
             </div>
             <button
               type='button'
-              onClick={() => session.setSearchMode('ai')}
+              onClick={() => session.switchSearchMode('ai')}
               className='ui-secondary-button'
             >
               用 AI 精准找片
@@ -303,19 +344,59 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
       ) : null}
       {session.searchResults.length > 0 ? (
         <>
-          <CapsuleSwitch
-            active={session.resultCategory}
-            aria-label='结果分类'
-            onChange={(value) =>
-              session.setResultCategory(value as SearchCategory)
-            }
-            options={session.categoryTabOptions}
-          />
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <CapsuleSwitch
+              active={session.resultCategory}
+              aria-label='结果分类'
+              onChange={(value) =>
+                session.changeResultCategory(value as SearchCategory)
+              }
+              options={session.categoryTabOptions}
+            />
+            {session.tvMode ? (
+              <button
+                type='button'
+                aria-pressed={session.viewMode === 'agg'}
+                onClick={() =>
+                  session.changeViewMode(
+                    session.viewMode === 'agg' ? 'all' : 'agg'
+                  )
+                }
+                className='rounded-ui-sm border border-[rgb(var(--ui-border))] px-5 py-3 text-lg font-semibold'
+              >
+                聚合：{session.viewMode === 'agg' ? '开' : '关'}
+              </button>
+            ) : (
+              <div className='inline-flex items-center gap-2.5'>
+                <label
+                  htmlFor='search-aggregate-switch'
+                  className='cursor-pointer select-none text-sm text-[rgb(var(--ui-text-muted))]'
+                >
+                  聚合
+                </label>
+                <Switch
+                  id='search-aggregate-switch'
+                  checked={session.viewMode === 'agg'}
+                  label='聚合'
+                  onCheckedChange={(checked) =>
+                    session.changeViewMode(checked ? 'agg' : 'all')
+                  }
+                />
+              </div>
+            )}
+          </div>
           <SearchResultCards session={session} />
         </>
       ) : (
-        <Surface className='ui-empty-state' variant='plain'>
-          未找到相关结果
+        <Surface className='ui-empty-state space-y-3' variant='plain'>
+          <p>未找到相关结果</p>
+          <button
+            type='button'
+            onClick={() => session.switchSearchMode('ai')}
+            className='ui-secondary-button'
+          >
+            试试 AI 找片
+          </button>
         </Surface>
       )}
     </section>
@@ -323,6 +404,14 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
 }
 
 function SearchHistorySection({ session }: { session: SearchPageSession }) {
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const visibleHistory = showAllHistory
+    ? session.searchHistory
+    : session.searchHistory.slice(0, SEARCH_HISTORY_INITIAL_LIMIT);
+  const hasMoreHistory =
+    !showAllHistory &&
+    session.searchHistory.length > SEARCH_HISTORY_INITIAL_LIMIT;
+
   return (
     <section className='space-y-4'>
       <SectionHeader
@@ -333,7 +422,7 @@ function SearchHistorySection({ session }: { session: SearchPageSession }) {
                 clearSearchHistory(); // 事件监听会自动更新界面
               }}
             >
-              清空
+              清空历史
             </ActionLink>
           ) : null
         }
@@ -341,7 +430,7 @@ function SearchHistorySection({ session }: { session: SearchPageSession }) {
       />
       <Surface className='p-4 sm:p-5' variant='plain'>
         <div className='flex flex-wrap gap-2'>
-          {session.searchHistory.map((item) => (
+          {visibleHistory.map((item) => (
             <div
               key={item}
               className='group flex items-center gap-1 rounded-ui-sm bg-[rgb(var(--ui-surface-strong))]'
@@ -375,6 +464,17 @@ function SearchHistorySection({ session }: { session: SearchPageSession }) {
             </div>
           ))}
         </div>
+        {hasMoreHistory ? (
+          <div className='mt-3'>
+            <button
+              type='button'
+              onClick={() => setShowAllHistory(true)}
+              className='ui-secondary-button'
+            >
+              显示更多
+            </button>
+          </div>
+        ) : null}
       </Surface>
     </section>
   );
@@ -394,11 +494,13 @@ function SearchResultsSwitch({ session }: { session: SearchPageSession }) {
     body = <SearchResultSection session={session} />;
   } else if (session.searchHistory.length > 0) {
     body = <SearchHistorySection session={session} />;
+  } else if (!session.historyLoaded) {
+    body = null;
   } else {
     body = (
       <section aria-label='开始搜索' className='ui-search-start ui-empty-state'>
         <Search aria-hidden className='h-8 w-8 text-[rgb(var(--ui-accent))]' />
-        <h2>找到下一部想看的</h2>
+        <h2>搜索影片</h2>
         <p>输入片名、演员或年份，也可以切换到 AI 找片描述线索。</p>
       </section>
     );
@@ -438,17 +540,19 @@ function getDefaultAggregate() {
 
 function scrollSearchPageToTop() {
   try {
-    document.body.scrollTo({ top: 0, behavior: 'smooth' });
-  } catch (error) {
-    document.body.scrollTop = 0;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch {
+    window.scrollTo(0, 0);
   }
 }
 
 function buildSearchHeaderCopy({
+  displayedResultCount,
   searchMode,
   showResults,
   searchQuery,
 }: {
+  displayedResultCount: number;
   searchMode: 'normal' | 'ai';
   showResults: boolean;
   searchQuery: string;
@@ -464,15 +568,16 @@ function buildSearchHeaderCopy({
       ? '描述片名线索、年代、演员或观影偏好'
       : showResults
       ? searchQuery
-        ? `当前关键词：${searchQuery}`
-        : pageMeta['/search'].subtitle
-      : pageMeta['/search'].subtitle;
+        ? `“${searchQuery}” · 共 ${displayedResultCount} 条`
+        : undefined
+      : undefined;
   return { title, subtitle };
 }
 
 function SearchPageClient() {
   // 搜索历史
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   // 返回顶部按钮显示状态
   const [showBackToTop, setShowBackToTop] = useState(false);
 
@@ -485,26 +590,35 @@ function SearchPageClient() {
   const [searchAttempt, setSearchAttempt] = useState(0);
   const [showResults, setShowResults] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [searchMode, setSearchMode] = useState<'normal' | 'ai'>(
-    searchParams.get('mode') === 'ai' ? 'ai' : 'normal'
-  );
 
-  // 从 URL 参数获取搜索词
+  // 从 URL 参数获取搜索词与状态
   const searchQuery = searchParams.get('q') || '';
   const searchModeParam = searchParams.get('mode') || '';
+  const searchCategoryParam = parseSearchCategory(searchParams.get('category'));
+  const searchViewParam = parseViewMode(searchParams.get('view'));
+
+  const [searchMode, setSearchMode] = useState<'normal' | 'ai'>(
+    searchModeParam === 'ai' ? 'ai' : 'normal'
+  );
   const [tvDraft, setTvDraft] = useState(searchQuery);
   const [restoredTvQuery, setRestoredTvQuery] = useState<string | null>(null);
+  const previousSearchQueryRef = useRef(searchQuery);
 
-  // 获取默认聚合设置：只读取用户本地设置，默认为 true
+  // 获取默认聚合设置：优先 URL 参数，其次读取用户本地设置，默认为 true
   const [viewMode, setViewMode] = useState<'agg' | 'all'>(() => {
-    return getDefaultAggregate() ? 'agg' : 'all';
+    return searchViewParam ?? (getDefaultAggregate() ? 'agg' : 'all');
   });
-  const [resultCategory, setResultCategory] = useState<SearchCategory>('all');
+  const [resultCategory, setResultCategory] = useState<SearchCategory>(
+    () => searchCategoryParam ?? 'all'
+  );
 
   useEffect(() => {
     if (!tvMode) return;
     setTvDraft(searchQuery);
-    setResultCategory('all');
+    setResultCategory(searchCategoryParam ?? 'all');
+    if (searchViewParam) {
+      setViewMode(searchViewParam);
+    }
     try {
       // ponytail: keep one last query per tab; add per-query snapshots only if needed.
       const saved = JSON.parse(
@@ -512,16 +626,22 @@ function SearchPageClient() {
       );
       if (saved?.query === searchQuery) {
         if (typeof saved.draft === 'string') setTvDraft(saved.draft);
-        if (['all', 'movie', 'tv', 'variety'].includes(saved.category))
+        if (
+          !searchCategoryParam &&
+          ['all', 'movie', 'tv', 'variety'].includes(saved.category)
+        )
           setResultCategory(saved.category);
-        if (saved.viewMode === 'agg' || saved.viewMode === 'all')
+        if (
+          !searchViewParam &&
+          (saved.viewMode === 'agg' || saved.viewMode === 'all')
+        )
           setViewMode(saved.viewMode);
       }
     } catch {
       /* Keep TV search usable without session storage. */
     }
     setRestoredTvQuery(searchQuery);
-  }, [tvMode, searchQuery]);
+  }, [tvMode, searchQuery, searchCategoryParam, searchViewParam]);
 
   useEffect(() => {
     if (!tvMode || restoredTvQuery !== searchQuery) return;
@@ -587,61 +707,71 @@ function SearchPageClient() {
   );
 
   useEffect(() => {
-    // 无搜索参数时聚焦搜索框
-    !searchParams.get('q') && document.getElementById('searchInput')?.focus();
+    let mounted = true;
 
     // 初始加载搜索历史
-    getSearchHistory().then(setSearchHistory);
+    getSearchHistory()
+      .then((history) => {
+        if (!mounted) return;
+        setSearchHistory(history);
+        setHistoryLoaded(true);
+      })
+      .catch(() => {
+        if (mounted) setHistoryLoaded(true);
+      });
 
     // 监听搜索历史更新事件
     const unsubscribe = subscribeToDataUpdates(
       'searchHistoryUpdated',
       (newHistory: string[]) => {
         setSearchHistory(newHistory);
+        setHistoryLoaded(true);
       }
     );
 
-    // 获取滚动位置的函数 - 专门针对 body 滚动
-    const getScrollTop = () => {
-      return document.body.scrollTop || 0;
-    };
-
-    // 使用 requestAnimationFrame 持续检测滚动位置
-    let isRunning = false;
-    const checkScrollPosition = () => {
-      if (!isRunning) return;
-
-      const scrollTop = getScrollTop();
-      const shouldShow = scrollTop > 300;
-      setShowBackToTop(shouldShow);
-
-      requestAnimationFrame(checkScrollPosition);
-    };
-
-    // 启动持续检测
-    isRunning = true;
-    checkScrollPosition();
-
-    // 监听 body 元素的滚动事件
     const handleScroll = () => {
-      const scrollTop = getScrollTop();
+      const scrollTop =
+        window.scrollY ||
+        document.documentElement.scrollTop ||
+        document.body.scrollTop ||
+        0;
       setShowBackToTop(scrollTop > 300);
     };
 
-    document.body.addEventListener('scroll', handleScroll, { passive: true });
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
 
     return () => {
+      mounted = false;
       unsubscribe();
-      isRunning = false; // 停止 requestAnimationFrame 循环
-
-      // 移除 body 滚动事件监听器
-      document.body.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('scroll', handleScroll);
     };
   }, []);
 
   useEffect(() => {
     setSearchMode(searchModeParam === 'ai' ? 'ai' : 'normal');
   }, [searchModeParam]);
+
+  useEffect(() => {
+    if (searchCategoryParam) {
+      setResultCategory(searchCategoryParam);
+    }
+  }, [searchCategoryParam]);
+
+  useEffect(() => {
+    if (searchViewParam) {
+      setViewMode(searchViewParam);
+    }
+  }, [searchViewParam]);
+
+  useEffect(() => {
+    if (previousSearchQueryRef.current !== searchQuery) {
+      previousSearchQueryRef.current = searchQuery;
+      if (!tvMode && !searchCategoryParam) {
+        setResultCategory('all');
+      }
+    }
+  }, [searchQuery, searchCategoryParam, tvMode]);
 
   useEffect(() => {
     if (searchMode === 'ai') {
@@ -662,7 +792,6 @@ function SearchPageClient() {
       try {
         setIsLoading(true);
         setSearchError('');
-        if (!tvMode) setResultCategory('all');
         const response = await fetch(buildSourceSearchUrl(query), {
           signal: controller.signal,
         });
@@ -696,14 +825,54 @@ function SearchPageClient() {
     };
   }, [searchQuery, searchMode, searchAttempt, tvMode]);
 
+  const syncSearchUrlParams = (updates: {
+    mode?: 'normal' | 'ai';
+    category?: SearchCategory;
+    view?: 'agg' | 'all';
+  }) => {
+    const params = new URLSearchParams(searchParams.toString());
+    const nextMode = updates.mode ?? searchMode;
+    const nextCategory = updates.category ?? resultCategory;
+    const nextView = updates.view ?? viewMode;
+    const defaultView = getDefaultAggregate() ? 'agg' : 'all';
+
+    if (nextMode === 'ai') {
+      params.set('mode', 'ai');
+    } else {
+      params.delete('mode');
+    }
+
+    if (nextCategory !== 'all') {
+      params.set('category', nextCategory);
+    } else {
+      params.delete('category');
+    }
+
+    if (
+      updates.view !== undefined ||
+      params.has('view') ||
+      nextView !== defaultView
+    ) {
+      params.set('view', nextView);
+    }
+
+    const qs = params.toString();
+    router.replace(qs ? `/search?${qs}` : '/search', { scroll: false });
+  };
+
   const switchSearchMode = (mode: 'normal' | 'ai') => {
     setSearchMode(mode);
-    if (tvMode) {
-      const params = new URLSearchParams({ tv: '1' });
-      if (searchQuery) params.set('q', searchQuery);
-      if (mode === 'ai') params.set('mode', 'ai');
-      router.push(`/search?${params.toString()}`);
-    }
+    syncSearchUrlParams({ mode });
+  };
+
+  const changeResultCategory = (category: SearchCategory) => {
+    setResultCategory(category);
+    syncSearchUrlParams({ category });
+  };
+
+  const changeViewMode = (view: 'agg' | 'all') => {
+    setViewMode(view);
+    syncSearchUrlParams({ view });
   };
 
   const submitTvSearch = (query: string) => {
@@ -718,18 +887,26 @@ function SearchPageClient() {
 
   const resultGridClass = 'ui-search-results';
 
-  const { title: searchHeaderTitle, subtitle: searchHeaderSubtitle } =
-    buildSearchHeaderCopy({ searchMode, showResults, searchQuery });
   const displayedResultCount =
     viewMode === 'agg'
       ? aggregatedResults.length
       : filteredSearchResults.length;
+  const { title: searchHeaderTitle, subtitle: searchHeaderSubtitle } =
+    buildSearchHeaderCopy({
+      displayedResultCount,
+      searchMode,
+      showResults,
+      searchQuery,
+    });
 
-  const session = {
+  const session: SearchPageSession = {
     aggregatedResults,
     categoryTabOptions,
+    changeResultCategory,
+    changeViewMode,
     displayedResultCount,
     filteredSearchResults,
+    historyLoaded,
     isLoading,
     modeHref,
     resultCategory,
@@ -743,11 +920,8 @@ function SearchPageClient() {
     searchMode,
     searchQuery,
     searchResults,
-    setResultCategory,
     setSearchAttempt,
-    setSearchMode,
     setTvDraft,
-    setViewMode,
     shouldShowAiFindGuide,
     showBackToTop,
     showResults,
@@ -778,15 +952,11 @@ const SearchFallback = () => {
       <div className='ui-search-page space-y-6'>
         <PageHeader
           className='ui-search-header'
-          subtitle={pageMeta['/search'].subtitle}
           title={pageMeta['/search'].title}
         />
         <div className='min-w-0'>
           <section className='space-y-4'>
-            <SectionHeader
-              subtitle='正在整理结果与可用线路'
-              title={pageSectionLabels.searchResults}
-            />
+            <SearchFilterBarSkeleton />
             <PosterGrid className='ui-search-results'>
               {Array.from({ length: 12 }).map((_, index) => (
                 <SkeletonResultCard key={`search-skeleton-fallback-${index}`} />

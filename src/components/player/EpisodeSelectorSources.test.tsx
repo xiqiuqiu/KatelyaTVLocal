@@ -40,7 +40,6 @@ describe('EpisodeSelectorSources progressive discovery', () => {
         <EpisodeSelectorSources
           sourceSearchLoading={loading}
           sourceSearchError={error}
-          availableSourcesCount={sources.length}
           sourceAvailabilityList={sourceAvailabilityList}
           videoTitle='测试影片'
           onSourceClick={onSourceClick}
@@ -59,7 +58,7 @@ describe('EpisodeSelectorSources progressive discovery', () => {
       expect(backup).toBeEnabled();
       fireEvent.click(backup);
       expect(onSourceClick).toHaveBeenCalledWith(sources[0]);
-      expect(screen.queryByText('暂无可用的换源')).not.toBeInTheDocument();
+      expect(screen.queryByText('暂无可用线路')).not.toBeInTheDocument();
       expect(screen.queryByText('搜索中...')).not.toBeInTheDocument();
     }
   );
@@ -67,7 +66,7 @@ describe('EpisodeSelectorSources progressive discovery', () => {
   it.each([
     { loading: true, error: null, message: '搜索中...' },
     { loading: false, error: '搜索失败', message: '搜索失败' },
-    { loading: false, error: null, message: '暂无可用的换源' },
+    { loading: false, error: null, message: '暂无可用线路' },
   ])(
     'retains the original empty-list state: $message',
     ({ loading, error, message }) => {
@@ -75,7 +74,6 @@ describe('EpisodeSelectorSources progressive discovery', () => {
         <EpisodeSelectorSources
           sourceSearchLoading={loading}
           sourceSearchError={error}
-          availableSourcesCount={0}
           sourceAvailabilityList={[]}
           onSourceClick={jest.fn()}
           onSearchMismatchClick={jest.fn()}
@@ -96,7 +94,6 @@ it('gives current media progress precedence over an unavailable probe only for t
   const props = {
     sourceSearchLoading: false,
     sourceSearchError: null,
-    availableSourcesCount: sources.length,
     sourceAvailabilityList: buildSourceAvailabilityList({
       sources,
       currentSourceKey: 'current-1',
@@ -120,4 +117,60 @@ it('gives current media progress precedence over an unavailable probe only for t
 
   rerender(<EpisodeSelectorSources {...props} />);
   expect(current).toHaveTextContent('不可用');
+});
+
+it('progressively discloses more than 8 sources, hides duplicate titles, and omits mismatch search without title', () => {
+  const manySources: SearchResult[] = Array.from({ length: 10 }, (_, idx) => ({
+    source: idx === 0 ? 'current' : `alt-${idx}`,
+    id: String(idx + 1),
+    source_name: idx === 0 ? '当前源' : `备用源 ${idx}`,
+    title: idx === 0 ? '测试影片' : `别名影片 ${idx}`,
+    year: '2026',
+    poster: '',
+    episodes:
+      idx === 1
+        ? ['https://example.com/1.m3u8', 'https://example.com/2.m3u8']
+        : ['https://example.com/1.m3u8'],
+  }));
+
+  const list = buildSourceAvailabilityList({
+    sources: manySources,
+    currentSourceKey: 'current-1',
+    currentEpisodeIndex: 0,
+    statuses: new Map(
+      manySources.map((s) => [`${s.source}-${s.id}`, { kind: 'direct' }])
+    ),
+  });
+
+  render(
+    <EpisodeSelectorSources
+      totalEpisodes={1}
+      sourceSearchLoading={false}
+      sourceSearchError={null}
+      sourceAvailabilityList={list}
+      videoTitle='测试影片'
+      onSourceClick={jest.fn()}
+      onSearchMismatchClick={jest.fn()}
+    />
+  );
+
+  // Duplicate title matching videoTitle is hidden while distinct title is shown.
+  expect(screen.queryByText('测试影片')).not.toBeInTheDocument();
+  expect(screen.getByText('别名影片 1')).toBeInTheDocument();
+  // Differing episode count (2 vs totalEpisodes=1) is shown.
+  expect(screen.getByText('2 集')).toBeInTheDocument();
+  // Only first 8 sources shown initially; clicking reveals remaining sources.
+  expect(
+    screen.queryByRole('button', { name: '切换线路 备用源 8' })
+  ).not.toBeInTheDocument();
+  const expandButton = screen.getByRole('button', {
+    name: '显示全部线路（共 10 条）',
+  });
+  fireEvent.click(expandButton);
+  expect(
+    screen.getByRole('button', { name: '切换线路 备用源 8' })
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole('button', { name: '切换线路 备用源 9' })
+  ).toBeInTheDocument();
 });

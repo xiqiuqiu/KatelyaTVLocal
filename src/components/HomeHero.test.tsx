@@ -168,6 +168,7 @@ describe('HomeHero TMDB layout', () => {
       ).not.toBeNull()
     );
     expect(container.querySelector('.ui-home-feature-poster')).toBeNull();
+    expect(screen.queryByText('今日私人放映')).not.toBeInTheDocument();
     expect(screen.getByText('剧情')).toBeInTheDocument();
     expect(screen.getByText('120 分钟')).toBeInTheDocument();
   });

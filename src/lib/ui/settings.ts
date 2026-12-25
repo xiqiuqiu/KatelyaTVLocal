@@ -1,3 +1,20 @@
+export const TV_MODE_SUPPORTED_ROUTES = [
+  '/',
+  '/search',
+  '/history',
+  '/play',
+  '/douban',
+  '/discover',
+  '/admin',
+] as const;
+
+export function isTvModeSupportedRoute(pathname: string): boolean {
+  return TV_MODE_SUPPORTED_ROUTES.some(
+    (route) =>
+      pathname === route || (route !== '/' && pathname.startsWith(`${route}/`))
+  );
+}
+
 export const managementSettingsGroups = [
   {
     id: 'content',

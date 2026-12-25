@@ -8,7 +8,7 @@ export default function TvSearchForm({
   onSearch,
   value,
   onQueryChange,
-  label = '搜索影片、电视剧、综艺',
+  label = '搜索影片、剧集、综艺',
   placeholder = '输入片名、演员或年份',
   submitLabel = '搜索',
   loading = false,
@@ -55,9 +55,7 @@ export default function TvSearchForm({
           data-tv-input
           data-tv-primary
           data-tv-focus-key='search-input'
-          aria-describedby={
-            errorId ? `tv-search-help ${errorId}` : 'tv-search-help'
-          }
+          aria-describedby={errorId}
           type='search'
           enterKeyHint='search'
           readOnly={loading || !editing}
@@ -103,14 +101,6 @@ export default function TvSearchForm({
           {loading ? '查找中' : submitLabel}
         </button>
       </div>
-      <p
-        id='tv-search-help'
-        className='text-base text-[rgb(var(--ui-text-muted))]'
-      >
-        {editing
-          ? `输入完成后按下键选择${submitLabel}；左右键编辑文字，返回退出输入。`
-          : '方向键选择控件；在输入框按确认开始输入，也可直接选择下方的历史记录。'}
-      </p>
     </form>
   );
 }

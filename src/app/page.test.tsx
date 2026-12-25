@@ -8,6 +8,7 @@ import {
 import Swal from 'sweetalert2';
 
 import * as dbClient from '@/lib/db.client';
+import { getDoubanCategories } from '@/lib/douban.client';
 
 import HomePage from '@/app/page';
 
@@ -17,6 +18,7 @@ jest.mock('sweetalert2', () => ({
 }));
 
 const push = jest.fn();
+const replace = jest.fn();
 let mockSearchParams = new URLSearchParams();
 const mockSearchParamsAdapter = {
   get: (key: string) => mockSearchParams.get(key),
@@ -25,6 +27,7 @@ const mockSearchParamsAdapter = {
 jest.mock('next/navigation', () => ({
   useRouter: () => ({
     push,
+    replace,
   }),
   useSearchParams: () => mockSearchParamsAdapter,
 }));
@@ -80,10 +83,6 @@ jest.mock('@/lib/douban.client', () => ({
   }),
 }));
 
-jest.mock('@/components/SiteProvider', () => ({
-  useSite: () => ({ siteName: 'ReelFind' }),
-}));
-
 jest.mock(
   '@/components/PageLayout',
   () =>
@@ -108,16 +107,25 @@ jest.mock('@/components/VideoCard', () => ({
     title,
     tvMode,
     showFavoriteAction,
+    type,
+    typeName,
   }: {
     title: string;
     tvMode?: boolean;
     showFavoriteAction?: boolean;
+    type?: string;
+    typeName?: string;
   }) => (
-    <div
-      data-tv-card-mode={tvMode}
-      data-show-favorite-action={showFavoriteAction}
-    >
-      {title}
+    <div>
+      <div
+        data-tv-card-mode={tvMode}
+        data-show-favorite-action={showFavoriteAction}
+        data-type={type}
+        data-type-name={typeName}
+      >
+        {title}
+      </div>
+      {typeName ? <span>{typeName}</span> : null}
     </div>
   ),
 }));
@@ -126,6 +134,7 @@ describe('Home page composition', () => {
   beforeEach(() => {
     mockSearchParams = new URLSearchParams();
     push.mockReset();
+    replace.mockReset();
     jest.mocked(dbClient.clearAllFavorites).mockReset();
     jest.mocked(Swal.fire).mockReset();
   });
@@ -156,7 +165,7 @@ describe('Home page composition', () => {
     expect(continueSection).not.toBeNull();
     expect(
       within(continueSection as HTMLElement).getByRole('link', {
-        name: /更多/i,
+        name: /全部历史/i,
       })
     ).toHaveAttribute('href', '/history');
 
@@ -165,6 +174,11 @@ describe('Home page composition', () => {
       .getByRole('heading', { name: '热门电影' })
       .closest('section');
     expect(catalogSection).not.toBeNull();
+    expect(
+      within(catalogSection as HTMLElement).getByRole('link', {
+        name: /全部电影/i,
+      })
+    ).toHaveAttribute('href', '/douban?type=movie');
     expect(
       hero.compareDocumentPosition(catalogSection as HTMLElement) &
         Node.DOCUMENT_POSITION_FOLLOWING
@@ -184,6 +198,65 @@ describe('Home page composition', () => {
         { name: '电影' }
       )
     ).toHaveAttribute('href', '/douban?type=movie');
+    expect(
+      screen.queryByText('影视聚合搜索与在线播放')
+    ).not.toBeInTheDocument();
+  });
+
+  it('passes type="tv" to popular TV show cards so they display 剧集 instead of 综艺', async () => {
+    jest
+      .mocked(getDoubanCategories)
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        list: [
+          {
+            id: 'movie-1',
+            title: '热门电影示例',
+            poster: 'https://img.example/movie.jpg',
+            rate: '8.5',
+            year: '2025',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        list: [
+          {
+            id: 'tv-1',
+            title: '热门剧集示例',
+            poster: 'https://img.example/tv.jpg',
+            rate: '8.9',
+            year: '2025',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        list: [
+          {
+            id: 'show-1',
+            title: '热门综艺示例',
+            poster: 'https://img.example/show.jpg',
+            rate: '8.2',
+            year: '2025',
+          },
+        ],
+      });
+
+    render(<HomePage />);
+
+    const tvSection = screen.getByRole('region', { name: '热门剧集' });
+    const tvCard = await within(tvSection).findByText('热门剧集示例');
+    expect(tvCard).toHaveAttribute('data-type', 'tv');
+    expect(tvCard).toHaveAttribute('data-type-name', '剧集');
+    expect(within(tvSection).getByText('剧集')).toBeInTheDocument();
+    expect(within(tvSection).queryByText('综艺')).not.toBeInTheDocument();
+
+    const varietySection = screen.getByRole('region', { name: '热门综艺' });
+    expect(within(varietySection).getByText('综艺')).toBeInTheDocument();
   });
 
   it('keeps TV mode on catalog cards, continue watching and history', async () => {
@@ -211,7 +284,7 @@ describe('Home page composition', () => {
     expect(
       screen.queryByRole('navigation', { name: '影片分类' })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '更多' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: '全部历史' })).toHaveAttribute(
       'href',
       '/history?tv=1'
     );
@@ -266,10 +339,10 @@ describe('Home page composition', () => {
       'true'
     );
     expect(
-      screen.queryByRole('button', { name: '清空' })
+      screen.queryByRole('button', { name: '清空全部收藏' })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '管理收藏' }));
-    fireEvent.click(screen.getByRole('button', { name: '清空' }));
+    fireEvent.click(screen.getByRole('button', { name: '清空全部收藏' }));
     await waitFor(() =>
       expect(Swal.fire).toHaveBeenCalledWith(
         expect.objectContaining({ focusCancel: true })
@@ -281,13 +354,13 @@ describe('Home page composition', () => {
       isDenied: false,
       isDismissed: false,
     });
-    fireEvent.click(screen.getByRole('button', { name: '清空' }));
+    fireEvent.click(screen.getByRole('button', { name: '清空全部收藏' }));
     await waitFor(() =>
       expect(dbClient.clearAllFavorites).toHaveBeenCalledTimes(1)
     );
   });
 
-  it('filters favorites without deleting and exposes removal only during management', async () => {
+  it('filters favorites, syncs category to URL, and exposes removal only during management', async () => {
     mockSearchParams = new URLSearchParams('tab=favorites');
     jest.mocked(dbClient.getAllFavorites).mockResolvedValueOnce({
       'source-a+movie': {
@@ -312,7 +385,11 @@ describe('Home page composition', () => {
       'data-show-favorite-action',
       'false'
     );
+    expect(screen.queryByText(/部已收藏影片/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '电影' }));
+    expect(replace).toHaveBeenLastCalledWith('/?tab=favorites&category=movie', {
+      scroll: false,
+    });
     expect(screen.getByText('收藏电影')).toBeInTheDocument();
     expect(screen.queryByText('收藏剧集')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '管理收藏' }));
@@ -321,8 +398,43 @@ describe('Home page composition', () => {
       'true'
     );
     fireEvent.click(screen.getByRole('button', { name: '剧集' }));
+    expect(replace).toHaveBeenLastCalledWith('/?tab=favorites&category=tv', {
+      scroll: false,
+    });
     expect(screen.getByText('收藏剧集')).toBeInTheDocument();
     expect(screen.queryByText('收藏电影')).not.toBeInTheDocument();
     expect(dbClient.clearAllFavorites).not.toHaveBeenCalled();
+  });
+
+  it('offers 查看全部收藏 when a filtered favorites category is empty and paginates beyond 24 items', async () => {
+    mockSearchParams = new URLSearchParams('tab=favorites&category=tv');
+    const manyMovies: Record<string, dbClient.Favorite> = {};
+    for (let i = 1; i <= 26; i += 1) {
+      manyMovies[`source-a+movie-${i}`] = {
+        title: `电影${i}`,
+        source_name: '测试源',
+        year: '2026',
+        cover: '',
+        total_episodes: 1,
+        save_time: 100 - i,
+      };
+    }
+    jest.mocked(dbClient.getAllFavorites).mockResolvedValueOnce(manyMovies);
+
+    render(<HomePage />);
+
+    expect(await screen.findByText('该分类下暂无收藏')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看全部收藏' }));
+    expect(replace).toHaveBeenLastCalledWith('/?tab=favorites', {
+      scroll: false,
+    });
+
+    expect(screen.getByText('电影1')).toBeInTheDocument();
+    expect(screen.getByText('电影24')).toBeInTheDocument();
+    expect(screen.queryByText('电影25')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '显示更多收藏' }));
+    expect(screen.getByText('电影25')).toBeInTheDocument();
+    expect(screen.getByText('电影26')).toBeInTheDocument();
   });
 });

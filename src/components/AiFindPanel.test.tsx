@@ -454,7 +454,7 @@ describe('AiFindPanel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('AI 暂时不可用');
     expect(screen.getByRole('searchbox')).toHaveAttribute(
       'aria-describedby',
-      'tv-search-help ai-find-error'
+      'ai-find-error'
     );
     fireEvent.click(screen.getByRole('button', { name: '重试找片' }));
     const suggestion = await screen.findByRole('button', { name: '经典港片' });
@@ -904,5 +904,152 @@ describe('AiFindPanel', () => {
       expect(screen.queryByText('第一次提交的结果')).not.toBeInTheDocument();
       expect(screen.queryByText('第一次候选')).not.toBeInTheDocument();
     });
+  });
+
+  it('hides saved records when empty, omits completed badges, and discloses >6 records via 显示更多', async () => {
+    const emptyView = render(<AiFindPanel />);
+    await act(async () => undefined);
+    expect(screen.queryByText('最近 AI 找片')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('将保存本次结果，之后可直接打开')
+    ).not.toBeInTheDocument();
+    emptyView.unmount();
+
+    mockedListAiFindSavedRecords.mockResolvedValue(
+      Array.from({ length: 7 }, (_, index) => ({
+        id: `rec_${index + 1}`,
+        query: `找片记录${index + 1}`,
+        answer: '',
+        candidateCount: 1,
+        foundGroupCount: 1,
+        status: index === 0 ? 'partial' : 'complete',
+        createdAt: 1000 + index,
+        updatedAt: 2000 + index,
+        lastOpenedAt: 2000 + index,
+        openedCount: 0,
+      }))
+    );
+
+    await act(async () => {
+      render(<AiFindPanel />);
+    });
+
+    expect(
+      screen.getByRole('button', { name: '找片记录6' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '找片记录7' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('已完成')).not.toBeInTheDocument();
+    expect(screen.getByText('继续加载')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '显示更多' }));
+    expect(
+      screen.getByRole('button', { name: '找片记录7' })
+    ).toBeInTheDocument();
+  });
+
+  it('uses plain Chinese copy and provides retry and normal search CTAs on failed or empty candidate groups', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockImplementation(async (url: string, init?: { body?: string }) => {
+        if (url === '/api/ai/find') {
+          return {
+            ok: true,
+            status: 200,
+            headers: mockHeaders(),
+            json: async () => ({
+              answer: '已生成候选',
+              candidateQueries: [
+                {
+                  query: '失败片名',
+                  reason: '匹配动作风格',
+                  confidence: 'high',
+                  type: 'movie',
+                },
+                {
+                  query: '空片名',
+                  reason: '匹配年代线索',
+                  confidence: 'medium',
+                  type: 'movie',
+                },
+              ],
+              groups: [],
+              suggestions: [],
+              toolTrace: [],
+              generatedAt: 1700000000000,
+            }),
+          };
+        }
+
+        const { candidate } = JSON.parse(String(init?.body || '{}'));
+        if (candidate.query === '失败片名') {
+          const calls = fetchMock.mock.calls.filter(
+            ([u, req]) =>
+              u === '/api/ai/find/group' &&
+              String((req as { body?: string })?.body).includes('失败片名')
+          ).length;
+          if (calls === 1) {
+            return {
+              ok: false,
+              status: 500,
+              headers: mockHeaders(),
+              json: async () => ({ error: '候选查询失败' }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: mockHeaders(),
+            json: async () => ({
+              group: {
+                ...savedResponse.groups[0],
+                query: '失败片名',
+              },
+              failed: false,
+            }),
+          };
+        }
+
+        return {
+          ok: true,
+          status: 200,
+          headers: mockHeaders(),
+          json: async () => ({
+            group: {
+              query: '空片名',
+              reason: '匹配年代线索',
+              confidence: 'medium',
+              rawCount: 0,
+              groupedCount: 0,
+              groups: [],
+              notFound: true,
+            },
+            failed: false,
+          }),
+        };
+      });
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = fetchMock;
+
+    await act(async () => {
+      render(<AiFindPanel />);
+    });
+
+    fireEvent.change(screen.getByLabelText('AI 找片描述'), {
+      target: { value: '动作片' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '开始找片' }));
+
+    expect(await screen.findByText('部分候选未能完成查询')).toBeInTheDocument();
+    expect(screen.getByText('暂未找到片源')).toBeInTheDocument();
+    expect(screen.queryByText(/已降级处理/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/资源站/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/聚合结果/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: '普通搜索' })).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByTestId('ai-video-card')).toHaveTextContent(
+      '英雄本色'
+    );
   });
 });

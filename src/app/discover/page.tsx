@@ -1,7 +1,7 @@
 'use client';
 
-import { RefreshCw, SlidersHorizontal } from 'lucide-react';
-import { useSearchParams } from 'next/navigation';
+import { RefreshCw } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Suspense,
   useCallback,
@@ -24,11 +24,14 @@ import {
   SORT_OPTIONS,
 } from '@/lib/tmdb/discover';
 import { buildTmdbImageUrl } from '@/lib/tmdb/matching';
-import { isTvMode } from '@/lib/tv-interaction';
-import { useMediaQuery } from '@/lib/ui/use-media-query';
+import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 
 import PageLayout from '@/components/PageLayout';
-import { LoadingRing } from '@/components/ui/LoadingPrimitives';
+import ActionLink from '@/components/ui/ActionLink';
+import {
+  LoadingRing,
+  SkeletonPosterCard,
+} from '@/components/ui/LoadingPrimitives';
 import PageHeader from '@/components/ui/PageHeader';
 import PosterGrid from '@/components/ui/PosterGrid';
 import VideoCard from '@/components/VideoCard';
@@ -54,13 +57,83 @@ function ChipGroup({ label, children }: ChipGroupProps) {
   );
 }
 
+function parseDiscoverFiltersFromParams(
+  searchParams: Pick<URLSearchParams, 'get'>
+): DiscoverFilters {
+  const mediaParam = searchParams.get('media');
+  const media: DiscoverMedia = mediaParam === 'tv' ? 'tv' : 'movie';
+  const defaults = createDefaultFilters(media);
+
+  const genresParam = searchParams.get('genres');
+  const genres = genresParam
+    ? genresParam
+        .split(',')
+        .map((entry) => Number.parseInt(entry, 10))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    : [];
+
+  const yearRangeParam = searchParams.get('yearRange');
+  const validYearRange =
+    yearRangeParam &&
+    getYearOptions().some((option) => option.key === yearRangeParam)
+      ? yearRangeParam
+      : null;
+
+  const minRatingParam = searchParams.get('minRating');
+  const parsedRating = minRatingParam ? Number(minRatingParam) : NaN;
+  const validMinRating = RATING_OPTIONS.some(
+    (option) => option.value === parsedRating
+  )
+    ? parsedRating
+    : null;
+
+  const languageParam = searchParams.get('language');
+  const validLanguage =
+    languageParam &&
+    LANGUAGE_OPTIONS.some((option) => option.value === languageParam)
+      ? languageParam
+      : null;
+
+  const sortByParam = searchParams.get('sortBy');
+  const validSortBy =
+    sortByParam && SORT_OPTIONS.some((option) => option.value === sortByParam)
+      ? sortByParam
+      : defaults.sortBy;
+
+  return {
+    media,
+    genres,
+    yearRange: validYearRange,
+    minRating: validMinRating,
+    language: validLanguage,
+    sortBy: validSortBy,
+  };
+}
+
+function buildDiscoverHref(filters: DiscoverFilters, tvMode: boolean): string {
+  const params = new URLSearchParams();
+  if (filters.media !== 'movie') params.set('media', filters.media);
+  if (filters.genres.length > 0) params.set('genres', filters.genres.join(','));
+  if (filters.yearRange) params.set('yearRange', filters.yearRange);
+  if (filters.minRating !== null) {
+    params.set('minRating', String(filters.minRating));
+  }
+  if (filters.language) params.set('language', filters.language);
+  if (filters.sortBy !== createDefaultFilters(filters.media).sortBy) {
+    params.set('sortBy', filters.sortBy);
+  }
+  if (tvMode) params.set('tv', '1');
+  const query = params.toString();
+  return query ? `/discover?${query}` : '/discover';
+}
+
 function DiscoverPageClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const tvMode = isTvMode(searchParams);
-  const isWide = useMediaQuery('(min-width: 768px)');
 
   const [filters, setFilters] = useState<DiscoverFilters>(() =>
-    createDefaultFilters('movie')
+    parseDiscoverFiltersFromParams(searchParams)
   );
   const [genres, setGenres] = useState<GenreOption[]>([]);
   const [items, setItems] = useState<ReturnType<typeof mapDiscoverItem>[]>([]);
@@ -70,7 +143,7 @@ function DiscoverPageClient() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [disabled, setDisabled] = useState(false);
-  const [total, setTotal] = useState(0);
+  const [retryToken, setRetryToken] = useState(0);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
   const media = filters.media;
@@ -114,11 +187,9 @@ function DiscoverPageClient() {
       const payload = (await response.json()) as {
         results?: unknown[];
         total_pages?: number;
-        total_results?: number;
       };
       const results = Array.isArray(payload.results) ? payload.results : [];
       return {
-        total: payload.total_results ?? 0,
         items: results.map((item) =>
           mapDiscoverItem(item as Parameters<typeof mapDiscoverItem>[0])
         ),
@@ -134,6 +205,7 @@ function DiscoverPageClient() {
     let cancelled = false;
     setLoading(true);
     setError('');
+    setDisabled(false);
     // 保留上一批结果，等新数据到了再整体替换，避免网格整块消失造成闪屏
     setPage(1);
     setHasMore(true);
@@ -142,7 +214,6 @@ function DiscoverPageClient() {
       .then((result) => {
         if (cancelled) return;
         setItems(result.items);
-        setTotal(result.total);
         setHasMore(result.hasMore);
       })
       .catch((reason: Error) => {
@@ -157,54 +228,92 @@ function DiscoverPageClient() {
     return () => {
       cancelled = true;
     };
-  }, [filters, fetchPage]);
+  }, [filters, fetchPage, retryToken]);
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore || error || disabled) return;
+    setLoadingMore(true);
+    const nextPage = page + 1;
+    fetchPage(nextPage, filters)
+      .then((result) => {
+        setItems((previous) => [...previous, ...result.items]);
+        setPage(nextPage);
+        setHasMore(result.hasMore);
+      })
+      .catch(() => setHasMore(false))
+      .finally(() => setLoadingMore(false));
+  }, [
+    disabled,
+    error,
+    fetchPage,
+    filters,
+    hasMore,
+    loading,
+    loadingMore,
+    page,
+  ]);
 
   // 无限滚动
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || loading || loadingMore || !hasMore || error) return;
+    if (
+      tvMode ||
+      !sentinel ||
+      loading ||
+      loadingMore ||
+      !hasMore ||
+      error ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
-        setLoadingMore(true);
-        const nextPage = page + 1;
-        fetchPage(nextPage, filters)
-          .then((result) => {
-            setItems((previous) => [...previous, ...result.items]);
-            setPage(nextPage);
-            setHasMore(result.hasMore);
-          })
-          .catch(() => setHasMore(false))
-          .finally(() => setLoadingMore(false));
+        loadMore();
       },
       { rootMargin: '400px' }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [error, fetchPage, filters, hasMore, loading, loadingMore, page]);
+  }, [error, hasMore, loadMore, loading, loadingMore, tvMode]);
 
-  const patchFilters = useCallback((patch: Partial<DiscoverFilters>) => {
-    setFilters((previous) => ({ ...previous, ...patch }));
-  }, []);
+  const applyFilters = useCallback(
+    (next: DiscoverFilters) => {
+      setFilters(next);
+      router.replace?.(buildDiscoverHref(next, tvMode), { scroll: false });
+    },
+    [router, tvMode]
+  );
 
-  const toggleGenre = useCallback((id: number) => {
-    setFilters((previous) => ({
-      ...previous,
-      genres: previous.genres.includes(id)
-        ? previous.genres.filter((value) => value !== id)
-        : [...previous.genres, id],
-    }));
-  }, []);
+  const patchFilters = useCallback(
+    (patch: Partial<DiscoverFilters>) => {
+      applyFilters({ ...filters, ...patch });
+    },
+    [applyFilters, filters]
+  );
+
+  const toggleGenre = useCallback(
+    (id: number) => {
+      applyFilters({
+        ...filters,
+        genres: filters.genres.includes(id)
+          ? filters.genres.filter((value) => value !== id)
+          : [...filters.genres, id],
+      });
+    },
+    [applyFilters, filters]
+  );
 
   const resetFilters = useCallback(() => {
-    setFilters(createDefaultFilters(media));
-  }, [media]);
+    applyFilters(createDefaultFilters(filters.media));
+  }, [applyFilters, filters.media]);
 
   const active = hasActiveFilters(filters);
-  const gridClass = isWide
-    ? 'grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-    : 'grid-cols-2';
+  const gridClass = tvMode
+    ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5'
+    : 'grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6';
 
   const mediaTabs = useMemo(
     () =>
@@ -218,186 +327,200 @@ function DiscoverPageClient() {
   return (
     <PageLayout activePath='/discover' tvMode={tvMode}>
       <div className='ui-library-page space-y-6'>
-        <PageHeader
-          subtitle='按类型、年份、评分、语言自由组合，挑到想看的再去找片源。'
-          title='筛选片库'
-        />
+        <PageHeader className='ui-library-header' title='筛选片库' />
 
-        <section aria-label='筛选条件' className='ui-filter-panel'>
-          <div className='ui-filter-panel-head'>
-            <span className='ui-filter-panel-title'>
-              <SlidersHorizontal aria-hidden className='h-4 w-4' />
-              筛选
-              {!loading && !disabled && total > 0 ? (
-                <span className='ui-filter-count'>
-                  共 {total >= 10000 ? '10000+' : total} 个结果
-                </span>
+        {!disabled ? (
+          <section aria-label='筛选条件' className='ui-filter-panel'>
+            <div className='ui-filter-panel-head'>
+              <span className='ui-filter-panel-title'>筛选</span>
+              {active ? (
+                <button
+                  className='ui-secondary-button ui-filter-reset'
+                  onClick={resetFilters}
+                  type='button'
+                >
+                  <RefreshCw aria-hidden className='h-3.5 w-3.5' />
+                  重置筛选
+                </button>
               ) : null}
-            </span>
-            {active ? (
-              <button
-                className='ui-secondary-button ui-filter-reset'
-                onClick={resetFilters}
-                type='button'
-              >
-                <RefreshCw aria-hidden className='h-3.5 w-3.5' />
-                重置
-              </button>
+            </div>
+
+            <ChipGroup label='内容'>
+              {mediaTabs.map((tab) => (
+                <button
+                  aria-pressed={media === tab.key}
+                  className='ui-filter-chip'
+                  key={tab.key}
+                  onClick={() =>
+                    // 电影与剧集的 genre id 不通用，切换时必须清空类型选择
+                    applyFilters(createDefaultFilters(tab.key))
+                  }
+                  type='button'
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </ChipGroup>
+
+            {genres.length > 0 ? (
+              <ChipGroup label='类型'>
+                {genres.map((genre) => (
+                  <button
+                    aria-pressed={filters.genres.includes(genre.id)}
+                    className='ui-filter-chip'
+                    key={genre.id}
+                    onClick={() => toggleGenre(genre.id)}
+                    type='button'
+                  >
+                    {genre.name}
+                  </button>
+                ))}
+              </ChipGroup>
             ) : null}
-          </div>
 
-          <ChipGroup label='内容'>
-            {mediaTabs.map((tab) => (
+            <ChipGroup label='年份'>
               <button
-                aria-pressed={media === tab.key}
+                aria-pressed={filters.yearRange === null}
                 className='ui-filter-chip'
-                key={tab.key}
-                onClick={() =>
-                  // 电影与剧集的 genre id 不通用，切换时必须清空类型选择
-                  setFilters(createDefaultFilters(tab.key))
-                }
+                onClick={() => patchFilters({ yearRange: null })}
                 type='button'
               >
-                {tab.label}
+                不限
               </button>
-            ))}
-          </ChipGroup>
+              {getYearOptions().map(
+                (option: { key: string; label: string }) => (
+                  <button
+                    aria-pressed={filters.yearRange === option.key}
+                    className='ui-filter-chip'
+                    key={option.key}
+                    onClick={() =>
+                      patchFilters({
+                        yearRange:
+                          filters.yearRange === option.key ? null : option.key,
+                      })
+                    }
+                    type='button'
+                  >
+                    {option.label}
+                  </button>
+                )
+              )}
+            </ChipGroup>
 
-          <ChipGroup label='类型'>
-            {genres.map((genre) => (
+            <ChipGroup label='评分'>
               <button
-                aria-pressed={filters.genres.includes(genre.id)}
+                aria-pressed={filters.minRating === null}
                 className='ui-filter-chip'
-                key={genre.id}
-                onClick={() => toggleGenre(genre.id)}
+                onClick={() => patchFilters({ minRating: null })}
                 type='button'
               >
-                {genre.name}
+                不限
               </button>
-            ))}
-          </ChipGroup>
+              {RATING_OPTIONS.map((option) => (
+                <button
+                  aria-pressed={filters.minRating === option.value}
+                  className='ui-filter-chip'
+                  key={option.key}
+                  onClick={() =>
+                    patchFilters({
+                      minRating:
+                        filters.minRating === option.value
+                          ? null
+                          : option.value,
+                    })
+                  }
+                  type='button'
+                >
+                  {option.label}
+                </button>
+              ))}
+            </ChipGroup>
 
-          <ChipGroup label='年份'>
-            <button
-              aria-pressed={filters.yearRange === null}
-              className='ui-filter-chip'
-              onClick={() => patchFilters({ yearRange: null })}
-              type='button'
-            >
-              不限
-            </button>
-            {getYearOptions().map((option: { key: string; label: string }) => (
+            <ChipGroup label='语言'>
               <button
-                aria-pressed={filters.yearRange === option.key}
+                aria-pressed={filters.language === null}
                 className='ui-filter-chip'
-                key={option.key}
-                onClick={() =>
-                  patchFilters({
-                    yearRange:
-                      filters.yearRange === option.key ? null : option.key,
-                  })
-                }
+                onClick={() => patchFilters({ language: null })}
                 type='button'
               >
-                {option.label}
+                不限
               </button>
-            ))}
-          </ChipGroup>
+              {LANGUAGE_OPTIONS.map((option) => (
+                <button
+                  aria-pressed={filters.language === option.value}
+                  className='ui-filter-chip'
+                  key={option.key}
+                  onClick={() =>
+                    patchFilters({
+                      language:
+                        filters.language === option.value ? null : option.value,
+                    })
+                  }
+                  type='button'
+                >
+                  {option.label}
+                </button>
+              ))}
+            </ChipGroup>
 
-          <ChipGroup label='评分'>
-            <button
-              aria-pressed={filters.minRating === null}
-              className='ui-filter-chip'
-              onClick={() => patchFilters({ minRating: null })}
-              type='button'
-            >
-              不限
-            </button>
-            {RATING_OPTIONS.map((option) => (
-              <button
-                aria-pressed={filters.minRating === option.value}
-                className='ui-filter-chip'
-                key={option.key}
-                onClick={() =>
-                  patchFilters({
-                    minRating:
-                      filters.minRating === option.value ? null : option.value,
-                  })
-                }
-                type='button'
-              >
-                {option.label}
-              </button>
-            ))}
-          </ChipGroup>
-
-          <ChipGroup label='语言'>
-            <button
-              aria-pressed={filters.language === null}
-              className='ui-filter-chip'
-              onClick={() => patchFilters({ language: null })}
-              type='button'
-            >
-              不限
-            </button>
-            {LANGUAGE_OPTIONS.map((option) => (
-              <button
-                aria-pressed={filters.language === option.value}
-                className='ui-filter-chip'
-                key={option.key}
-                onClick={() =>
-                  patchFilters({
-                    language:
-                      filters.language === option.value ? null : option.value,
-                  })
-                }
-                type='button'
-              >
-                {option.label}
-              </button>
-            ))}
-          </ChipGroup>
-
-          <ChipGroup label='排序'>
-            {SORT_OPTIONS.map((option) => (
-              <button
-                aria-pressed={filters.sortBy === option.value}
-                className='ui-filter-chip'
-                key={option.key}
-                onClick={() => patchFilters({ sortBy: option.value })}
-                type='button'
-              >
-                {option.label}
-              </button>
-            ))}
-          </ChipGroup>
-        </section>
+            <ChipGroup label='排序'>
+              {SORT_OPTIONS.map((option) => (
+                <button
+                  aria-pressed={filters.sortBy === option.value}
+                  className='ui-filter-chip'
+                  key={option.key}
+                  onClick={() => patchFilters({ sortBy: option.value })}
+                  type='button'
+                >
+                  {option.label}
+                </button>
+              ))}
+            </ChipGroup>
+          </section>
+        ) : null}
 
         {disabled ? (
           <div className='ui-empty-state'>
-            <p>筛选功能暂不可用（未配置 TMDB）。</p>
-            <p className='ui-empty-state-hint'>
-              可以先去看现成的榜单，或者联系站长补上 TMDB 配置。
-            </p>
+            <p>筛选功能暂未开启</p>
+            <ActionLink href={buildTvModeHref('/douban?type=movie', tvMode)}>
+              浏览热门电影
+            </ActionLink>
           </div>
         ) : error ? (
-          <div className='ui-empty-state'>
+          <div className='ui-empty-state' role='alert'>
             <p>{error}</p>
+            <button
+              className='ui-secondary-button'
+              onClick={() => setRetryToken((prev) => prev + 1)}
+              type='button'
+            >
+              重试
+            </button>
           </div>
         ) : loading && items.length === 0 ? (
           <PosterGrid className={gridClass}>
             {Array.from({ length: 12 }).map((_, index) => (
-              <div className='w-full' key={`skeleton-${index}`}>
-                <div className='ui-skeleton-block aspect-[2/3] w-full rounded-ui-md' />
-                <div className='ui-skeleton-block mt-2 h-3 w-3/4 rounded-ui-sm' />
-                <div className='ui-skeleton-block mt-1.5 h-2.5 w-1/2 rounded-ui-sm' />
-              </div>
+              <SkeletonPosterCard
+                className='w-full'
+                delayIndex={index}
+                key={`skeleton-${index}`}
+                widths={['76%', '52%']}
+              />
             ))}
           </PosterGrid>
         ) : items.length === 0 ? (
           <div className='ui-empty-state'>
             <p>这个组合下没有找到影片。</p>
             <p className='ui-empty-state-hint'>试试放宽年份或评分条件。</p>
+            {active ? (
+              <button
+                className='ui-secondary-button'
+                onClick={resetFilters}
+                type='button'
+              >
+                重置筛选
+              </button>
+            ) : null}
           </div>
         ) : (
           <div
@@ -429,24 +552,12 @@ function DiscoverPageClient() {
           </div>
         )}
 
-        {tvMode && hasMore && !loading ? (
+        {tvMode && hasMore && !loading && !disabled ? (
           <div className='ui-discovery-more'>
             <button
-              className='ui-primary-button'
+              className='ui-secondary-button'
               disabled={loadingMore}
-              onClick={() => {
-                if (loadingMore) return;
-                setLoadingMore(true);
-                const nextPage = page + 1;
-                fetchPage(nextPage, filters)
-                  .then((result) => {
-                    setItems((previous) => [...previous, ...result.items]);
-                    setPage(nextPage);
-                    setHasMore(result.hasMore);
-                  })
-                  .catch(() => setHasMore(false))
-                  .finally(() => setLoadingMore(false));
-              }}
+              onClick={loadMore}
               type='button'
             >
               {loadingMore ? '正在加载' : '加载更多'}
@@ -465,9 +576,29 @@ function DiscoverPageClient() {
   );
 }
 
+function DiscoverFallback() {
+  return (
+    <PageLayout activePath='/discover'>
+      <div className='ui-library-page space-y-6'>
+        <PageHeader className='ui-library-header' title='筛选片库' />
+        <PosterGrid className='grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
+          {Array.from({ length: 12 }).map((_, index) => (
+            <SkeletonPosterCard
+              className='w-full'
+              delayIndex={index}
+              key={`discover-fallback-${index}`}
+              widths={['76%', '52%']}
+            />
+          ))}
+        </PosterGrid>
+      </div>
+    </PageLayout>
+  );
+}
+
 export default function DiscoverPage() {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<DiscoverFallback />}>
       <DiscoverPageClient />
     </Suspense>
   );

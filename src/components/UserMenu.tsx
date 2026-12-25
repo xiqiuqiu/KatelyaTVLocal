@@ -27,7 +27,10 @@ import {
   readBooleanPreference,
   writeBooleanPreference,
 } from '@/lib/ui/preferences';
-import { managementSettingsGroups } from '@/lib/ui/settings';
+import {
+  isTvModeSupportedRoute,
+  managementSettingsGroups,
+} from '@/lib/ui/settings';
 
 import SettingsRow from '@/components/ui/SettingsRow';
 import Switch from '@/components/ui/Switch';
@@ -57,24 +60,34 @@ const personalSettingsCategories = [
   { id: 'device', label: '外观与设备', icon: Palette },
   { id: 'library', label: '观看与收藏', icon: History },
   { id: 'account', label: '账号与安全', icon: User },
-];
+] as const;
+
+type PersonalSettingsCategory =
+  (typeof personalSettingsCategories)[number]['id'];
 
 const iconButtonClassName = 'ui-icon-button';
 
 const menuItemClassName =
   'flex min-h-11 w-full items-center gap-3 rounded-ui-sm px-3 py-3 text-left text-base font-medium text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]';
 
-const modalPanelClassName =
-  'fixed left-1/2 top-1/2 z-[1001] max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-ui-lg border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-6 text-[rgb(var(--ui-text))] shadow-ui-strong';
-
 const inputClassName =
-  'w-full rounded-ui-sm min-h-11 border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-3 py-2 text-base text-[rgb(var(--ui-text))] transition-colors placeholder:text-[rgb(var(--ui-text-muted))] focus:border-[rgb(var(--ui-accent))] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--ui-accent),0.34)] disabled:cursor-not-allowed disabled:opacity-55';
+  'w-full rounded-ui-sm min-h-11 border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-3 py-2 text-base text-[rgb(var(--ui-text))] transition-colors placeholder:text-[rgb(var(--ui-text-muted))] focus:border-[rgb(var(--ui-accent))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--ui-accent)/0.34)] disabled:cursor-not-allowed disabled:opacity-55';
 
 interface UserMenuProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   tvMode?: boolean;
   modeHref?: string;
+}
+
+function isPersonalSettingsCategory(
+  value: string | null
+): value is PersonalSettingsCategory {
+  return personalSettingsCategories.some((item) => item.id === value);
+}
+
+function isManagementGroupId(value: string | null): value is ManagementGroupId {
+  return managementSettingsGroups.some((group) => group.id === value);
 }
 
 function UserMenuPanel({ session }: { session: UserMenuSession }) {
@@ -95,16 +108,21 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
       expandButton.current = null;
     }
   }, [dashboardExpanded]);
-  const [category, setCategory] = useState(
-    session.initialManagementSection ? 'management' : 'device'
-  );
+  const [category, setCategory] = useState<string>(() => {
+    if (session.initialManagementGroup || session.initialManagementSection) {
+      return 'management';
+    }
+    return session.initialPersonalCategory || 'device';
+  });
   const [managementGroup, setManagementGroup] = useState<ManagementGroupId>(
-    managementSettingsGroups.find((group) =>
-      group.items.some((item) => item.id === session.initialManagementSection)
-    )?.id || 'content'
+    session.initialManagementGroup ||
+      managementSettingsGroups.find((group) =>
+        group.items.some((item) => item.id === session.initialManagementSection)
+      )?.id ||
+      'content'
   );
   const [managementMounted, setManagementMounted] = useState(
-    Boolean(session.initialManagementSection)
+    Boolean(session.initialManagementGroup || session.initialManagementSection)
   );
   const [preferenceValues, setPreferenceValues] = useState<
     Record<string, boolean>
@@ -126,30 +144,50 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
     setPreferenceValues((current) => ({ ...current, [definitionId]: next }));
     writeBooleanPreference(definition, next);
   };
+
   useEffect(() => {
-    if (!session.initialManagementSection) return;
+    if (!session.initialPersonalCategory) return;
+    setDashboardExpanded(false);
+    setCategory(session.initialPersonalCategory);
+  }, [session.initialPersonalCategory]);
+
+  useEffect(() => {
+    if (!session.initialManagementGroup && !session.initialManagementSection) {
+      return;
+    }
     setDashboardExpanded(false);
     setCategory('management');
     setManagementMounted(true);
     setManagementGroup(
-      managementSettingsGroups.find((group) =>
-        group.items.some((item) => item.id === session.initialManagementSection)
-      )?.id || 'content'
+      session.initialManagementGroup ||
+        managementSettingsGroups.find((group) =>
+          group.items.some(
+            (item) => item.id === session.initialManagementSection
+          )
+        )?.id ||
+        'content'
     );
-  }, [session.initialManagementSection]);
+  }, [session.initialManagementGroup, session.initialManagementSection]);
+
   const selectCategory = (value: string) => {
     const group = managementSettingsGroups.find((item) => item.id === value);
     if (group && session.showAdminPanel) {
       setCategory('management');
       setManagementGroup(group.id);
       setManagementMounted(true);
-    } else if (personalSettingsCategories.some((item) => item.id === value)) {
+      session.syncSettingsUrl(group.id);
+    } else if (isPersonalSettingsCategory(value)) {
       setCategory(value);
+      session.syncSettingsUrl(value);
     }
     panelRef.current
       ?.querySelector('.ui-settings-content')
       ?.scrollTo?.({ top: 0 });
   };
+
+  const displayName = session.authInfo?.username || '未登录';
+  const role = session.authInfo?.role;
+
   return (
     <>
       {/* 背景遮罩 - 普通菜单无需模糊 */}
@@ -180,6 +218,40 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
             event.stopPropagation();
             setDashboardExpanded(false);
             return;
+          }
+          if (
+            session.tvMode &&
+            session.isChangePasswordOpen &&
+            event.target instanceof HTMLInputElement &&
+            (event.target.id === 'user-menu-new-password' ||
+              event.target.id === 'user-menu-confirm-password')
+          ) {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (
+              ['Escape', 'BrowserBack'].includes(event.key) ||
+              event.keyCode === 4
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (session.editingPassword) {
+                session.setEditingPassword(null);
+              } else {
+                session.handleCloseChangePassword();
+              }
+              return;
+            }
+            if (event.key === 'ArrowDown' && session.editingPassword) {
+              event.preventDefault();
+              session.setEditingPassword(null);
+              document
+                .getElementById(
+                  event.target.id === 'user-menu-new-password'
+                    ? 'user-menu-confirm-password'
+                    : 'user-menu-password-cancel'
+                )
+                ?.focus();
+              return;
+            }
           }
           if (event.key !== 'Tab') return;
           const controls = Array.from(
@@ -327,8 +399,7 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
                     : '/?tab=favorites'
                 }
                 icon={Heart}
-                title='我的收藏'
-                description='按收藏时间整理的私人片单'
+                title='收藏夹'
                 onClick={session.handleCloseMenu}
               />
               <SettingsRow
@@ -339,7 +410,6 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
                 }
                 icon={History}
                 title='播放历史'
-                description='继续上次看到的进度'
                 onClick={session.handleCloseMenu}
               />
               <p className='ui-settings-subtitle'>播放与搜索偏好</p>
@@ -371,19 +441,11 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
               <SettingsRow
                 icon={Moon}
                 title='深色外观'
-                description='暗色放映厅更适合夜间观影；切换后立即生效'
                 control={<ThemeSwitch />}
               />
               <Link
                 href={buildTvModeHref(
-                  [
-                    '/',
-                    '/search',
-                    '/history',
-                    '/play',
-                    '/douban',
-                    '/admin',
-                  ].includes(session.pathname)
+                  isTvModeSupportedRoute(session.pathname)
                     ? session.modeTarget
                     : '/',
                   !session.tvMode
@@ -396,9 +458,9 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
                   <Tv className='h-4 w-4' />
                 </span>
                 <span className='ui-settings-row-copy'>
-                  <span className='ui-settings-row-title'>电视大屏模式</span>
+                  <span className='ui-settings-row-title'>电视模式</span>
                   <span className='ui-settings-row-desc'>
-                    放大字号并强化遥控器焦点高亮；适合客厅电视
+                    放大字号并强化遥控器焦点，适合客厅大屏
                   </span>
                 </span>
                 <span className='ui-settings-row-control'>
@@ -423,35 +485,148 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
               </h3>
               <div className='ui-settings-user-card'>
                 <span className='ui-settings-avatar' aria-hidden='true'>
-                  {(session.authInfo?.username || 'D')
-                    .slice(0, 1)
-                    .toUpperCase()}
+                  {displayName.slice(0, 1).toUpperCase()}
                 </span>
                 <div className='ui-settings-user-meta'>
                   <div className='ui-settings-user-line'>
-                    <span className='ui-settings-username'>
-                      {session.authInfo?.username || 'default'}
-                    </span>
-                    <span className='ui-settings-role-chip'>
-                      {session.getRoleText(session.authInfo?.role || 'user')}
-                    </span>
+                    <span className='ui-settings-username'>{displayName}</span>
+                    {role && (
+                      <span
+                        className={
+                          role === 'user'
+                            ? 'text-xs text-[rgb(var(--ui-text-muted))]'
+                            : 'ui-settings-role-chip'
+                        }
+                      >
+                        {session.getRoleText(role)}
+                      </span>
+                    )}
                   </div>
-                  <p className='ui-settings-user-note'>
-                    数据存储：
-                    {session.storageType === 'localstorage'
-                      ? '本地浏览器'
-                      : session.storageType}
-                  </p>
+                  {session.showAdminPanel && (
+                    <p className='ui-settings-user-note'>
+                      数据存储：
+                      {session.storageType === 'localstorage'
+                        ? '本地浏览器'
+                        : session.storageType}
+                    </p>
+                  )}
                 </div>
               </div>
-              {session.showChangePassword && (
-                <SettingsRow
-                  icon={KeyRound}
-                  title='修改密码'
-                  description='更新站点访问密码，已登录设备会自动失效'
-                  onClick={session.handleChangePassword}
-                />
-              )}
+              {session.showChangePassword &&
+                (!session.isChangePasswordOpen ? (
+                  <SettingsRow
+                    icon={KeyRound}
+                    title='修改密码'
+                    onClick={session.handleChangePassword}
+                  />
+                ) : (
+                  <div
+                    role='region'
+                    aria-label='修改密码'
+                    className='space-y-4 rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-bg))] p-4'
+                  >
+                    <div className='flex items-center justify-between gap-2'>
+                      <h4 className='text-sm font-semibold text-[rgb(var(--ui-text))]'>
+                        修改密码
+                      </h4>
+                      <button
+                        type='button'
+                        onClick={session.handleCloseChangePassword}
+                        className='ui-icon-button'
+                        aria-label='关闭修改密码'
+                      >
+                        <X aria-hidden className='h-4 w-4' />
+                      </button>
+                    </div>
+                    <div className='space-y-3'>
+                      <div>
+                        <label
+                          htmlFor='user-menu-new-password'
+                          className='mb-1.5 block text-sm font-medium text-[rgb(var(--ui-text))]'
+                        >
+                          新密码
+                        </label>
+                        <input
+                          id='user-menu-new-password'
+                          type='password'
+                          data-tv-input={session.tvMode ? '' : undefined}
+                          readOnly={
+                            session.tvMode && session.editingPassword !== 'new'
+                          }
+                          onClick={() => session.setEditingPassword('new')}
+                          onBlur={() => session.setEditingPassword(null)}
+                          className={inputClassName}
+                          placeholder='请输入新密码'
+                          value={session.newPassword}
+                          onChange={(e) =>
+                            session.setNewPassword(e.target.value)
+                          }
+                          disabled={session.passwordLoading}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor='user-menu-confirm-password'
+                          className='mb-1.5 block text-sm font-medium text-[rgb(var(--ui-text))]'
+                        >
+                          确认密码
+                        </label>
+                        <input
+                          id='user-menu-confirm-password'
+                          type='password'
+                          data-tv-input={session.tvMode ? '' : undefined}
+                          readOnly={
+                            session.tvMode &&
+                            session.editingPassword !== 'confirm'
+                          }
+                          onClick={() => session.setEditingPassword('confirm')}
+                          onBlur={() => session.setEditingPassword(null)}
+                          className={inputClassName}
+                          placeholder='请再次输入新密码'
+                          value={session.confirmPassword}
+                          onChange={(e) =>
+                            session.setConfirmPassword(e.target.value)
+                          }
+                          disabled={session.passwordLoading}
+                        />
+                      </div>
+                      {session.passwordError && (
+                        <div
+                          role='alert'
+                          className='rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] p-3 text-sm text-[rgb(var(--ui-critical))]'
+                        >
+                          {session.passwordError}
+                        </div>
+                      )}
+                    </div>
+                    <div className='flex gap-3 pt-1'>
+                      <button
+                        id='user-menu-password-cancel'
+                        type='button'
+                        onClick={session.handleCloseChangePassword}
+                        className='ui-secondary-button flex-1'
+                        disabled={session.passwordLoading}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type='button'
+                        onClick={session.handleSubmitChangePassword}
+                        className='ui-primary-button flex-1'
+                        disabled={
+                          session.passwordLoading ||
+                          !session.newPassword ||
+                          !session.confirmPassword
+                        }
+                      >
+                        {session.passwordLoading ? '修改中...' : '确认修改'}
+                      </button>
+                    </div>
+                    <p className='text-xs text-[rgb(var(--ui-text-muted))]'>
+                      修改密码后需要重新登录
+                    </p>
+                  </div>
+                ))}
               <div className='ui-settings-danger'>
                 <button
                   onClick={session.handleLogout}
@@ -461,9 +636,6 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
                   <LogOut aria-hidden className='h-4 w-4' />
                   <span>退出登录</span>
                 </button>
-                <p className='ui-settings-danger-hint'>
-                  退出后需要重新输入访问密码才能继续使用
-                </p>
               </div>
             </section>
 
@@ -499,179 +671,9 @@ function UserMenuPanel({ session }: { session: UserMenuSession }) {
   );
 }
 
-function ChangePasswordPanel({ session }: { session: UserMenuSession }) {
-  const { editingPassword, setEditingPassword } = session;
-  return (
-    <>
-      {/* 背景遮罩 */}
-      <button
-        type='button'
-        aria-label='关闭修改密码'
-        tabIndex={-1}
-        className='fixed inset-0 z-[1000] bg-black/60'
-        onClick={session.handleCloseChangePassword}
-      />
-
-      {/* 修改密码面板 */}
-      <div
-        role='dialog'
-        aria-modal='true'
-        aria-label='修改密码'
-        data-tv-browse={session.tvMode}
-        data-tv-mode={session.tvMode}
-        className={`ui-password-panel ${modalPanelClassName}`}
-        onKeyDown={(event) => {
-          if (event.key === 'Tab') {
-            const controls = Array.from(
-              event.currentTarget.querySelectorAll<HTMLElement>(
-                'button:not(:disabled), input:not(:disabled)'
-              )
-            );
-            const first = controls[0];
-            const last = controls[controls.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last?.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first?.focus();
-            }
-          }
-          if (!session.tvMode || !(event.target instanceof HTMLInputElement))
-            return;
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (
-            ['Escape', 'BrowserBack'].includes(event.key) ||
-            event.keyCode === 4
-          ) {
-            event.preventDefault();
-            event.stopPropagation();
-            setEditingPassword(null);
-          } else if (event.key === 'ArrowDown' && editingPassword) {
-            event.preventDefault();
-            setEditingPassword(null);
-            document
-              .getElementById(
-                event.target.id === 'user-menu-new-password'
-                  ? 'user-menu-confirm-password'
-                  : 'user-menu-password-cancel'
-              )
-              ?.focus();
-          }
-        }}
-      >
-        {/* 标题栏 */}
-        <div className='flex items-center justify-between mb-6'>
-          <h3 className='text-xl font-semibold text-[rgb(var(--ui-text))]'>
-            修改密码
-          </h3>
-          <button
-            type='button'
-            onClick={session.handleCloseChangePassword}
-            className='ui-icon-button'
-            aria-label='关闭修改密码'
-            autoFocus
-            data-tv-back
-          >
-            <X className='h-5 w-5' />
-          </button>
-        </div>
-
-        {/* 表单 */}
-        <div className='space-y-4'>
-          {/* 新密码输入 */}
-          <div>
-            <label
-              htmlFor='user-menu-new-password'
-              className='mb-2 block text-sm font-medium text-[rgb(var(--ui-text))]'
-            >
-              新密码
-            </label>
-            <input
-              id='user-menu-new-password'
-              type='password'
-              data-tv-input={session.tvMode ? '' : undefined}
-              readOnly={session.tvMode && editingPassword !== 'new'}
-              onClick={() => setEditingPassword('new')}
-              onBlur={() => setEditingPassword(null)}
-              className={inputClassName}
-              placeholder='请输入新密码'
-              value={session.newPassword}
-              onChange={(e) => session.setNewPassword(e.target.value)}
-              disabled={session.passwordLoading}
-            />
-          </div>
-
-          {/* 确认密码输入 */}
-          <div>
-            <label
-              htmlFor='user-menu-confirm-password'
-              className='mb-2 block text-sm font-medium text-[rgb(var(--ui-text))]'
-            >
-              确认密码
-            </label>
-            <input
-              id='user-menu-confirm-password'
-              type='password'
-              data-tv-input={session.tvMode ? '' : undefined}
-              readOnly={session.tvMode && editingPassword !== 'confirm'}
-              onClick={() => setEditingPassword('confirm')}
-              onBlur={() => setEditingPassword(null)}
-              className={inputClassName}
-              placeholder='请再次输入新密码'
-              value={session.confirmPassword}
-              onChange={(e) => session.setConfirmPassword(e.target.value)}
-              disabled={session.passwordLoading}
-            />
-          </div>
-
-          {/* 错误信息 */}
-          {session.passwordError && (
-            <div
-              role='alert'
-              className='rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] p-3 text-sm text-[rgb(var(--ui-critical))]'
-            >
-              {session.passwordError}
-            </div>
-          )}
-        </div>
-
-        {/* 操作按钮 */}
-        <div className='mt-6 flex gap-3 border-t border-[rgb(var(--ui-border))] pt-4'>
-          <button
-            id='user-menu-password-cancel'
-            data-tv-back
-            onClick={session.handleCloseChangePassword}
-            className='ui-secondary-button flex-1'
-            disabled={session.passwordLoading}
-          >
-            取消
-          </button>
-          <button
-            onClick={session.handleSubmitChangePassword}
-            className='ui-primary-button flex-1'
-            disabled={
-              session.passwordLoading ||
-              !session.newPassword ||
-              !session.confirmPassword
-            }
-          >
-            {session.passwordLoading ? '修改中...' : '确认修改'}
-          </button>
-        </div>
-
-        {/* 底部说明 */}
-        <div className='mt-4 border-t border-[rgb(var(--ui-border))] pt-4'>
-          <p className='text-center text-xs text-[rgb(var(--ui-text-muted))]'>
-            修改密码后需要重新登录
-          </p>
-        </div>
-      </div>
-    </>
-  );
-}
-
 type UserMenuSession = {
+  initialPersonalCategory: PersonalSettingsCategory | null;
+  initialManagementGroup: ManagementGroupId | null;
   initialManagementSection: ManagementSection | null;
   editingPassword: string | null;
   setEditingPassword: (value: string | null) => void;
@@ -701,6 +703,7 @@ type UserMenuSession = {
   showAdminPanel: any;
   showChangePassword: any;
   storageType: any;
+  syncSettingsUrl: (section: string) => void;
   tvMode: any;
 };
 
@@ -713,12 +716,25 @@ const UserMenuContent = ({
   const router = useRouter();
   const pathname = usePathname();
   const requestedSettings = useSearchParams().get('settings');
+  const requestedPersonalCategory = isPersonalSettingsCategory(
+    requestedSettings
+  )
+    ? requestedSettings
+    : null;
+  const requestedManagementGroup = isManagementGroupId(requestedSettings)
+    ? requestedSettings
+    : null;
   const requestedManagementSection =
     managementSettingsGroups
       .flatMap((group) => [...group.items])
       .find((item) => item.id === requestedSettings)?.id || null;
+  const [initialPersonalCategory, setInitialPersonalCategory] =
+    useState<PersonalSettingsCategory | null>(requestedPersonalCategory);
+  const [initialManagementGroup, setInitialManagementGroup] =
+    useState<ManagementGroupId | null>(null);
   const [initialManagementSection, setInitialManagementSection] =
     useState<ManagementSection | null>(null);
+  const hasSyncedSettingsUrlRef = useRef(false);
   const modeTarget =
     modeHref ||
     (typeof window === 'undefined'
@@ -771,11 +787,10 @@ const UserMenuContent = ({
     setIsMenuVisible(false);
     const timer = window.setTimeout(() => {
       setIsMenuMounted(false);
-      if (!isChangePasswordOpen && openerRef.current?.isConnected)
-        openerRef.current.focus();
+      if (openerRef.current?.isConnected) openerRef.current.focus();
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [isOpen, isChangePasswordOpen]);
+  }, [isOpen]);
 
   // 获取认证信息和存储类型
   useEffect(() => {
@@ -801,20 +816,47 @@ const UserMenuContent = ({
       });
   }, []);
 
+  const syncSettingsUrl = useCallback(
+    (section: string) => {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('settings') === section) return;
+      url.searchParams.set('settings', section);
+      hasSyncedSettingsUrlRef.current = true;
+      router.replace(`${url.pathname}${url.search}${url.hash}`, {
+        scroll: false,
+      });
+    },
+    [router]
+  );
+
   const handleMenuClick = () => {
     setIsOpen(!isOpen);
   };
 
+  const handleCloseChangePassword = useCallback(() => {
+    setIsChangePasswordOpen(false);
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordError('');
+    setEditingPassword(null);
+  }, []);
+
   const handleCloseMenu = useCallback(() => {
     setIsOpen(false);
-    if (requestedSettings) {
+    handleCloseChangePassword();
+    if (
+      typeof window !== 'undefined' &&
+      (requestedSettings || hasSyncedSettingsUrlRef.current)
+    ) {
       const url = new URL(window.location.href);
       url.searchParams.delete('settings');
+      hasSyncedSettingsUrlRef.current = false;
       router.replace(`${url.pathname}${url.search}${url.hash}`, {
         scroll: false,
       });
     }
-  }, [setIsOpen, requestedSettings, router]);
+  }, [setIsOpen, handleCloseChangePassword, requestedSettings, router]);
 
   const handleLogout = async () => {
     try {
@@ -829,7 +871,6 @@ const UserMenuContent = ({
   };
 
   const handleChangePassword = () => {
-    setIsOpen(false);
     setIsChangePasswordOpen(true);
     setNewPassword('');
     setConfirmPassword('');
@@ -837,16 +878,8 @@ const UserMenuContent = ({
     setEditingPassword(null);
   };
 
-  const handleCloseChangePassword = () => {
-    setIsChangePasswordOpen(false);
-    setNewPassword('');
-    setConfirmPassword('');
-    setPasswordError('');
-    setEditingPassword(null);
-  };
-
   useEffect(() => {
-    if (!isOpen && !isChangePasswordOpen) {
+    if (!isOpen) {
       return;
     }
 
@@ -860,14 +893,19 @@ const UserMenuContent = ({
 
       if (isChangePasswordOpen) {
         handleCloseChangePassword();
-      } else if (isOpen) {
+      } else {
         handleCloseMenu();
       }
     };
 
     document.addEventListener('keydown', handleEscape);
     return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen, isChangePasswordOpen, handleCloseMenu]);
+  }, [
+    isOpen,
+    isChangePasswordOpen,
+    handleCloseChangePassword,
+    handleCloseMenu,
+  ]);
 
   const handleSubmitChangePassword = async () => {
     setPasswordError('');
@@ -903,7 +941,7 @@ const UserMenuContent = ({
         return;
       }
 
-      // 修改成功，关闭弹窗并登出
+      // 修改成功，关闭面板并登出
       setIsChangePasswordOpen(false);
       await handleLogout();
     } catch (error) {
@@ -918,10 +956,26 @@ const UserMenuContent = ({
     authInfo?.role === 'owner' || authInfo?.role === 'admin';
 
   useEffect(() => {
-    if (!showAdminPanel || !requestedManagementSection) return;
-    setInitialManagementSection(requestedManagementSection);
-    setIsOpen(true);
-  }, [showAdminPanel, requestedManagementSection, setIsOpen]);
+    if (requestedPersonalCategory) {
+      setInitialPersonalCategory(requestedPersonalCategory);
+      setIsOpen(true);
+      return;
+    }
+    if (!showAdminPanel) return;
+    if (requestedManagementGroup) {
+      setInitialManagementGroup(requestedManagementGroup);
+      setIsOpen(true);
+    } else if (requestedManagementSection) {
+      setInitialManagementSection(requestedManagementSection);
+      setIsOpen(true);
+    }
+  }, [
+    requestedPersonalCategory,
+    requestedManagementGroup,
+    requestedManagementSection,
+    showAdminPanel,
+    setIsOpen,
+  ]);
 
   // 检查是否显示修改密码按钮
   const showChangePassword =
@@ -941,12 +995,14 @@ const UserMenuContent = ({
     }
   };
 
-  const session = {
+  const session: UserMenuSession = {
     editingPassword,
     setEditingPassword,
     authInfo,
     confirmPassword,
     getRoleText,
+    initialPersonalCategory,
+    initialManagementGroup,
     initialManagementSection,
     handleChangePassword,
     handleCloseChangePassword,
@@ -971,6 +1027,7 @@ const UserMenuContent = ({
     showAdminPanel,
     showChangePassword,
     storageType,
+    syncSettingsUrl,
     tvMode,
   };
 
@@ -979,13 +1036,21 @@ const UserMenuContent = ({
       {open === undefined && (
         <div className='relative'>
           <button
+            type='button'
             onClick={handleMenuClick}
             className={iconButtonClassName}
             aria-label='User Menu'
             aria-expanded={isOpen}
             aria-haspopup='dialog'
           >
-            <User className='h-full w-full' />
+            <User
+              aria-hidden
+              className={`h-full w-full ${
+                isOpen
+                  ? 'text-[rgb(var(--ui-text))]'
+                  : 'text-[rgb(var(--ui-text-muted))]'
+              }`}
+            />
           </button>
         </div>
       )}
@@ -994,11 +1059,6 @@ const UserMenuContent = ({
       {isMenuMounted &&
         mounted &&
         createPortal(<UserMenuPanel session={session} />, document.body)}
-
-      {/* 使用 Portal 将修改密码面板渲染到 document.body */}
-      {isChangePasswordOpen &&
-        mounted &&
-        createPortal(<ChangePasswordPanel session={session} />, document.body)}
     </>
   );
 };

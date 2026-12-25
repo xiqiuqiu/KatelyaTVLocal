@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 
 import type { SourceAvailabilityItem } from '@/lib/source-availability/index';
 import type { SearchResult } from '@/lib/types';
@@ -8,9 +8,9 @@ import { getSourceStatusDescription, getSourceStatusLabel } from '@/lib/utils';
 
 interface EpisodeSelectorSourcesProps {
   tvMode?: boolean;
+  totalEpisodes?: number;
   sourceSearchLoading: boolean;
   sourceSearchError: string | null;
-  availableSourcesCount: number;
   sourceAvailabilityList: SourceAvailabilityItem[];
   videoTitle?: string;
   currentPlaybackVerified?: boolean;
@@ -18,40 +18,43 @@ interface EpisodeSelectorSourcesProps {
   onSearchMismatchClick: () => void;
 }
 
+const INITIAL_VISIBLE_SOURCES = 8;
+
 const stateActiveClass =
-  'border-[rgb(var(--ui-accent))] bg-[rgba(var(--ui-accent),0.1)] text-[rgb(var(--ui-accent))]';
+  'border-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))]';
 const stateIdleClass =
-  'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] hover:border-[rgba(var(--ui-accent),0.45)] hover:bg-[rgba(var(--ui-surface-strong),0.82)] hover:text-[rgb(var(--ui-text))]';
+  'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]';
 const stateMutedClass =
   'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))]';
 const currentChipClass =
   'rounded px-1.5 py-0.5 text-xs font-semibold leading-none text-[rgb(var(--ui-accent))]';
-const metaChipClass =
-  'rounded bg-[rgb(var(--ui-surface-strong))] px-2 py-0.5 text-xs font-medium text-[rgb(var(--ui-text-muted))]';
 
 function getStatusClassName(
-  effectiveSourceStatus: SourceAvailabilityItem['effectiveStatus']
+  effectiveSourceStatus: SourceAvailabilityItem['effectiveStatus'],
+  missingEpisode: boolean
 ): string {
-  if (!effectiveSourceStatus) {
-    return 'bg-[rgb(var(--ui-border))] text-[rgb(var(--ui-text-muted))]';
+  if (missingEpisode || effectiveSourceStatus?.kind === 'unavailable') {
+    return 'rounded bg-[rgb(var(--ui-critical)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-critical))] ring-1 ring-[rgb(var(--ui-critical)/0.38)]';
   }
 
-  switch (effectiveSourceStatus.kind) {
-    case 'direct':
-      return 'bg-[rgba(var(--ui-success),0.16)] text-[rgb(var(--ui-success))] ring-1 ring-[rgba(var(--ui-success),0.38)]';
-    case 'playable':
-      return 'bg-[rgba(var(--ui-accent-warm),0.16)] text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgba(var(--ui-accent-warm),0.38)]';
-    case 'unavailable':
-      return 'bg-[rgba(var(--ui-critical),0.16)] text-[rgb(var(--ui-critical))] ring-1 ring-[rgba(var(--ui-critical),0.38)]';
-    case 'probing':
-      return 'bg-[rgba(var(--ui-accent-warm),0.16)] text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgba(var(--ui-accent-warm),0.38)]';
-    default:
-      return 'bg-[rgb(var(--ui-border))] text-[rgb(var(--ui-text-muted))]';
+  if (effectiveSourceStatus?.kind === 'probing') {
+    return 'rounded bg-[rgb(var(--ui-accent-warm)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgb(var(--ui-accent-warm)/0.38)]';
   }
+
+  if (effectiveSourceStatus?.kind === 'direct') {
+    return 'text-xs font-medium text-[rgb(var(--ui-success))]';
+  }
+
+  if (effectiveSourceStatus?.kind === 'playable') {
+    return 'text-xs font-medium text-[rgb(var(--ui-accent-warm))]';
+  }
+
+  return 'text-xs font-medium text-[rgb(var(--ui-text-muted))]';
 }
 
 const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
   tvMode = false,
+  totalEpisodes,
   sourceSearchLoading,
   sourceSearchError,
   sourceAvailabilityList,
@@ -60,7 +63,14 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
   onSourceClick,
   onSearchMismatchClick,
 }) => {
+  const [showAllSources, setShowAllSources] = useState(false);
   const hasSources = sourceAvailabilityList.length > 0;
+  const visibleSources =
+    showAllSources || sourceAvailabilityList.length <= INITIAL_VISIBLE_SOURCES
+      ? sourceAvailabilityList
+      : sourceAvailabilityList.slice(0, INITIAL_VISIBLE_SOURCES);
+  const hasHiddenSources =
+    visibleSources.length < sourceAvailabilityList.length;
   const focusedSourceRef = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const focused = focusedSourceRef.current;
@@ -103,7 +113,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
       )}
 
       {sourceSearchError && !hasSources && (
-        <div className='flex items-center justify-center rounded-ui-md border border-[rgba(var(--ui-critical),0.3)] bg-[rgba(var(--ui-critical),0.08)] py-8'>
+        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.08)] py-8'>
           <div className='text-center'>
             <p className='text-sm text-[rgb(var(--ui-critical))]'>
               {sourceSearchError}
@@ -116,7 +126,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
         <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] py-8'>
           <div className='text-center'>
             <p className='text-sm text-[rgb(var(--ui-text-muted))]'>
-              暂无可用的换源
+              暂无可用线路
             </p>
           </div>
         </div>
@@ -125,18 +135,21 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
       {hasSources && (
         <div className='flex min-h-0 flex-1 flex-col'>
           <div className='ui-player-source-grid grid flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto pb-3 pr-0.5 sm:grid-cols-2 xl:grid-cols-1'>
-            {sourceAvailabilityList.map((availability) => {
+            {visibleSources.map((availability) => {
               const { source, sourceKey } = availability;
               const isCurrentSource = availability.isCurrent;
               const videoInfo = availability.measured;
               const playbackVerified =
                 isCurrentSource && currentPlaybackVerified;
+              const missingEpisode = !availability.episode.exists;
               const effectiveSourceStatus = playbackVerified
                 ? { kind: 'playable' as const }
                 : availability.effectiveStatus;
               const isClickable = availability.manualSwitch.mode !== 'blocked';
               const statusLabel = playbackVerified
                 ? '已验证可播'
+                : missingEpisode
+                ? '缺少当前集'
                 : effectiveSourceStatus
                 ? getSourceStatusLabel(effectiveSourceStatus)
                 : '待检测';
@@ -147,9 +160,18 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
                 videoInfo.quality !== '错误'
                   ? videoInfo.quality
                   : null;
+              const showEpisodeCount =
+                source.episodes.length > 1 &&
+                (typeof totalEpisodes !== 'number' ||
+                  source.episodes.length !== totalEpisodes);
+              const showSourceTitle = Boolean(
+                source.title?.trim() &&
+                  source.title.trim() !== videoTitle?.trim()
+              );
 
               const statusClassName = getStatusClassName(
-                playbackVerified ? { kind: 'direct' } : effectiveSourceStatus
+                playbackVerified ? { kind: 'direct' } : effectiveSourceStatus,
+                !playbackVerified && missingEpisode
               );
 
               const sourceStatusText =
@@ -200,34 +222,29 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className='mt-1 truncate text-sm text-[rgb(var(--ui-text-muted))]'>
-                        {source.title}
-                      </p>
+                      {showSourceTitle ? (
+                        <p className='mt-1 truncate text-sm text-[rgb(var(--ui-text-muted))]'>
+                          {source.title}
+                        </p>
+                      ) : null}
                     </div>
-                    <span
-                      className={`${statusClassName} shrink-0 rounded px-2 py-1 text-xs font-semibold`}
-                    >
+                    <span className={`${statusClassName} shrink-0`}>
                       {statusLabel}
                     </span>
                   </div>
 
-                  <div className='mt-3 flex flex-wrap items-center gap-1.5'>
-                    {qualityLabel && (
-                      <span className='rounded bg-[rgba(var(--ui-success),0.16)] px-2 py-0.5 text-sm font-semibold text-[rgb(var(--ui-success))] ring-1 ring-[rgba(var(--ui-success),0.38)]'>
-                        {qualityLabel}
-                      </span>
-                    )}
-                    {source.episodes.length > 1 && (
-                      <span className={metaChipClass}>
-                        {source.episodes.length} 集
-                      </span>
-                    )}
-                    {!isCurrentSource && (
-                      <span className={metaChipClass}>
-                        {isClickable ? '可切换' : '不可切换'}
-                      </span>
-                    )}
-                  </div>
+                  {qualityLabel || showEpisodeCount ? (
+                    <div className='mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[rgb(var(--ui-text-muted))]'>
+                      {qualityLabel ? (
+                        <span className='font-medium text-[rgb(var(--ui-text))]'>
+                          {qualityLabel}
+                        </span>
+                      ) : null}
+                      {showEpisodeCount ? (
+                        <span>{source.episodes.length} 集</span>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   <p className='mt-2 break-words text-sm font-medium text-[rgb(var(--ui-text-muted))]'>
                     {sourceStatusText}
@@ -237,19 +254,27 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
             })}
           </div>
 
-          <div className='flex-shrink-0 border-t border-[rgb(var(--ui-border))] pt-2'>
+          {hasHiddenSources ? (
             <button
-              onClick={() => {
-                if (videoTitle) {
-                  onSearchMismatchClick();
-                }
-              }}
-              className='min-h-11 w-full rounded-ui-sm px-3 py-2 text-center text-xs font-medium text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]'
               type='button'
+              onClick={() => setShowAllSources(true)}
+              className='mt-2 min-h-11 w-full flex-shrink-0 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-3 py-2 text-center text-xs font-medium text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]'
             >
-              影片匹配有误？点击去搜索
+              显示全部线路（共 {sourceAvailabilityList.length} 条）
             </button>
-          </div>
+          ) : null}
+
+          {videoTitle ? (
+            <div className='flex-shrink-0 border-t border-[rgb(var(--ui-border))] pt-2'>
+              <button
+                onClick={onSearchMismatchClick}
+                className='min-h-11 w-full rounded-ui-sm px-3 py-2 text-center text-xs font-medium text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]'
+                type='button'
+              >
+                影片匹配有误？点击去搜索
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
     </div>

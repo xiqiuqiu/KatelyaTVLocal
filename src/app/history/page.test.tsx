@@ -81,10 +81,18 @@ describe('HistoryPage', () => {
     jest.clearAllMocks();
   });
 
-  it('renders all records and routes playback with encoded special id', async () => {
-    render(<HistoryPage />);
+  it('renders whole-row clickable records with natural Chinese episode metadata and no primary row buttons', async () => {
+    const { container } = render(<HistoryPage />);
 
     await screen.findAllByText('特殊记录');
+    expect(container.querySelector('button button')).toBeNull();
+    expect(container.querySelector('.ui-primary-button')).toBeNull();
+    expect(screen.queryByRole('link', { name: '返回首页' })).toBeNull();
+    expect(screen.queryByText('CDP测试源')).not.toBeInTheDocument();
+    expect(screen.queryByText('共 2 条')).not.toBeInTheDocument();
+    expect(screen.getByText('第 2 集')).toBeInTheDocument();
+    expect(screen.getByText('共 12 集')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: '继续播放 特殊记录' }));
 
     expect(push).toHaveBeenCalledTimes(1);
@@ -95,7 +103,7 @@ describe('HistoryPage', () => {
     expect(params.get('from')).toBe('playrecord');
   });
 
-  it('groups records by local date and keeps destructive controls in management mode', async () => {
+  it('groups records by local date and toggles row selection in management mode', async () => {
     const records = mockRecords();
     const now = Date.now();
     const yesterday = new Date();
@@ -122,27 +130,32 @@ describe('HistoryPage', () => {
     expect(
       within(screen.getByRole('region', { name: '昨天' })).getByText(
         '昨天的影片',
-        { selector: 'button.line-clamp-2' }
+        { selector: 'span.line-clamp-2' }
       )
     ).toBeInTheDocument();
     expect(screen.getByRole('region', { name: '更早' })).toBeInTheDocument();
     expect(
-      screen.queryByRole('button', { name: '清空全部' })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: '选择播放记录' })
+      screen.queryByRole('button', { name: '清空全部历史' })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '管理记录' }));
     expect(
-      screen.getByRole('button', { name: '清空全部' })
+      screen.getByRole('button', { name: '清空全部历史' })
     ).toBeInTheDocument();
+
+    const rowButton = screen.getByRole('button', {
+      name: '选择播放记录 今天的影片',
+    });
+    fireEvent.click(rowButton);
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.getByText('已选 1 条')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: '完成管理' }));
     expect(
-      screen.queryByRole('button', { name: '清空全部' })
+      screen.queryByRole('button', { name: '清空全部历史' })
     ).not.toBeInTheDocument();
   });
 
-  it('cancels desktop deletion and deletes all grouped source keys only after confirmation', async () => {
+  it('cancels desktop deletion and deletes all grouped source keys only after confirmation without navigating', async () => {
     const records = mockRecords();
     (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue({
       ...records,
@@ -153,16 +166,16 @@ describe('HistoryPage', () => {
     });
     render(<HistoryPage />);
     await screen.findAllByText('特殊记录');
-    fireEvent.click(screen.getByRole('button', { name: '管理记录' }));
     (Swal.fire as jest.Mock).mockResolvedValueOnce({ isConfirmed: false });
-    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '删除 特殊记录' }));
     await waitFor(() =>
       expect(Swal.fire).toHaveBeenCalledWith(
         expect.objectContaining({ focusCancel: true })
       )
     );
+    expect(push).not.toHaveBeenCalled();
     expect(dbClient.deletePlayRecordByKey).not.toHaveBeenCalled();
-    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '删除 特殊记录' }));
     await waitFor(() =>
       expect(dbClient.deletePlayRecordByKey).toHaveBeenCalledWith(
         'other-source+legacy'
@@ -171,14 +184,14 @@ describe('HistoryPage', () => {
     expect(dbClient.deletePlayRecordByKey).toHaveBeenCalledWith(
       'cdp-src+keep+id&hash#eq=1'
     );
+    expect(push).not.toHaveBeenCalled();
   });
 
   it('deletes one record through the single-record API path', async () => {
     render(<HistoryPage />);
 
     await screen.findAllByText('特殊记录');
-    fireEvent.click(screen.getByRole('button', { name: '管理记录' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '删除 特殊记录' }));
 
     await waitFor(() => {
       expect(dbClient.deletePlayRecordByKey).toHaveBeenCalledWith(
@@ -193,19 +206,13 @@ describe('HistoryPage', () => {
     render(<HistoryPage />);
     await screen.findAllByText('特殊记录');
     fireEvent.click(screen.getByRole('button', { name: '继续播放 特殊记录' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '继续播放' })[0]);
     for (const [href] of push.mock.calls) {
       const params = new URLSearchParams(href.split('?')[1]);
       expect(params.get('tv')).toBe('1');
       expect(params.get('id')).toBe('keep+id&hash#eq=1');
     }
-    expect(screen.getByRole('link', { name: '返回首页' })).toHaveAttribute(
-      'href',
-      '/?tv=1'
-    );
     (Swal.fire as jest.Mock).mockResolvedValueOnce({ isConfirmed: false });
-    fireEvent.click(screen.getByRole('button', { name: '管理记录' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: '删除 特殊记录' }));
     await waitFor(() =>
       expect(Swal.fire).toHaveBeenCalledWith(
         expect.objectContaining({ focusCancel: true })
@@ -237,11 +244,50 @@ describe('HistoryPage', () => {
 
     await screen.findAllByText('特殊记录');
     fireEvent.click(screen.getByRole('button', { name: '管理记录' }));
-    fireEvent.click(screen.getByRole('button', { name: /清空全部/ }));
+    fireEvent.click(screen.getByRole('button', { name: '清空全部历史' }));
 
     await waitFor(() => {
       expect(dbClient.clearAllPlayRecords).toHaveBeenCalledTimes(1);
     });
     expect(dbClient.deletePlayRecordByKey).not.toHaveBeenCalled();
+  });
+
+  it('caps initial history rows at 20 and reveals more on demand', async () => {
+    const manyRecords: Record<string, dbClient.PlayRecord> = {};
+    for (let i = 1; i <= 24; i += 1) {
+      manyRecords[`source-a+${i}`] = {
+        title: `影片记录${i}`,
+        source_name: '测试源',
+        year: '2026',
+        cover: '',
+        index: 1,
+        total_episodes: 1,
+        play_time: 100,
+        total_time: 1000,
+        save_time: 100 - i,
+        search_title: `影片记录${i}`,
+      };
+    }
+    (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue(manyRecords);
+
+    render(<HistoryPage />);
+
+    expect(
+      await screen.findByRole('button', { name: '继续播放 影片记录1' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '继续播放 影片记录20' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '继续播放 影片记录21' })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '显示更多历史' }));
+    expect(
+      screen.getByRole('button', { name: '继续播放 影片记录21' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '继续播放 影片记录24' })
+    ).toBeInTheDocument();
   });
 });
