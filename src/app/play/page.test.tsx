@@ -6461,4 +6461,59 @@ describe('PlayPage Wave 2 playback core integrations', () => {
       '3'
     );
   });
+
+  it('resumes hls.startLoad on user seek after a deferred fatal prefetch 404 stopped loading', async () => {
+    const player = await mountAndReady();
+    const hls = mockCreatedHlsInstances.at(-1);
+    const errorHandler = mockHlsErrorHandlers.at(-1);
+    const video = player.video;
+    if (!hls || !errorHandler || !video) {
+      throw new Error('expected active hls, error handler, and video');
+    }
+
+    // Playhead at 60s with healthy forward buffer up to 98.88s.
+    player.currentTime = 60;
+    video.currentTime = 60;
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => 0.06,
+        end: () => 98.88,
+      },
+    });
+    Object.defineProperty(video, 'readyState', {
+      configurable: true,
+      value: 4,
+    });
+    hls.startLoad.mockClear();
+
+    // Fatal prefetch fragLoadError at 98.88s: deferred because forwardBuffer >= 3s.
+    act(() => {
+      errorHandler('hlsError', {
+        type: 'networkError',
+        details: 'fragLoadError',
+        fatal: true,
+        frag: { start: 98.88, end: 102.88, duration: 4 },
+      });
+    });
+
+    // Must not prematurely startLoad or switch source while forward buffer is healthy.
+    expect(hls.startLoad).not.toHaveBeenCalled();
+
+    // User manually seeks past the deferred gap to 120s.
+    await act(async () => {
+      player.currentTime = 120;
+      video.currentTime = 120;
+      const seekingListeners = (
+        player.video.addEventListener as jest.Mock
+      ).mock.calls.filter(([eventName]) => eventName === 'seeking');
+      seekingListeners.forEach(([, listener]) => listener());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Loader must wake up at the new seek target instead of staying STOPPED.
+    expect(hls.startLoad).toHaveBeenCalledWith(120);
+  });
 });

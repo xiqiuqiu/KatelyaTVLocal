@@ -6195,13 +6195,45 @@ function usePlayPageSession() {
       }
     };
 
-    // Each batch updates evidence once. After selecting a line, only these
-    // updates continue, without restarting the player.
+    // Each batch updates evidence once. After selecting a line, remaining
+    // background batches wait for ProbeCoordinator critical windows (startup,
+    // seek, switching, recovery) to clear before firing.
+    let startupSelectionCompleted = Boolean(options.background);
     const preferencePromise = fetchSourcePreferencesInBatches(requestSources, {
       signal: options.signal,
       background: options.background,
       startupProbe: !options.background,
       onBatch: applyPreferenceResults,
+      waitBeforeBatch: async (_batchIndex, signal) => {
+        if (!startupSelectionCompleted) return;
+        const coordinator = probeCoordinatorRef.current;
+        if (!coordinator.isCriticalWindowActive()) return;
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            unsubscribe();
+            signal?.removeEventListener('abort', finish);
+            resolve();
+          };
+          const unsubscribe = coordinator.subscribe(() => {
+            if (!coordinator.isCriticalWindowActive()) {
+              finish();
+            }
+          });
+          if (signal) {
+            if (signal.aborted) {
+              finish();
+              return;
+            }
+            signal.addEventListener('abort', finish, { once: true });
+          }
+          if (!coordinator.isCriticalWindowActive()) {
+            finish();
+          }
+        });
+      },
     });
     let preferenceSettled = false;
     const settledPromise = preferencePromise
@@ -6263,6 +6295,7 @@ function usePlayPageSession() {
       progressiveProbe: true,
     });
 
+    startupSelectionCompleted = true;
     return bestSource;
   };
 
@@ -9908,7 +9941,21 @@ function usePlayPageSession() {
               clearWaitingRecoveryTimer();
             },
             onUserSeek: () => {
+              if (!deferredPrefetchFault) return;
               deferredPrefetchFault = null;
+              if (isCurrentMedia() && video.hls === hls) {
+                // Fatal prefetch fragLoadError causes hls.js to call stopLoad().
+                // When the user manually seeks past or away from the deferred
+                // gap, explicitly wake the loader at the new playhead.
+                Promise.resolve().then(() => {
+                  if (isCurrentMedia() && video.hls === hls) {
+                    const target = Number.isFinite(video.currentTime)
+                      ? video.currentTime
+                      : -1;
+                    hls.startLoad(target);
+                  }
+                });
+              }
             },
           };
 

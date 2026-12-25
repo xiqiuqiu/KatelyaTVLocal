@@ -235,4 +235,59 @@ describe('source preference client batching', () => {
     ]);
     expect(response.results).toHaveLength(4);
   });
+
+  it('defers subsequent batches via waitBeforeBatch and exits cleanly if aborted while waiting', async () => {
+    const controller = new AbortController();
+    const fetchMock = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        sources: Array<{ sourceKey: string }>;
+      };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          orderedSourceKeys: body.sources.map((source) => source.sourceKey),
+          results: body.sources.map((source) => ({
+            sourceKey: source.sourceKey,
+            kind: 'direct',
+            reason: 'ok',
+            rankingSource: 'live',
+          })),
+          generatedAt: 1710000000000,
+          rankingSource: 'live',
+          confidence: 'medium',
+        }),
+      };
+    });
+    const sources = Array.from({ length: 4 }, (_, index) => ({
+      sourceKey: `source-${index}`,
+      episodeUrl: `https://example.com/${index}.m3u8`,
+    }));
+
+    let releaseBatch1: () => void = () => undefined;
+    let notifyBatch1Waiting: () => void = () => undefined;
+    const batch1Waiting = new Promise<void>((resolve) => {
+      notifyBatch1Waiting = resolve;
+    });
+    const waitPromise = fetchSourcePreferencesInBatches(sources, {
+      fetcher: fetchMock as unknown as typeof fetch,
+      batchSize: 2,
+      signal: controller.signal,
+      waitBeforeBatch: async (batchIndex) => {
+        if (batchIndex === 0) return;
+        notifyBatch1Waiting();
+        await new Promise<void>((resolve) => {
+          releaseBatch1 = resolve;
+        });
+      },
+    });
+
+    await batch1Waiting;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    releaseBatch1();
+    const result = await waitPromise;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.results).toHaveLength(4);
+  });
 });
