@@ -3,6 +3,7 @@ import {
   detectAppleDevice,
   detectPlaybackProbePlatform,
   getInitialHlsBandwidthEstimate,
+  getVideoQualityLabel,
   HLS_BUFFER_PROFILES,
   HLS_TUNED_RECOVERY_CONFIG,
   resolveHlsBufferProfile,
@@ -282,5 +283,39 @@ describe('Decision 6A buffer profiles and tuned hls.js config defaults', () => {
     expect(mobileConfig.keyLoadPolicy.default.timeoutRetry.maxNumRetry).toBe(1);
     expect(mobileConfig.keyLoadPolicy.default.errorRetry.maxNumRetry).toBe(1);
     expect(HLS_TUNED_RECOVERY_CONFIG.maxBufferHole).toBe(0.3);
+  });
+});
+
+describe('getVideoQualityLabel', () => {
+  it('remains backward compatible when width is omitted or non-positive', () => {
+    expect(getVideoQualityLabel(2160)).toBe('4K');
+    expect(getVideoQualityLabel(1440)).toBe('2K');
+    expect(getVideoQualityLabel(1080)).toBe('1080p');
+    expect(getVideoQualityLabel(720)).toBe('720p');
+    expect(getVideoQualityLabel(480)).toBe('480p');
+    expect(getVideoQualityLabel(360)).toBe('SD');
+    expect(getVideoQualityLabel(720, 0)).toBe('720p');
+    expect(getVideoQualityLabel(720, -1920)).toBe('720p');
+    expect(getVideoQualityLabel(720, Number.NaN)).toBe('720p');
+    expect(getVideoQualityLabel(720, Number.POSITIVE_INFINITY)).toBe('720p');
+  });
+
+  it('classifies widescreen streams accurately using max(height, width)', () => {
+    expect(getVideoQualityLabel(1608, 3840)).toBe('4K');
+    expect(getVideoQualityLabel(1080, 2560)).toBe('2K');
+    expect(getVideoQualityLabel(816, 1920)).toBe('1080p');
+    expect(getVideoQualityLabel(800, 1920)).toBe('1080p');
+    expect(getVideoQualityLabel(1072, 1920)).toBe('1080p');
+    expect(getVideoQualityLabel(536, 1280)).toBe('720p');
+    expect(getVideoQualityLabel(544, 1280)).toBe('720p');
+    expect(getVideoQualityLabel(360, 854)).toBe('480p');
+    expect(getVideoQualityLabel(360, 640)).toBe('SD');
+  });
+
+  it('returns null when height is zero, negative, or non-finite', () => {
+    expect(getVideoQualityLabel(0)).toBeNull();
+    expect(getVideoQualityLabel(0, 1920)).toBeNull();
+    expect(getVideoQualityLabel(-720, 1280)).toBeNull();
+    expect(getVideoQualityLabel(Number.NaN, 1920)).toBeNull();
   });
 });

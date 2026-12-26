@@ -1,6 +1,8 @@
 /* eslint-disable no-console */
 
+import { type ApiSite, getAvailableApiSites } from '@/lib/config';
 import { db } from '@/lib/db';
+import { searchFromApi } from '@/lib/downstream';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
 import { parsePlayRecordKey } from '@/lib/play-record-key';
 import { PlayRecord, SearchResult } from '@/lib/types';
@@ -13,7 +15,12 @@ import {
   persistOfflineProbeResult,
   probePlaybackForRanking,
 } from './probe';
-import { scoreSource } from './scoring';
+import {
+  type StabilityQoeSample,
+  computeDecayedStabilityScore,
+  scoreSource,
+} from './scoring';
+import { matchSiteKeyFromSourceKey } from './site-tier';
 
 type SchedulerTriggerType = 'cron' | 'manual' | 'fallback';
 type SchedulerStatus =
@@ -51,6 +58,18 @@ interface RecentFeedbackSampleRow {
   eventCount?: number;
 }
 
+interface SnapshotFeedbackRow {
+  sourceKey: string;
+  startupSuccess: number;
+  browserQuality: string | null;
+  browserPingMs: number | null;
+  recordedAt: number;
+}
+
+interface SnapshotQoeRow extends StabilityQoeSample {
+  sourceKey: string;
+}
+
 interface SampledProbeTask extends OfflineProbeTask {
   userName: string;
   sourceId: string;
@@ -63,6 +82,8 @@ interface AggregationBucket {
   unavailableCount: number;
   speedSum: number;
   speedCount: number;
+  latencySum: number;
+  latencyCount: number;
   resolutionCounts: Map<string, number>;
   domainCounts: Map<string, number>;
 }
@@ -93,6 +114,11 @@ export interface LowFrequencySourceRankingOptions {
     userName: string,
     limit: number
   ) => Promise<Record<string, PlayRecord>>;
+  getConfiguredSites?: () => Promise<ApiSite[]>;
+  sampleSiteForExploration?: (
+    site: ApiSite,
+    seedTitles: string[]
+  ) => Promise<SearchResult | null>;
   fetchDetail?: (options: {
     source: string;
     id: string;
@@ -116,12 +142,24 @@ const MAX_SAMPLES_PER_USER = 2;
 const RECENT_PLAY_RECORDS_PER_USER = 50;
 // shortcut: a fixed batch bounds candidates; use explicit request accounting if redirects still exhaust the budget.
 const PROBE_BATCH_SIZE = 6;
+const EXPLORATION_SLOT_LIMIT = 2;
 const DEFAULT_WINDOW_KEY = '24h';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FEEDBACK_SAMPLE_LOOKBACK_MS = 7 * DAY_MS;
 const PROBE_RESULT_RETENTION_MS = 30 * DAY_MS;
 const PLAYBACK_FEEDBACK_RETENTION_MS = 60 * DAY_MS;
 const PROBE_RUN_RETENTION_MS = 90 * DAY_MS;
+const MAX_FUSION_FEEDBACK_SAMPLES = 20;
+const HEALTHY_USER_FEEDBACK_THRESHOLD = 0.7;
+
+const QUALITY_TIER_RANK: Record<string, number> = {
+  SD: 1,
+  '480p': 2,
+  '720p': 3,
+  '1080p': 4,
+  '2K': 5,
+  '4K': 6,
+};
 
 function createId(prefix = 'source-ranking'): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -139,6 +177,10 @@ function normalizePercent(value: number, total: number): number {
   return Number(((value / total) * 100).toFixed(2));
 }
 
+function buildPlaceholders(count: number): string {
+  return Array.from({ length: count }, () => '?').join(', ');
+}
+
 function pickTopLabel(counts: Map<string, number>): string | null {
   let winner: string | null = null;
   let winnerCount = -1;
@@ -151,6 +193,32 @@ function pickTopLabel(counts: Map<string, number>): string | null {
   });
 
   return winner;
+}
+
+export function resolveEffectiveResolutionLabel(
+  probeResolution: string | null,
+  feedbackBrowserQuality: string | null
+): string | null {
+  const normalizedFeedback =
+    feedbackBrowserQuality && feedbackBrowserQuality in QUALITY_TIER_RANK
+      ? feedbackBrowserQuality
+      : null;
+  if (!normalizedFeedback) {
+    return probeResolution;
+  }
+  if (!probeResolution) {
+    return normalizedFeedback;
+  }
+  const probeRank = QUALITY_TIER_RANK[probeResolution] ?? 0;
+  const feedbackRank = QUALITY_TIER_RANK[normalizedFeedback] ?? 0;
+  if (
+    (probeRank <= QUALITY_TIER_RANK['480p'] &&
+      feedbackRank >= QUALITY_TIER_RANK['720p']) ||
+    feedbackRank > probeRank
+  ) {
+    return normalizedFeedback;
+  }
+  return probeResolution;
 }
 
 function buildSnapshotId(sourceKey: string, windowKey: string): string {
@@ -202,6 +270,24 @@ function selectProbeEpisode(
   return (
     orderedIndexes.map((index) => episodes[index]).find(isUsable) ||
     episodes.find(isUsable)
+  );
+}
+
+async function defaultSampleSiteForExploration(
+  site: ApiSite,
+  seedTitles: string[]
+): Promise<SearchResult | null> {
+  const query =
+    seedTitles
+      .find((title) => typeof title === 'string' && title.trim())
+      ?.trim() || '电影';
+  const results = await searchFromApi(site, query, { maxSearchPages: 1 }).catch(
+    () => []
+  );
+  return (
+    results.find((item) =>
+      item.episodes?.some((episodeUrl) => /^https?:\/\//i.test(episodeUrl))
+    ) || null
   );
 }
 
@@ -363,9 +449,10 @@ async function pickProbeBatch(
   database: D1DatabaseLike,
   samples: RecentPlaySample[],
   windowKey: string,
-  startedAt: number
+  startedAt: number,
+  limit = PROBE_BATCH_SIZE
 ): Promise<RecentPlaySample[]> {
-  if (!samples.length) return [];
+  if (!samples.length || limit <= 0) return [];
 
   const sampleKey = ({ source, id }: RecentPlaySample) =>
     buildSourceIdentityKey(source, id);
@@ -414,17 +501,93 @@ async function pickProbeBatch(
         (servicedAt.get(sampleKey(left)) ?? 0) -
         (servicedAt.get(sampleKey(right)) ?? 0)
     )
-    .slice(0, PROBE_BATCH_SIZE);
+    .slice(0, limit);
+}
+
+async function pickStaleExplorationSites(
+  database: D1DatabaseLike,
+  configuredSites: ReadonlyArray<ApiSite>,
+  excludedSiteKeys: ReadonlySet<string>,
+  windowKey: string,
+  startedAt: number,
+  limit: number
+): Promise<ApiSite[]> {
+  if (configuredSites.length === 0 || limit <= 0) {
+    return [];
+  }
+
+  const cutoffTime = startedAt - FEEDBACK_SAMPLE_LOOKBACK_MS;
+  let snapshotRows: Array<{ sourceKey: string; updatedAt: number }> = [];
+  try {
+    const queryResult = await database
+      .prepare(
+        `SELECT
+           source_key AS sourceKey,
+           MAX(updated_at) AS updatedAt
+         FROM source_rank_snapshots
+         WHERE window_key = ?
+           AND updated_at >= ?
+         GROUP BY source_key`
+      )
+      .bind(windowKey, cutoffTime)
+      .all<{ sourceKey: string; updatedAt: number }>();
+    snapshotRows = queryResult?.results || [];
+  } catch {
+    snapshotRows = [];
+  }
+
+  const knownSiteKeysDesc = Array.from(
+    new Set(configuredSites.map((site) => site.key).filter(Boolean))
+  ).sort((left, right) => right.length - left.length);
+
+  const latestUpdatedBySite = new Map<string, number>();
+  for (const row of snapshotRows) {
+    const siteKey = matchSiteKeyFromSourceKey(row.sourceKey, knownSiteKeysDesc);
+    if (!siteKey) continue;
+    const prev = latestUpdatedBySite.get(siteKey) ?? 0;
+    if (row.updatedAt > prev) {
+      latestUpdatedBySite.set(siteKey, row.updatedAt);
+    }
+  }
+
+  const eligible = configuredSites.filter(
+    (site) => site.key && !excludedSiteKeys.has(site.key)
+  );
+  if (eligible.length === 0) {
+    return [];
+  }
+
+  const unranked = eligible.filter(
+    (site) => !latestUpdatedBySite.has(site.key)
+  );
+  const rankedStale = eligible
+    .filter((site) => latestUpdatedBySite.has(site.key))
+    .sort(
+      (left, right) =>
+        (latestUpdatedBySite.get(left.key) ?? 0) -
+        (latestUpdatedBySite.get(right.key) ?? 0)
+    );
+
+  const rotatedUnranked =
+    unranked.length > 1
+      ? (() => {
+          const offset =
+            Math.abs(Math.floor(startedAt / (60 * 60 * 1000))) %
+            unranked.length;
+          return [...unranked.slice(offset), ...unranked.slice(0, offset)];
+        })()
+      : unranked;
+
+  return [...rotatedUnranked, ...rankedStale].slice(0, limit);
 }
 
 async function* buildProbeTasksFromRecentPlays(
   samples: RecentPlaySample[],
   fetchDetail: NonNullable<LowFrequencySourceRankingOptions['fetchDetail']>,
   errors: string[],
-  attemptedSourceKeys: string[]
+  attemptedSourceKeys: string[],
+  seenEpisodeUrls: Set<string>
 ): AsyncGenerator<SampledProbeTask> {
-  const seenEpisodeUrls = new Set<string>();
-
   for (const sample of samples) {
     const sourceKey = buildSourceIdentityKey(sample.source, sample.id);
     let detail: SearchResult;
@@ -473,6 +636,55 @@ async function* buildProbeTasksFromRecentPlays(
   }
 }
 
+async function* buildExplorationProbeTasks(
+  sites: ReadonlyArray<ApiSite>,
+  seedTitles: string[],
+  sampleSiteForExploration: NonNullable<
+    LowFrequencySourceRankingOptions['sampleSiteForExploration']
+  >,
+  errors: string[],
+  attemptedSourceKeys: string[],
+  seenEpisodeUrls: Set<string>
+): AsyncGenerator<SampledProbeTask> {
+  for (const site of sites) {
+    let sampled: SearchResult | null;
+    try {
+      sampled = await sampleSiteForExploration(site, seedTitles);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'unknown error';
+      errors.push(
+        `${site.key}: exploration failed - ${message}`
+          .replace(/https?:\/\/\S+/gi, '[url]')
+          .slice(0, 200)
+      );
+      if (isPlatformProbeFailure({ kind: 'unavailable', reason: message })) {
+        return;
+      }
+      continue;
+    }
+
+    if (!sampled || !sampled.episodes?.length) {
+      continue;
+    }
+
+    const normalizedSource = sampled.source || site.key;
+    const normalizedId = sampled.id || 'explore';
+    const sourceKey = buildSourceIdentityKey(normalizedSource, normalizedId);
+    attemptedSourceKeys.push(sourceKey);
+    const episodeUrl = selectProbeEpisode(sampled.episodes, 1, seenEpisodeUrls);
+    if (!episodeUrl) continue;
+    seenEpisodeUrls.add(episodeUrl);
+    yield {
+      userName: 'site-exploration',
+      sourceKey,
+      sourceId: normalizedId,
+      sourceName: sampled.source_name || site.name || normalizedSource,
+      titleSample: sampled.title || seedTitles[0] || site.name,
+      episodeUrl,
+    };
+  }
+}
+
 function createAggregationBucket(task: SampledProbeTask): AggregationBucket {
   return {
     sourceName: task.sourceName,
@@ -481,6 +693,8 @@ function createAggregationBucket(task: SampledProbeTask): AggregationBucket {
     unavailableCount: 0,
     speedSum: 0,
     speedCount: 0,
+    latencySum: 0,
+    latencyCount: 0,
     resolutionCounts: new Map<string, number>(),
     domainCounts: new Map<string, number>(),
   };
@@ -503,6 +717,11 @@ function appendProbeToBucket(
     bucket.speedCount += 1;
   }
 
+  if (typeof result.firstSegmentLatencyMs === 'number') {
+    bucket.latencySum += result.firstSegmentLatencyMs;
+    bucket.latencyCount += 1;
+  }
+
   if (result.resolutionLabel) {
     bucket.resolutionCounts.set(
       result.resolutionLabel,
@@ -516,6 +735,91 @@ function appendProbeToBucket(
       (bucket.domainCounts.get(result.domain) || 0) + 1
     );
   }
+}
+
+async function loadSnapshotEnrichment(
+  database: D1DatabaseLike,
+  sourceKeys: string[],
+  now: number
+): Promise<{
+  feedbackByKey: Map<string, SnapshotFeedbackRow[]>;
+  qoeByKey: Map<string, SnapshotQoeRow[]>;
+}> {
+  const feedbackByKey = new Map<string, SnapshotFeedbackRow[]>();
+  const qoeByKey = new Map<string, SnapshotQoeRow[]>();
+  if (sourceKeys.length === 0) {
+    return { feedbackByKey, qoeByKey };
+  }
+
+  const placeholders = buildPlaceholders(sourceKeys.length);
+  const cutoffTime = now - FEEDBACK_SAMPLE_LOOKBACK_MS;
+
+  const [feedbackRows, qoeRows] = await Promise.all([
+    (async () => {
+      try {
+        const result = await database
+          .prepare(
+            `SELECT
+               source_key AS sourceKey,
+               startup_success AS startupSuccess,
+               browser_quality AS browserQuality,
+               browser_ping_ms AS browserPingMs,
+               recorded_at AS recordedAt
+             FROM playback_feedback_events
+             WHERE source_key IN (${placeholders})
+               AND recorded_at >= ?
+               AND playback_mode = 'direct'
+               AND switched_to_proxy = 0
+             ORDER BY recorded_at DESC`
+          )
+          .bind(...sourceKeys, cutoffTime)
+          .all<SnapshotFeedbackRow>();
+        return result?.results || [];
+      } catch {
+        return [] as SnapshotFeedbackRow[];
+      }
+    })(),
+    (async () => {
+      try {
+        const result = await database
+          .prepare(
+            `SELECT
+               source_key AS sourceKey,
+               uninterrupted,
+               recovered,
+               failed,
+               attribution,
+               received_at AS receivedAt
+             FROM playback_qoe
+             WHERE test_session = 0
+               AND received_at >= ?
+               AND source_key IN (${placeholders})
+             ORDER BY received_at DESC`
+          )
+          .bind(cutoffTime, ...sourceKeys)
+          .all<SnapshotQoeRow>();
+        return result?.results || [];
+      } catch {
+        return [] as SnapshotQoeRow[];
+      }
+    })(),
+  ]);
+
+  feedbackRows.forEach((row) => {
+    if (!row.sourceKey) return;
+    const list = feedbackByKey.get(row.sourceKey) || [];
+    list.push(row);
+    feedbackByKey.set(row.sourceKey, list);
+  });
+
+  qoeRows.forEach((row) => {
+    if (!row.sourceKey) return;
+    const list = qoeByKey.get(row.sourceKey) || [];
+    list.push(row);
+    qoeByKey.set(row.sourceKey, list);
+  });
+
+  return { feedbackByKey, qoeByKey };
 }
 
 async function insertProbeRun(
@@ -580,24 +884,99 @@ async function upsertSnapshot(
   sourceKey: string,
   bucket: AggregationBucket,
   windowKey: string,
-  updatedAt: number
+  updatedAt: number,
+  feedbackRows: ReadonlyArray<SnapshotFeedbackRow> = [],
+  qoeRows: ReadonlyArray<SnapshotQoeRow> = []
 ): Promise<void> {
-  const successRate = normalizePercent(bucket.directCount, bucket.sampleCount);
-  const directRate = normalizePercent(bucket.directCount, bucket.sampleCount);
-  const unavailableRate = normalizePercent(
-    bucket.unavailableCount,
-    bucket.sampleCount
+  const fbTotal = feedbackRows.length;
+  const fbSuccess = feedbackRows.reduce(
+    (sum, row) => sum + (row.startupSuccess ? 1 : 0),
+    0
   );
+  const fbSuccessRate = fbTotal > 0 ? fbSuccess / fbTotal : null;
+
+  let successRate: number;
+  let directRate: number;
+  let unavailableRate: number;
+  let effectiveSampleCount: number;
+
+  if (fbTotal === 0) {
+    successRate = normalizePercent(bucket.directCount, bucket.sampleCount);
+    directRate = normalizePercent(bucket.directCount, bucket.sampleCount);
+    unavailableRate = normalizePercent(
+      bucket.unavailableCount,
+      bucket.sampleCount
+    );
+    effectiveSampleCount = bucket.sampleCount;
+  } else {
+    const cappedFbTotal = Math.min(fbTotal, MAX_FUSION_FEEDBACK_SAMPLES);
+    const cappedFbSuccess = (fbSuccess / fbTotal) * cappedFbTotal;
+    const cappedFbFailure = cappedFbTotal - cappedFbSuccess;
+    const isHealthyForRealUsers =
+      fbSuccessRate !== null &&
+      fbSuccessRate >= HEALTHY_USER_FEEDBACK_THRESHOLD;
+    // Bayesian-shrunk fusion: when real users succeed >= 70%, 1-4 datacenter probe
+    // failures cannot nuke the source to unavailable_rate = 100.
+    const userWeight = isHealthyForRealUsers ? 2.5 : 1.0;
+    const probeFailureWeight = isHealthyForRealUsers ? 0.5 : 1.0;
+    const fusedSuccess = bucket.directCount + cappedFbSuccess * userWeight;
+    const fusedUnavailable =
+      bucket.unavailableCount * probeFailureWeight +
+      cappedFbFailure * userWeight;
+    const fusedTotal = fusedSuccess + fusedUnavailable;
+    successRate = normalizePercent(fusedSuccess, fusedTotal);
+    directRate = successRate;
+    unavailableRate = normalizePercent(fusedUnavailable, fusedTotal);
+    effectiveSampleCount = bucket.sampleCount + cappedFbTotal;
+  }
+
+  const feedbackQualityCounts = new Map<string, number>();
+  let feedbackPingSum = 0;
+  let feedbackPingCount = 0;
+  for (const row of feedbackRows) {
+    if (!row.startupSuccess) continue;
+    if (row.browserQuality && row.browserQuality in QUALITY_TIER_RANK) {
+      feedbackQualityCounts.set(
+        row.browserQuality,
+        (feedbackQualityCounts.get(row.browserQuality) || 0) + 1
+      );
+    }
+    if (
+      typeof row.browserPingMs === 'number' &&
+      Number.isFinite(row.browserPingMs) &&
+      row.browserPingMs >= 0
+    ) {
+      feedbackPingSum += row.browserPingMs;
+      feedbackPingCount += 1;
+    }
+  }
+
   const avgSpeedKbps =
     bucket.speedCount > 0 ? bucket.speedSum / bucket.speedCount : null;
-  const resolutionLabel = pickTopLabel(bucket.resolutionCounts);
+  const avgLatencyMs =
+    bucket.latencyCount > 0
+      ? bucket.latencySum / bucket.latencyCount
+      : feedbackPingCount > 0
+      ? feedbackPingSum / feedbackPingCount
+      : null;
+  const probeResolution = pickTopLabel(bucket.resolutionCounts);
+  const feedbackResolution = pickTopLabel(feedbackQualityCounts);
+  const resolutionLabel = resolveEffectiveResolutionLabel(
+    probeResolution,
+    feedbackResolution
+  );
   const playbackDomain = pickTopLabel(bucket.domainCounts);
+  const stabilityScore = computeDecayedStabilityScore(qoeRows, {
+    now: updatedAt,
+  });
   const score = scoreSource({
     successRate,
     directRate,
     unavailableRate,
     avgSpeedKbps,
     resolutionLabel,
+    stabilityScore,
+    latencyMs: avgLatencyMs,
   });
 
   await database
@@ -614,13 +993,13 @@ async function upsertSnapshot(
       score.healthScore,
       score.qualityScore,
       score.speedScore,
-      successRate,
+      score.stabilityScore,
       score.finalScore,
       successRate,
       directRate,
       0, // proxy_rate is NOT NULL and unused
       unavailableRate,
-      bucket.sampleCount,
+      effectiveSampleCount,
       updatedAt
     )
     .run();
@@ -638,6 +1017,7 @@ export async function runLowFrequencySourceRankingCheck(
     getUsers = () => db.getAllUsers(),
     getPlayRecords = (userName: string) => db.getAllPlayRecords(userName),
     getRecentPlayRecords,
+    sampleSiteForExploration = defaultSampleSiteForExploration,
     fetchDetail = fetchVideoDetail,
     probePlayback = probePlaybackForRanking,
     persistProbeResult = persistOfflineProbeResult,
@@ -648,6 +1028,11 @@ export async function runLowFrequencySourceRankingCheck(
       ? undefined
       : (userName: string, limit: number) =>
           db.getRecentPlayRecords(userName, limit));
+  const loadConfiguredSites =
+    options.getConfiguredSites ||
+    (options.fetchDetail
+      ? async () => [] as ApiSite[]
+      : () => getAvailableApiSites().catch(() => [] as ApiSite[]));
   const database = getDatabaseFromEnv(options.env);
 
   if (!database) {
@@ -688,21 +1073,44 @@ export async function runLowFrequencySourceRankingCheck(
     );
     const samples = mergeProbeSamples([...playSamples, ...feedbackSamples]);
     sampledRecordCount = samples.length;
-    const batch = await pickProbeBatch(
+    const sortedRecent = await pickProbeBatch(
       database,
       samples,
       sampleWindowKey,
-      startedAt
+      startedAt,
+      PROBE_BATCH_SIZE
     );
 
+    const configuredSites = await loadConfiguredSites();
+    const coreRecentSites = new Set(
+      sortedRecent
+        .slice(0, Math.max(0, PROBE_BATCH_SIZE - EXPLORATION_SLOT_LIMIT))
+        .map((sample) => sample.source)
+    );
+    const explorationSites =
+      configuredSites.length > 0
+        ? await pickStaleExplorationSites(
+            database,
+            configuredSites,
+            coreRecentSites,
+            sampleWindowKey,
+            startedAt,
+            EXPLORATION_SLOT_LIMIT
+          )
+        : [];
+    const recentBatch = sortedRecent.slice(
+      0,
+      Math.max(0, PROBE_BATCH_SIZE - explorationSites.length)
+    );
+    const seedTitles = samples
+      .map((sample) => sample.record.search_title || sample.record.title)
+      .filter((title): title is string => Boolean(title && title.trim()));
+
     const buckets = new Map<string, AggregationBucket>();
-    // Run each probe before more detail lookups consume the request budget.
-    for await (const task of buildProbeTasksFromRecentPlays(
-      batch,
-      fetchDetail,
-      errors,
-      attemptedSourceKeys
-    )) {
+    const seenEpisodeUrls = new Set<string>();
+    let stoppedByPlatformLimit = false;
+
+    const executeTask = async (task: SampledProbeTask): Promise<boolean> => {
       taskCount += 1;
       try {
         const measuredAt = now();
@@ -711,7 +1119,8 @@ export async function runLowFrequencySourceRankingCheck(
           errors.push(
             `${task.sourceKey}: probe stopped - Cloudflare subrequest limit`
           );
-          break;
+          stoppedByPlatformLimit = true;
+          return false;
         }
         probeCount += 1;
 
@@ -727,12 +1136,44 @@ export async function runLowFrequencySourceRankingCheck(
           buckets.get(task.sourceKey) || createAggregationBucket(task);
         appendProbeToBucket(bucket, probeResult);
         buckets.set(task.sourceKey, bucket);
+        return true;
       } catch (error) {
         errors.push(
           error instanceof Error
             ? `${task.sourceKey}: ${error.message}`
             : `${task.sourceKey}: probe failed`
         );
+        return true;
+      }
+    };
+
+    // Run each probe before more detail lookups consume the request budget.
+    for await (const task of buildProbeTasksFromRecentPlays(
+      recentBatch,
+      fetchDetail,
+      errors,
+      attemptedSourceKeys,
+      seenEpisodeUrls
+    )) {
+      const shouldContinue = await executeTask(task);
+      if (!shouldContinue) {
+        break;
+      }
+    }
+
+    if (!stoppedByPlatformLimit && explorationSites.length > 0) {
+      for await (const task of buildExplorationProbeTasks(
+        explorationSites,
+        seedTitles,
+        sampleSiteForExploration,
+        errors,
+        attemptedSourceKeys,
+        seenEpisodeUrls
+      )) {
+        const shouldContinue = await executeTask(task);
+        if (!shouldContinue) {
+          break;
+        }
       }
     }
 
@@ -769,6 +1210,12 @@ export async function runLowFrequencySourceRankingCheck(
       };
     }
 
+    const { feedbackByKey, qoeByKey } = await loadSnapshotEnrichment(
+      database,
+      Array.from(buckets.keys()),
+      startedAt
+    );
+
     for (const [sourceKey, bucket] of Array.from(buckets.entries())) {
       try {
         await upsertSnapshot(
@@ -776,7 +1223,9 @@ export async function runLowFrequencySourceRankingCheck(
           sourceKey,
           bucket,
           sampleWindowKey,
-          now()
+          now(),
+          feedbackByKey.get(sourceKey) || [],
+          qoeByKey.get(sourceKey) || []
         );
         snapshotCount += 1;
       } catch (error) {

@@ -22,7 +22,7 @@ function createSource(
 }
 
 describe('calculateMeasuredSourceScore', () => {
-  it('keeps the existing quality, speed, and ping weighting', () => {
+  it('applies balanced clarity, headroom, and latency weighting (25 / 22 / 8)', () => {
     expect(
       calculateMeasuredSourceScore(
         {
@@ -33,7 +33,7 @@ describe('calculateMeasuredSourceScore', () => {
         80,
         480
       )
-    ).toBe(90);
+    ).toBe(88.64);
   });
   it('caps bandwidth for the current variant and does not score old feedback speed', () => {
     const variant = {
@@ -52,6 +52,39 @@ describe('calculateMeasuredSourceScore', () => {
         480
       )
     ).toBe(score('速度未测得'));
+  });
+
+  it('penalizes sub-realtime headroomRatio (< 1.0) and scores headroomRatio >= 1.5 high', () => {
+    const scoreWithHeadroom = (quality: string, headroomRatio: number) =>
+      calculateMeasuredSourceScore(
+        {
+          quality,
+          loadSpeed: '速度未测得',
+          pingTime: 100,
+          headroomRatio,
+        },
+        100,
+        500
+      );
+
+    // Saturates high at >= 1.5
+    expect(scoreWithHeadroom('1080p', 1.5)).toBe(
+      scoreWithHeadroom('1080p', 3.0)
+    );
+    expect(scoreWithHeadroom('1080p', 1.5)).toBe(88.64);
+
+    // Monotonic increase across < 1.0 -> [1.0, 1.5) -> >= 1.5 with steep sub-1.0 penalty
+    const subRealtime = scoreWithHeadroom('1080p', 0.9);
+    const marginal = scoreWithHeadroom('1080p', 1.0);
+    const comfortable = scoreWithHeadroom('1080p', 1.5);
+    expect(subRealtime).toBeLessThan(marginal);
+    expect(marginal - subRealtime).toBeGreaterThan(10);
+    expect(marginal).toBeLessThan(comfortable);
+
+    // A smooth 720p stream beats a stalling 1080p stream
+    expect(scoreWithHeadroom('720p', 1.6)).toBeGreaterThan(
+      scoreWithHeadroom('1080p', 0.7)
+    );
   });
 });
 
@@ -322,6 +355,64 @@ describe('buildSourceSelectionScores', () => {
     expect(scores.get('sparse-1')?.reason).toBe('不包含当前集');
     expect(scores.get('valid-2')?.score).toBeGreaterThan(
       scores.get('sparse-1')?.score || 0
+    );
+  });
+
+  it('incorporates stabilityScore so chronic stallers rank below unknown and proven stable sources', () => {
+    const sources = [
+      createSource('staller', '1'),
+      createSource('unknown', '2'),
+      createSource('stable', '3'),
+    ];
+    const statuses = new Map<string, SourceStatus>([
+      ['staller-1', { kind: 'direct', stabilityScore: 20 }],
+      ['unknown-2', { kind: 'direct' }],
+      ['stable-3', { kind: 'direct', stabilityScore: 95 }],
+    ]);
+    const measured = new Map<string, SourceVideoInfo>([
+      [
+        'staller-1',
+        {
+          quality: '1080p',
+          loadSpeed: '2.0 MB/s',
+          pingTime: 80,
+          headroomRatio: 1.8,
+        },
+      ],
+      [
+        'unknown-2',
+        {
+          quality: '1080p',
+          loadSpeed: '2.0 MB/s',
+          pingTime: 80,
+          headroomRatio: 1.8,
+        },
+      ],
+      [
+        'stable-3',
+        {
+          quality: '720p',
+          loadSpeed: '2.0 MB/s',
+          pingTime: 80,
+          headroomRatio: 1.8,
+        },
+      ],
+    ]);
+
+    const scores = buildSourceSelectionScores({
+      sources,
+      statuses,
+      measured,
+      currentEpisodeIndex: 0,
+    });
+
+    // Stable 720p beats chronically stalling 1080p
+    expect(scores.get('stable-3')?.score).toBeGreaterThan(
+      scores.get('staller-1')?.score || 0
+    );
+    // Unknown stability (neutral prior) still beats a known chronic staller
+    expect(scores.get('unknown-2')?.score).toBeGreaterThan(
+      scores.get('staller-1')?.score || 0
     );
   });
 });

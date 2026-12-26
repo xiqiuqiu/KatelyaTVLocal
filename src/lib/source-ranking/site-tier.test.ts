@@ -228,4 +228,193 @@ describe('site-tier ranking and partitioning', () => {
     expect(tier2Chunks.every((chunk) => chunk.length <= 18)).toBe(true);
     expect(tier2Chunks.map((c) => c.length)).toEqual([18, 18, 1]);
   });
+
+  it('applies Bayesian shrinkage to 1-2 sample flukes so they are not permanently classified as 100% unavailable', () => {
+    const sites = [
+      makeSite('fluke-1'),
+      makeSite('fluke-2'),
+      makeSite('confirmed-dead'),
+      makeSite('healthy-a'),
+    ];
+    const scores = aggregateSiteScoresFromSnapshotRows(sites, [
+      {
+        sourceKey: 'fluke-1-101',
+        finalScore: -7.8,
+        successRate: 0,
+        unavailableRate: 100,
+        sampleCount: 1,
+        updatedAt: 1000,
+      },
+      {
+        sourceKey: 'fluke-2-202',
+        finalScore: -7.8,
+        successRate: 0,
+        unavailableRate: 100,
+        sampleCount: 2,
+        updatedAt: 1000,
+      },
+      {
+        sourceKey: 'confirmed-dead-303',
+        finalScore: -7.8,
+        successRate: 0,
+        unavailableRate: 100,
+        sampleCount: 3,
+        updatedAt: 1000,
+      },
+      {
+        sourceKey: 'healthy-a-404',
+        finalScore: 90,
+        successRate: 100,
+        unavailableRate: 0,
+        sampleCount: 4,
+        updatedAt: 1000,
+      },
+    ]);
+
+    expect(scores.get('fluke-1')?.unavailableRate).toBe(50);
+    expect(scores.get('fluke-2')?.unavailableRate).toBe(62.5);
+    expect(scores.get('confirmed-dead')?.unavailableRate).toBe(100);
+
+    const { tier1, tier2Chunks } = partitionSitesForTieredSearch(
+      sites,
+      scores,
+      { tier1Limit: 3, tier2ChunkSize: 2 }
+    );
+    expect(tier1.map((s) => s.key)).toEqual([
+      'healthy-a',
+      'fluke-1',
+      'fluke-2',
+    ]);
+    expect(tier2Chunks.map((chunk) => chunk.map((s) => s.key))).toEqual([
+      ['confirmed-dead'],
+    ]);
+  });
+
+  it('rotates 1 bounded Tier-2 exploration slot deterministically when tier1Limit >= 4 without picking dead sites', () => {
+    const sites = [
+      makeSite('proven-1'),
+      makeSite('proven-2'),
+      makeSite('proven-3'),
+      makeSite('proven-4'),
+      makeSite('ranked-5'),
+      makeSite('unranked-a'),
+      makeSite('unranked-b'),
+      makeSite('dead-site'),
+    ];
+    const scores = new Map([
+      [
+        'proven-1',
+        {
+          siteKey: 'proven-1',
+          score: 95,
+          sampleCount: 5,
+          unavailableRate: 0,
+          updatedAt: 1000,
+        },
+      ],
+      [
+        'proven-2',
+        {
+          siteKey: 'proven-2',
+          score: 90,
+          sampleCount: 5,
+          unavailableRate: 0,
+          updatedAt: 1000,
+        },
+      ],
+      [
+        'proven-3',
+        {
+          siteKey: 'proven-3',
+          score: 85,
+          sampleCount: 5,
+          unavailableRate: 0,
+          updatedAt: 1000,
+        },
+      ],
+      [
+        'proven-4',
+        {
+          siteKey: 'proven-4',
+          score: 80,
+          sampleCount: 5,
+          unavailableRate: 0,
+          updatedAt: 1000,
+        },
+      ],
+      [
+        'ranked-5',
+        {
+          siteKey: 'ranked-5',
+          score: 75,
+          sampleCount: 4,
+          unavailableRate: 0,
+          updatedAt: 1000,
+        },
+      ],
+      [
+        'dead-site',
+        {
+          siteKey: 'dead-site',
+          score: 5,
+          sampleCount: 4,
+          unavailableRate: 100,
+          updatedAt: 1000,
+        },
+      ],
+    ]);
+
+    const bucket0 = partitionSitesForTieredSearch(sites, scores, {
+      tier1Limit: 5,
+      explorationBucket: 0,
+    });
+    const bucket1 = partitionSitesForTieredSearch(sites, scores, {
+      tier1Limit: 5,
+      explorationBucket: 1,
+    });
+    const bucket2 = partitionSitesForTieredSearch(sites, scores, {
+      tier1Limit: 5,
+      explorationBucket: 2,
+    });
+    const hourly = partitionSitesForTieredSearch(sites, scores, {
+      tier1Limit: 5,
+      now: 2 * 3_600_000 + 1234,
+    });
+
+    expect(bucket0.tier1.map((s) => s.key)).toEqual([
+      'proven-1',
+      'proven-2',
+      'proven-3',
+      'proven-4',
+      'ranked-5',
+    ]);
+    expect(bucket1.tier1.map((s) => s.key)).toEqual([
+      'proven-1',
+      'proven-2',
+      'proven-3',
+      'proven-4',
+      'unranked-a',
+    ]);
+    expect(bucket2.tier1.map((s) => s.key)).toEqual([
+      'proven-1',
+      'proven-2',
+      'proven-3',
+      'proven-4',
+      'unranked-b',
+    ]);
+    expect(hourly.tier1.map((s) => s.key)).toEqual(
+      bucket2.tier1.map((s) => s.key)
+    );
+
+    // Every partition keeps all 8 sites unique and never explores dead-site into Tier-1.
+    for (const part of [bucket0, bucket1, bucket2]) {
+      expect(part.tier1).toHaveLength(5);
+      expect(part.tier1.map((s) => s.key)).not.toContain('dead-site');
+      const allKeys = [...part.tier1, ...part.tier2Chunks.flat()].map(
+        (s) => s.key
+      );
+      expect(new Set(allKeys).size).toBe(sites.length);
+      expect(part.tier2Chunks.every((chunk) => chunk.length <= 18)).toBe(true);
+    }
+  });
 });

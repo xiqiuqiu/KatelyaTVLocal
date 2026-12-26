@@ -36,6 +36,10 @@ export interface SiteTierScore {
 export interface PartitionSitesOptions {
   tier1Limit?: number;
   tier2ChunkSize?: number;
+  /** Deterministic bucket index for rotating the Tier-2 exploration slot. Defaults to 0. */
+  explorationBucket?: number;
+  /** Optional timestamp (ms) used to compute hourly exploration bucket when explorationBucket is omitted. */
+  now?: number;
 }
 
 export interface PartitionedSitesResult {
@@ -59,6 +63,11 @@ const SITE_TIER_CACHE_TTL_MS = 5 * 60 * 1000;
 const SNAPSHOT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SNAPSHOT_ROWS = 500;
 const DEFAULT_WINDOW_KEY = '24h';
+const MIN_UNAVAILABLE_EVIDENCE_SAMPLES = 3;
+const SITE_SHRINKAGE_PRIOR_WEIGHT = 2;
+const SITE_SHRINKAGE_PRIOR_SCORE = 55;
+const SITE_SHRINKAGE_PRIOR_UNAVAILABLE_RATE = 25;
+const HOUR_MS = 60 * 60 * 1000;
 
 interface CachedSnapshotRows {
   db: D1DatabaseLike;
@@ -177,13 +186,27 @@ export function aggregateSiteScoresFromSnapshotRows(
 
   buckets.forEach((bucket, siteKey) => {
     if (bucket.totalWeight <= 0) return;
+
+    // Apply Bayesian shrinkage for low-sample sites (< 3 samples) so 1-2 probe
+    // flukes cannot permanently classify a site as 100% unavailable.
+    const needsShrinkage =
+      bucket.sampleCount < MIN_UNAVAILABLE_EVIDENCE_SAMPLES;
+    const score = needsShrinkage
+      ? (bucket.weightedScoreSum +
+          SITE_SHRINKAGE_PRIOR_SCORE * SITE_SHRINKAGE_PRIOR_WEIGHT) /
+        (bucket.totalWeight + SITE_SHRINKAGE_PRIOR_WEIGHT)
+      : bucket.weightedScoreSum / bucket.totalWeight;
+    const unavailableRate = needsShrinkage
+      ? (bucket.weightedUnavailableSum +
+          SITE_SHRINKAGE_PRIOR_UNAVAILABLE_RATE * SITE_SHRINKAGE_PRIOR_WEIGHT) /
+        (bucket.totalWeight + SITE_SHRINKAGE_PRIOR_WEIGHT)
+      : bucket.weightedUnavailableSum / bucket.totalWeight;
+
     result.set(siteKey, {
       siteKey,
-      score: Number((bucket.weightedScoreSum / bucket.totalWeight).toFixed(2)),
+      score: Number(score.toFixed(2)),
       sampleCount: bucket.sampleCount,
-      unavailableRate: Number(
-        (bucket.weightedUnavailableSum / bucket.totalWeight).toFixed(2)
-      ),
+      unavailableRate: Number(unavailableRate.toFixed(2)),
       updatedAt: bucket.latestUpdatedAt,
     });
   });
@@ -264,7 +287,7 @@ type SiteScoreLookupInput =
 function lookupSiteScore(
   siteScores: SiteScoreLookupInput,
   siteKey: string
-): { score: number; unavailableRate: number } | null {
+): { score: number; unavailableRate: number; sampleCount: number } | null {
   if (!siteScores) return null;
 
   const entry =
@@ -277,7 +300,13 @@ function lookupSiteScore(
   }
 
   if (typeof entry === 'number') {
-    return Number.isFinite(entry) ? { score: entry, unavailableRate: 0 } : null;
+    return Number.isFinite(entry)
+      ? {
+          score: entry,
+          unavailableRate: 0,
+          sampleCount: MIN_UNAVAILABLE_EVIDENCE_SAMPLES,
+        }
+      : null;
   }
 
   return Number.isFinite(entry.score)
@@ -285,6 +314,9 @@ function lookupSiteScore(
         score: entry.score,
         unavailableRate: Number.isFinite(entry.unavailableRate)
           ? entry.unavailableRate
+          : 0,
+        sampleCount: Number.isFinite(entry.sampleCount)
+          ? Math.max(0, Math.floor(entry.sampleCount))
           : 0,
       }
     : null;
@@ -300,6 +332,19 @@ function clampPartitionInt(
     return fallback;
   }
   return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+function resolveExplorationBucket(options: PartitionSitesOptions): number {
+  if (
+    typeof options.explorationBucket === 'number' &&
+    Number.isFinite(options.explorationBucket)
+  ) {
+    return Math.abs(Math.floor(options.explorationBucket));
+  }
+  if (typeof options.now === 'number' && Number.isFinite(options.now)) {
+    return Math.abs(Math.floor(options.now / HOUR_MS));
+  }
+  return 0;
 }
 
 /**
@@ -332,8 +377,13 @@ export function partitionSitesForTieredSearch(
   const ordered = apiSites
     .map((site, originalIndex) => {
       const scoreInfo = lookupSiteScore(siteScores, site.key);
-      // 0 = ranked & healthy, 1 = unranked (config order), 2 = 100% unavailable
-      const bucket = !scoreInfo ? 1 : scoreInfo.unavailableRate >= 100 ? 2 : 0;
+      // 0 = ranked & healthy, 1 = unranked (config order), 2 = confirmed unavailable (>= 3 samples)
+      const isConfirmedUnavailable = Boolean(
+        scoreInfo &&
+          scoreInfo.unavailableRate >= 100 &&
+          scoreInfo.sampleCount >= MIN_UNAVAILABLE_EVIDENCE_SAMPLES
+      );
+      const bucket = !scoreInfo ? 1 : isConfirmedUnavailable ? 2 : 0;
 
       return {
         site,
@@ -350,11 +400,34 @@ export function partitionSitesForTieredSearch(
         return right.score - left.score;
       }
       return left.originalIndex - right.originalIndex;
-    })
-    .map((item) => item.site);
+    });
 
-  const tier1 = ordered.slice(0, tier1Limit);
-  const remaining = ordered.slice(tier1Limit);
+  let tier1: ApiSite[];
+  let remaining: ApiSite[];
+
+  const provenCount = Math.max(0, tier1Limit - 1);
+  const coreSlice = ordered.slice(0, provenCount);
+  const tailSlice = ordered.slice(provenCount);
+  const explorationPool = tailSlice.filter((item) => item.bucket !== 2);
+  const hasProvenRankedSites = coreSlice.some((item) => item.bucket === 0);
+
+  if (
+    tier1Limit >= 4 &&
+    ordered.length > tier1Limit &&
+    hasProvenRankedSites &&
+    explorationPool.length > 0
+  ) {
+    const bucket = resolveExplorationBucket(options);
+    const explored = explorationPool[bucket % explorationPool.length];
+    tier1 = [...coreSlice.map((item) => item.site), explored.site];
+    remaining = tailSlice
+      .filter((item) => item !== explored)
+      .map((item) => item.site);
+  } else {
+    tier1 = ordered.slice(0, tier1Limit).map((item) => item.site);
+    remaining = ordered.slice(tier1Limit).map((item) => item.site);
+  }
+
   const tier2Chunks: ApiSite[][] = [];
 
   for (let i = 0; i < remaining.length; i += tier2ChunkSize) {

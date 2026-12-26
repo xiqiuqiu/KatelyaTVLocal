@@ -1,5 +1,8 @@
+import { ReadableStream } from 'node:stream/web';
+
 import {
   getBrowserProbeBudget,
+  probeSourcePlaybackUpstream,
   probeSourcePlaybackWithCache,
   sortSourcePreferenceResults,
 } from '@/lib/source-preference';
@@ -600,6 +603,215 @@ describe('cloudflare-first source preference', () => {
         })
       );
       expect(global.fetch).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe('measured HLS probing (widescreen resolution, mid-episode sampling, headroom)', () => {
+    function buildMediaPlaylist(count: number, durationSec = 4): string {
+      const lines = ['#EXTM3U', '#EXT-X-TARGETDURATION:6'];
+      for (let i = 0; i < count; i += 1) {
+        lines.push(`#EXTINF:${durationSec},`);
+        lines.push(`seg-${i}.ts`);
+      }
+      lines.push('#EXT-X-ENDLIST');
+      return lines.join('\n');
+    }
+
+    function createBinaryResponse(
+      bytes: Uint8Array,
+      init: { status?: number; headers?: Record<string, string> } = {}
+    ): Response {
+      const status = init.status ?? 206;
+      const normalizedHeaders = Object.fromEntries(
+        Object.entries({
+          'access-control-allow-origin': '*',
+          ...init.headers,
+        }).map(([k, v]) => [k.toLowerCase(), v])
+      );
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      });
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        headers: {
+          get: (key: string) => normalizedHeaders[key.toLowerCase()] ?? null,
+        },
+        body,
+      } as unknown as Response;
+    }
+
+    it('parses both width and height from master playlists and selects mid-episode segment when measureHls is true', async () => {
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce(
+          hlsResponse(
+            [
+              '#EXTM3U',
+              '#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1920x816',
+              'variant/index.m3u8',
+            ].join('\n')
+          )
+        )
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(20, 5)))
+        .mockResolvedValueOnce(
+          createBinaryResponse(new Uint8Array(64 * 1024), {
+            status: 206,
+            headers: {
+              'Content-Range': 'bytes 0-262143/1000000',
+              'Content-Length': '262144',
+            },
+          })
+        );
+      global.fetch = fetchMock;
+
+      const result = await probeSourcePlaybackUpstream(
+        'https://media.example.com/master.m3u8',
+        'https://app.example.com',
+        { measureHls: true }
+      );
+
+      // 20 segments -> floor(20 * 0.15) = 3; total requests = 3 (1 root + 2 nested <= 3)
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        'https://media.example.com/master.m3u8',
+        'https://media.example.com/variant/index.m3u8',
+        'https://media.example.com/variant/seg-3.ts',
+      ]);
+      expect(result.kind).toBe('direct');
+      expect(result.qualityLabel).toBe('1080p');
+      expect(result.hlsMetrics?.resolutionWidth).toBe(1920);
+      expect(result.hlsMetrics?.resolutionHeight).toBe(816);
+      // 1,000,000 bytes * 8 / (5s * 1000) = 1600 kbps
+      expect(result.hlsMetrics?.effectiveBitrateKbps).toBe(1600);
+      expect(result.effectiveBitrateKbps).toBe(1600);
+      expect(result.hlsMetrics?.headroomRatio).toBeGreaterThan(0);
+      expect(result.headroomRatio).toBe(result.hlsMetrics?.headroomRatio);
+    });
+
+    it('caps mid-episode segment index at 30 for long playlists and keeps index 0 for short playlists or measureHls=false', async () => {
+      const fetchLong = jest
+        .fn()
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(300, 4)))
+        .mockResolvedValueOnce(
+          createBinaryResponse(new Uint8Array(100 * 1024), { status: 206 })
+        );
+      global.fetch = fetchLong;
+
+      await probeSourcePlaybackUpstream(
+        'https://media.example.com/long.m3u8',
+        'https://app.example.com',
+        { measureHls: true }
+      );
+      expect(fetchLong.mock.calls[1][0]).toBe(
+        'https://media.example.com/seg-30.ts'
+      );
+
+      const fetchShort = jest
+        .fn()
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(6, 4)))
+        .mockResolvedValueOnce(
+          createBinaryResponse(new Uint8Array(100 * 1024), { status: 206 })
+        );
+      global.fetch = fetchShort;
+
+      await probeSourcePlaybackUpstream(
+        'https://media.example.com/short.m3u8',
+        'https://app.example.com',
+        { measureHls: true }
+      );
+      expect(fetchShort.mock.calls[1][0]).toBe(
+        'https://media.example.com/seg-0.ts'
+      );
+
+      const fetchFastPath = jest
+        .fn()
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(40, 4)))
+        .mockResolvedValueOnce(
+          new MockResponse('', {
+            status: 206,
+            headers: { 'access-control-allow-origin': '*' },
+          })
+        );
+      global.fetch = fetchFastPath;
+
+      await probeSourcePlaybackUpstream(
+        'https://media.example.com/fast.m3u8',
+        'https://app.example.com',
+        { measureHls: false }
+      );
+      expect(fetchFastPath.mock.calls[1][0]).toBe(
+        'https://media.example.com/seg-0.ts'
+      );
+    });
+
+    it('computes effectiveBitrateKbps from completed small segment bytes and floors headroomRatio against < 300 kbps anomalies', async () => {
+      let now = 1000;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+      // 75,000 bytes over 4s => 150 kbps (< 300 kbps anomaly floor); downloaded in 100ms => 6000 kbps
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(5, 4)))
+        .mockImplementationOnce(async () => {
+          now += 100;
+          return createBinaryResponse(new Uint8Array(75_000), { status: 206 });
+        });
+
+      const result = await probeSourcePlaybackUpstream(
+        'https://media.example.com/tiny.m3u8',
+        'https://app.example.com',
+        { measureHls: true }
+      );
+
+      expect(result.hlsMetrics?.firstSegmentSpeedKbps).toBe(6000);
+      expect(result.hlsMetrics?.effectiveBitrateKbps).toBe(150);
+      // 6000 / max(300, 150) = 20 (not 6000 / 150 = 40)
+      expect(result.hlsMetrics?.headroomRatio).toBe(20);
+      expect(result.headroomRatio).toBe(20);
+    });
+
+    it('computes effectiveBitrateKbps from Content-Length on 200 responses and returns null when #EXTINF duration <= 0.2s', async () => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(10, 4)))
+        .mockResolvedValueOnce(
+          createBinaryResponse(new Uint8Array(300 * 1024), {
+            status: 200,
+            headers: { 'Content-Length': '1250000' },
+          })
+        );
+
+      const okResult = await probeSourcePlaybackUpstream(
+        'https://media.example.com/full.m3u8',
+        'https://app.example.com',
+        { measureHls: true }
+      );
+      // 1,250,000 * 8 / (4 * 1000) = 2500 kbps
+      expect(okResult.hlsMetrics?.effectiveBitrateKbps).toBe(2500);
+      expect(okResult.effectiveBitrateKbps).toBe(2500);
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(hlsResponse(buildMediaPlaylist(10, 0.15)))
+        .mockResolvedValueOnce(
+          createBinaryResponse(new Uint8Array(50 * 1024), {
+            status: 200,
+            headers: { 'Content-Length': '51200' },
+          })
+        );
+
+      const shortDurResult = await probeSourcePlaybackUpstream(
+        'https://media.example.com/micro.m3u8',
+        'https://app.example.com',
+        { measureHls: true }
+      );
+      expect(shortDurResult.hlsMetrics?.effectiveBitrateKbps).toBeNull();
+      expect(shortDurResult.hlsMetrics?.headroomRatio).toBeNull();
+      expect(shortDurResult.effectiveBitrateKbps).toBeUndefined();
+      expect(shortDurResult.headroomRatio).toBeUndefined();
     });
   });
 });

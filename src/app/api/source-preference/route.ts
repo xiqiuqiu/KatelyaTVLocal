@@ -408,6 +408,13 @@ async function probeFreshMetricsForVisibleSources({
             result.firstSegmentLatencyMs ?? existing?.latencyMs ?? null,
           speedKbps:
             result.firstSegmentSpeedKbps ?? existing?.speedKbps ?? null,
+          effectiveBitrateKbps:
+            result.effectiveBitrateKbps ??
+            existing?.effectiveBitrateKbps ??
+            null,
+          headroomRatio:
+            result.headroomRatio ?? existing?.headroomRatio ?? undefined,
+          stabilityScore: existing?.stabilityScore,
           updatedAt: Math.max(existing?.updatedAt || 0, measuredAt),
           rankingSource: existing?.rankingSource || 'd1',
           rankScore: existing?.rankScore,

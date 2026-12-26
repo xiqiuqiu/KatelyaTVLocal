@@ -172,6 +172,7 @@ export interface SourceVideoInfo {
   speedUpdatedAt?: number;
   speedPending?: boolean;
   playbackBitrateBps?: number;
+  headroomRatio?: number;
   browserBandwidthSample?: {
     episodeUrl: string;
     bandwidthBps: number;
@@ -193,6 +194,7 @@ export interface SourceStatus {
   rankingSource?: 'd1' | 'live';
   rankScore?: number;
   rankScoreWithoutCron?: number;
+  stabilityScore?: number;
   localConfidence?: 'low' | 'medium' | 'high';
 }
 
@@ -211,6 +213,7 @@ export interface SourcePlaybackQualityPreference {
   startupTimeMs?: number;
   observedSpeedKbps?: number;
   browserSpeedLabel?: string;
+  browserQuality?: string;
   stallCount?: number;
   confidence?: 'low' | 'medium' | 'high';
   lastError?: string;
@@ -241,6 +244,9 @@ export interface SourcePreferenceResult
   pingTimeMs?: number | null;
   latencyMs?: number | null;
   speedKbps?: number | null;
+  effectiveBitrateKbps?: number | null;
+  headroomRatio?: number;
+  stabilityScore?: number;
   updatedAt?: number;
   rankingSource?: 'd1' | 'live';
   rankScore?: number;

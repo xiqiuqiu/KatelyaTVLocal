@@ -64,6 +64,9 @@ let mockArtPlayerInstance:
       template: {
         $player: HTMLElement;
       };
+      notice?: {
+        show: string;
+      };
       video: {
         currentTime: number;
         duration: number;
@@ -71,6 +74,8 @@ let mockArtPlayerInstance:
         ended?: boolean;
         seeking?: boolean;
         playbackRate?: number;
+        videoWidth?: number;
+        videoHeight?: number;
         addEventListener?: jest.Mock;
         muted?: boolean;
         play: jest.Mock;
@@ -8469,5 +8474,762 @@ describe('PlayPage series-updates baseline seeding and 2B next-episode entry', (
       localStorage.getItem(SERIES_UPDATE_BASELINES_STORAGE_KEY) || '{}'
     ) as Record<string, number>;
     expect(baselines['ck:热播连载::2026']).toBe(13);
+  });
+});
+
+describe('PlayPage automatic quality upgrade & widescreen feedback integrations', () => {
+  const originalFetch = global.fetch;
+  const mockedGetPlayRecordsForContent =
+    getPlayRecordsForContent as jest.MockedFunction<
+      typeof getPlayRecordsForContent
+    >;
+  const mockedRequestPlayRecordsForContent = jest.requireMock('@/lib/db.client')
+    .requestPlayRecordsForContent as jest.Mock;
+  const mockedSavePlayRecordKeys = jest.requireMock('@/lib/db.client')
+    .savePlayRecordKeys as jest.Mock;
+
+  const buildSevenSources = (): SearchResult[] =>
+    Array.from({ length: 7 }, (_, index) => ({
+      id: String(index + 1),
+      title: '自动升级测试片',
+      poster: 'https://img.example/upgrade.jpg',
+      episodes: [
+        `https://s${index}.example/ep1.m3u8`,
+        `https://s${index}.example/ep2.m3u8`,
+      ],
+      source: `src${index}`,
+      source_name: `线路${index}`,
+      year: '2026',
+    }));
+
+  const flushMicrotasks = async (turns = 6) => {
+    for (let i = 0; i < turns; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    localStorage.clear();
+    mockArtPlayerEventHandlers.clear();
+    mockArtPlayerEventHandlerLists.clear();
+    mockManifestParsedHandlers.length = 0;
+    mockHlsErrorHandlers.length = 0;
+    mockArtPlayerInstance = undefined;
+    mockSourceChangeHandler = undefined;
+    mockEpisodeChangeHandler = undefined;
+    mockHlsSupported = true;
+    mockAutoFireManifestParsed = false;
+    mockUseRealArtPlayer = false;
+    mockUseRealMediaAdapter = false;
+    mockDefaultPlayerDuration = 2400;
+    mockedGetPlayRecordsForContent.mockReset();
+    mockedGetPlayRecordsForContent.mockResolvedValue({});
+    mockedRequestPlayRecordsForContent.mockReset();
+    mockedRequestPlayRecordsForContent.mockResolvedValue({});
+    mockedSavePlayRecordKeys.mockReset();
+    mockedSavePlayRecordKeys.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    global.fetch = originalFetch;
+    localStorage.clear();
+  });
+
+  it('reports widescreen (videoHeight, videoWidth) quality to feedback and persists browserQuality in local source memory', async () => {
+    const sources = [buildSevenSources()[0]];
+    const feedbackPayloads: Array<Record<string, unknown>> = [];
+    global.fetch = jest.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input.toString();
+        if (url.startsWith('/api/playback-debug')) {
+          return {
+            ok: true,
+            json: async () => ({ enabled: false }),
+          } as Response;
+        }
+        if (url.startsWith('/api/detail')) {
+          return { ok: true, json: async () => sources[0] } as Response;
+        }
+        if (url.startsWith('/api/search')) {
+          return {
+            ok: true,
+            json: async () => ({ results: sources }),
+          } as Response;
+        }
+        if (url.startsWith('/api/source-feedback')) {
+          if (typeof init?.body === 'string') {
+            feedbackPayloads.push(
+              JSON.parse(init.body) as Record<string, unknown>
+            );
+          }
+          return { ok: true, json: async () => ({ ok: true }) } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      }
+    );
+
+    mockSearchParams = new URLSearchParams(
+      'source=src0&id=1&title=%E8%87%AA%E5%8A%A8%E5%8D%87%E7%BA%A7%E6%B5%8B%E8%AF%95%E7%89%87&year=2026'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+
+    await waitFor(() => {
+      expect(mockArtPlayerInstance).toBeDefined();
+    });
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    // Widescreen 1080p stream (1920x816) must classify as 1080p, not 720p.
+    mockArtPlayerInstance.video.videoHeight = 816;
+    mockArtPlayerInstance.video.videoWidth = 1920;
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      await flushMicrotasks();
+    });
+
+    await waitFor(() => {
+      expect(feedbackPayloads).toHaveLength(1);
+    });
+    expect(feedbackPayloads[0]).toMatchObject({
+      sourceKey: 'src0-1',
+      startupSuccess: true,
+      browserQuality: '1080p',
+    });
+
+    const storedMemory = JSON.parse(
+      localStorage.getItem('sourcePlaybackQualityPreferences') || '{}'
+    ) as Record<string, { browserQuality?: string }>;
+    expect(storedMemory['src0-1@@s0.example']?.browserQuality).toBe('1080p');
+  });
+
+  it('seamlessly auto-upgrades from 720p to a verified smooth direct 1080p source within the early window and preserves playhead', async () => {
+    const sources = buildSevenSources();
+    let preferenceCallCount = 0;
+    let resolveBatch1: ((res: Response) => void) | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: sources }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-preference')) {
+        preferenceCallCount += 1;
+        if (preferenceCallCount === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  qualityLabel: '720p',
+                  speedLabel: '1.5 MB/s',
+                  rankScore: 80,
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return new Promise<Response>((resolve) => {
+          resolveBatch1 = resolve;
+        });
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'title=%E8%87%AA%E5%8A%A8%E5%8D%87%E7%BA%A7%E6%B5%8B%E8%AF%95%E7%89%87&year=2026&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    const selector = await screen.findByTestId('episode-selector-sources');
+    expect(selector).toHaveAttribute('data-source', 'src0');
+
+    await waitFor(() => {
+      expect(mockArtPlayerInstance).toBeDefined();
+    });
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    mockArtPlayerInstance.video.videoHeight = 720;
+    mockArtPlayerInstance.video.videoWidth = 1280;
+    mockArtPlayerInstance.video.paused = false;
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+
+    // Advance playhead to 18s within the early grace window.
+    mockArtPlayerInstance.currentTime = 18;
+    mockArtPlayerInstance.video.currentTime = 18;
+
+    await waitFor(() => {
+      expect(resolveBatch1).not.toBeNull();
+    });
+
+    await act(async () => {
+      resolveBatch1?.({
+        ok: true,
+        json: async () => ({
+          orderedSourceKeys: ['src6-7'],
+          results: [
+            {
+              sourceKey: 'src6-7',
+              kind: 'direct',
+              qualityLabel: '1080p',
+              speedLabel: '2.4 MB/s',
+              stabilityScore: 88,
+              headroomRatio: 2.3,
+              rankScore: 95,
+            },
+          ],
+          generatedAt: Date.now(),
+          rankingSource: 'd1',
+          confidence: 'medium',
+        }),
+      } as Response);
+      await flushMicrotasks(10);
+    });
+
+    // Should have seamlessly switched to src6 via direct HLS switch.
+    await waitFor(() => {
+      expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+        'data-source',
+        'src6'
+      );
+    });
+    const upgradedHls = mockArtPlayerInstance.video.hls as {
+      loadSource: jest.Mock;
+      config?: { startPosition?: number };
+    };
+    expect(upgradedHls.loadSource).toHaveBeenCalledWith(
+      'https://s6.example/ep1.m3u8'
+    );
+    expect(upgradedHls.config?.startPosition).toBe(18);
+
+    // Complete first frame on the upgraded 1080p source -> subtle notice shown.
+    mockArtPlayerInstance.video.videoHeight = 1080;
+    mockArtPlayerInstance.video.videoWidth = 1920;
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      await flushMicrotasks();
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '已自动升级至 1080p 清晰度'
+    );
+  });
+
+  it('pins user intent on manual source selection and suppresses auto-upgrade (ADR 0009)', async () => {
+    const sources = buildSevenSources();
+    let preferenceCallCount = 0;
+    let resolveBatch1: ((res: Response) => void) | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: sources }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-preference')) {
+        preferenceCallCount += 1;
+        if (preferenceCallCount === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  qualityLabel: '720p',
+                  speedLabel: '1.5 MB/s',
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return new Promise<Response>((resolve) => {
+          resolveBatch1 = resolve;
+        });
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'title=%E8%87%AA%E5%8A%A8%E5%8D%87%E7%BA%A7%E6%B5%8B%E8%AF%95%E7%89%87&year=2026&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await waitFor(() => {
+      expect(mockArtPlayerInstance).toBeDefined();
+    });
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    mockArtPlayerInstance.video.videoHeight = 720;
+    mockArtPlayerInstance.video.videoWidth = 1280;
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+
+    await waitFor(() => {
+      expect(resolveBatch1).not.toBeNull();
+    });
+
+    // User manually switches to src1 -> pins intent for this episode.
+    await act(async () => {
+      await mockSourceChangeHandler?.('src1', '2', '自动升级测试片');
+      await flushMicrotasks();
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src1'
+    );
+
+    // Background batch discovers a smooth 1080p direct source -> must NOT override user pin.
+    await act(async () => {
+      resolveBatch1?.({
+        ok: true,
+        json: async () => ({
+          orderedSourceKeys: ['src6-7'],
+          results: [
+            {
+              sourceKey: 'src6-7',
+              kind: 'direct',
+              qualityLabel: '1080p',
+              speedLabel: '3.0 MB/s',
+              stabilityScore: 92,
+              headroomRatio: 2.8,
+              rankScore: 98,
+            },
+          ],
+          generatedAt: Date.now(),
+          rankingSource: 'd1',
+          confidence: 'medium',
+        }),
+      } as Response);
+      await flushMicrotasks(10);
+    });
+
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src1'
+    );
+    expect(screen.queryByText(/已自动升级/)).not.toBeInTheDocument();
+  });
+
+  it('does not auto-upgrade to low-stability or low-headroom 1080p candidates', async () => {
+    const sources = [
+      ...buildSevenSources(),
+      {
+        id: '8',
+        title: '自动升级测试片',
+        poster: 'https://img.example/upgrade.jpg',
+        episodes: [
+          'https://s7.example/ep1.m3u8',
+          'https://s7.example/ep2.m3u8',
+        ],
+        source: 'src7',
+        source_name: '线路7',
+        year: '2026',
+      },
+    ];
+    let preferenceCallCount = 0;
+    let resolveBatch1: ((res: Response) => void) | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: sources }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-preference')) {
+        preferenceCallCount += 1;
+        if (preferenceCallCount === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  qualityLabel: '720p',
+                  speedLabel: '1.5 MB/s',
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return new Promise<Response>((resolve) => {
+          resolveBatch1 = resolve;
+        });
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'title=%E8%87%AA%E5%8A%A8%E5%8D%87%E7%BA%A7%E6%B5%8B%E8%AF%95%E7%89%87&year=2026&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await waitFor(() => {
+      expect(mockArtPlayerInstance).toBeDefined();
+    });
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    mockArtPlayerInstance.video.videoHeight = 720;
+    mockArtPlayerInstance.video.videoWidth = 1280;
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks();
+    });
+
+    await waitFor(() => {
+      expect(resolveBatch1).not.toBeNull();
+    });
+
+    await act(async () => {
+      resolveBatch1?.({
+        ok: true,
+        json: async () => ({
+          orderedSourceKeys: ['src6-7', 'src7-8'],
+          results: [
+            {
+              sourceKey: 'src6-7',
+              kind: 'direct',
+              qualityLabel: '1080p',
+              speedLabel: '2.6 MB/s',
+              stabilityScore: 52, // below 65 floor
+              headroomRatio: 2.5,
+            },
+            {
+              sourceKey: 'src7-8',
+              kind: 'direct',
+              qualityLabel: '1080p',
+              speedLabel: '2.6 MB/s',
+              stabilityScore: 90,
+              headroomRatio: 1.15, // below 1.5 floor
+            },
+          ],
+          generatedAt: Date.now(),
+          rankingSource: 'd1',
+          confidence: 'medium',
+        }),
+      } as Response);
+      await flushMicrotasks(10);
+    });
+
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src0'
+    );
+    expect(screen.queryByText(/已自动升级/)).not.toBeInTheDocument();
+  });
+
+  it('rolls back cleanly to the previous working source when upgrade times out, records failedUpgradeKeys, and never loops', async () => {
+    jest.useFakeTimers();
+    const sources = buildSevenSources();
+    let preferenceCallCount = 0;
+    let resolveBatch1: ((res: Response) => void) | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: sources }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-preference')) {
+        preferenceCallCount += 1;
+        if (preferenceCallCount === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  qualityLabel: '720p',
+                  speedLabel: '1.5 MB/s',
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return new Promise<Response>((resolve) => {
+          resolveBatch1 = resolve;
+        });
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'title=%E8%87%AA%E5%8A%A8%E5%8D%87%E7%BA%A7%E6%B5%8B%E8%AF%95%E7%89%87&year=2026&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await act(async () => {
+      await flushMicrotasks(12);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src0'
+    );
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    mockArtPlayerInstance.video.videoHeight = 720;
+    mockArtPlayerInstance.video.videoWidth = 1280;
+    mockArtPlayerInstance.video.paused = false;
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks(10);
+    });
+
+    mockArtPlayerInstance.currentTime = 22;
+    mockArtPlayerInstance.video.currentTime = 22;
+    expect(resolveBatch1).not.toBeNull();
+
+    // Trigger upgrade to src6-7, but do NOT emit canplay on src6-7.
+    await act(async () => {
+      resolveBatch1?.({
+        ok: true,
+        json: async () => ({
+          orderedSourceKeys: ['src6-7'],
+          results: [
+            {
+              sourceKey: 'src6-7',
+              kind: 'direct',
+              qualityLabel: '1080p',
+              speedLabel: '2.5 MB/s',
+              stabilityScore: 86,
+              headroomRatio: 2.2,
+            },
+          ],
+          generatedAt: Date.now(),
+          rankingSource: 'd1',
+          confidence: 'medium',
+        }),
+      } as Response);
+      await flushMicrotasks(12);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src6'
+    );
+
+    // After 4s rollback timeout, player rolls back cleanly to src0 at 22s.
+    await act(async () => {
+      jest.advanceTimersByTime(4_100);
+      await flushMicrotasks(12);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src0'
+    );
+    const rolledBackHls = mockArtPlayerInstance.video.hls as {
+      loadSource: jest.Mock;
+      config?: { startPosition?: number };
+    };
+    expect(rolledBackHls.loadSource).toHaveBeenCalledWith(
+      'https://s0.example/ep1.m3u8'
+    );
+    expect(rolledBackHls.config?.startPosition).toBe(22);
+
+    // Once rolled-back src0 resumes playing, failed src6-7 must NOT be retried (no loop).
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks(10);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src0'
+    );
+    expect(screen.queryByText(/已自动升级/)).not.toBeInTheDocument();
+  });
+
+  it('ignores stale auto-upgrade rollback timer when the user switches episode while upgrade is in flight', async () => {
+    jest.useFakeTimers();
+    const sources = buildSevenSources();
+    let preferenceCallCount = 0;
+    let resolveBatch1: ((res: Response) => void) | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: sources }),
+        } as Response;
+      }
+      if (url.startsWith('/api/source-preference')) {
+        preferenceCallCount += 1;
+        if (preferenceCallCount === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              orderedSourceKeys: ['src0-1'],
+              results: [
+                {
+                  sourceKey: 'src0-1',
+                  kind: 'direct',
+                  qualityLabel: '720p',
+                  speedLabel: '1.5 MB/s',
+                },
+              ],
+              generatedAt: Date.now(),
+              rankingSource: 'd1',
+              confidence: 'medium',
+            }),
+          } as Response;
+        }
+        return new Promise<Response>((resolve) => {
+          resolveBatch1 = resolve;
+        });
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'title=%E8%87%AA%E5%8A%A8%E5%8D%87%E7%BA%A7%E6%B5%8B%E8%AF%95%E7%89%87&year=2026&prefer=true'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await act(async () => {
+      await flushMicrotasks(12);
+    });
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    mockArtPlayerInstance.video.videoHeight = 720;
+    mockArtPlayerInstance.video.videoWidth = 1280;
+    mockArtPlayerInstance.video.paused = false;
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks(10);
+    });
+
+    // Start in-flight upgrade to src6-7 on episode 1.
+    await act(async () => {
+      resolveBatch1?.({
+        ok: true,
+        json: async () => ({
+          orderedSourceKeys: ['src6-7'],
+          results: [
+            {
+              sourceKey: 'src6-7',
+              kind: 'direct',
+              qualityLabel: '1080p',
+              speedLabel: '2.5 MB/s',
+              stabilityScore: 88,
+              headroomRatio: 2.3,
+            },
+          ],
+          generatedAt: Date.now(),
+          rankingSource: 'd1',
+          confidence: 'medium',
+        }),
+      } as Response);
+      await flushMicrotasks(12);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src6'
+    );
+
+    // User switches to episode 2 while episode 1's upgrade is still in flight.
+    await act(async () => {
+      mockEpisodeChangeHandler?.(2);
+      await flushMicrotasks(12);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '2'
+    );
+
+    // Complete episode 2 media ready, then advance past episode 1's 4s rollback timeout.
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:loadedmetadata')?.();
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      jest.advanceTimersByTime(5_000);
+      await flushMicrotasks(12);
+    });
+
+    // Stale rollback from episode 1 must NOT revert source back to src0 or touch episode 2.
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '2'
+    );
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'src6'
+    );
   });
 });

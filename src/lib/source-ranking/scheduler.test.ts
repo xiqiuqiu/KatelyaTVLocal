@@ -1,4 +1,7 @@
-import { runLowFrequencySourceRankingCheck } from '@/lib/source-ranking/scheduler';
+import {
+  resolveEffectiveResolutionLabel,
+  runLowFrequencySourceRankingCheck,
+} from '@/lib/source-ranking/scheduler';
 import { PlayRecord, SearchResult } from '@/lib/types';
 
 interface StatementRecord {
@@ -221,8 +224,8 @@ describe('source ranking scheduler', () => {
         80,
         35,
         35,
-        100,
-        55.25,
+        72,
+        54.45,
         100,
         100,
         0,
@@ -236,8 +239,8 @@ describe('source ranking scheduler', () => {
         80,
         35,
         35,
-        100,
-        55.25,
+        72,
+        54.45,
         100,
         100,
         0,
@@ -674,5 +677,220 @@ describe('source ranking scheduler', () => {
     } finally {
       process.env.USERNAME = originalUsername;
     }
+  });
+
+  it('fuses browser_quality, playback_qoe stability, and real-user startup success so datacenter failures cannot nuke healthy sources', async () => {
+    expect(resolveEffectiveResolutionLabel(null, '1080p')).toBe('1080p');
+    expect(resolveEffectiveResolutionLabel('480p', '1080p')).toBe('1080p');
+    expect(resolveEffectiveResolutionLabel('480p', '720p')).toBe('720p');
+    expect(resolveEffectiveResolutionLabel('1080p', '720p')).toBe('1080p');
+
+    const nowMs = 1_710_000_000_000;
+    const statements: StatementRecord[] = [];
+    // Query order:
+    // 1. loadFeedbackDerivedSamples (priority)
+    // 2. loadFeedbackDerivedSamples (popular)
+    // 3. pickProbeBatch
+    // 4. loadSnapshotEnrichment (playback_feedback_events)
+    // 5. loadSnapshotEnrichment (playback_qoe)
+    const db = createFakeDatabase(statements, [
+      { results: [] },
+      { results: [] },
+      { results: [] },
+      {
+        results: [
+          // bfzy: 15/16 (93.75%) real user success + 1080p browser quality, even though CF datacenter probe fails
+          ...Array.from({ length: 15 }, (_, idx) => ({
+            sourceKey: 'bfzy-101',
+            startupSuccess: 1,
+            browserQuality: '1080p',
+            browserPingMs: 220,
+            recordedAt: nowMs - idx * 1000,
+          })),
+          {
+            sourceKey: 'bfzy-101',
+            startupSuccess: 0,
+            browserQuality: null,
+            browserPingMs: null,
+            recordedAt: nowMs - 20_000,
+          },
+          // ruyi: backend probe declared 480p, real browser decoded 1080p
+          {
+            sourceKey: 'ruyi-202',
+            startupSuccess: 1,
+            browserQuality: '1080p',
+            browserPingMs: 300,
+            recordedAt: nowMs - 1000,
+          },
+        ],
+      },
+      {
+        results: [
+          ...Array.from({ length: 4 }, () => ({
+            sourceKey: 'bfzy-101',
+            uninterrupted: 1,
+            recovered: 0,
+            failed: 0,
+            attribution: null,
+            receivedAt: nowMs - 1000,
+          })),
+          ...Array.from({ length: 4 }, () => ({
+            sourceKey: 'ruyi-202',
+            uninterrupted: 0,
+            recovered: 0,
+            failed: 1,
+            attribution: 'source_fault',
+            receivedAt: nowMs - 1000,
+          })),
+        ],
+      },
+    ]);
+
+    const result = await runLowFrequencySourceRankingCheck({
+      env: { DB: db },
+      origin: 'https://app.example.com',
+      now: () => nowMs,
+      getUsers: async () => ['alice'],
+      getPlayRecords: async () => ({
+        'bfzy+101': createPlayRecord({ save_time: 200 }),
+        'ruyi+202': createPlayRecord({ save_time: 100 }),
+      }),
+      fetchDetail: async ({ source, id }) => ({
+        id,
+        source,
+        source_name: source,
+        title: 'Show',
+        year: '2026',
+        poster: '',
+        episodes: [`https://${source}.example.com/${id}.m3u8`],
+      }),
+      probePlayback: async (episodeUrl) =>
+        episodeUrl.includes('bfzy')
+          ? {
+              kind: 'unavailable',
+              domain: 'bfzy.example.com',
+              reason: '上游响应失败: 403',
+              resolutionLabel: null,
+              firstSegmentLatencyMs: null,
+              firstSegmentSpeedKbps: null,
+            }
+          : {
+              kind: 'direct',
+              domain: 'ruyi.example.com',
+              reason: '可直连',
+              resolutionLabel: '480p',
+              firstSegmentLatencyMs: 260,
+              firstSegmentSpeedKbps: 3000,
+            },
+      persistProbeResult: async () => undefined,
+    });
+
+    expect(result.status).toBe('completed');
+    const snapshots = statements.filter((s) =>
+      s.sql.includes('INSERT OR REPLACE INTO source_rank_snapshots')
+    );
+    const bfzy = snapshots.find((s) => s.values[1] === 'bfzy-101');
+    const ruyi = snapshots.find((s) => s.values[1] === 'ruyi-202');
+
+    // values indices: 4=health, 5=quality, 6=speed, 7=stability, 8=final, 9=success, 10=direct, 12=unavail
+    expect(bfzy?.values[5]).toBe(76); // 1080p fused from browser_quality over null
+    expect(bfzy?.values[7]).toBeCloseTo(86, 2); // 4 clean QoE visits
+    expect(bfzy?.values[12]).toBeLessThan(20); // NOT 100% unavailable despite datacenter 403!
+    expect(Number(bfzy?.values[8])).toBeGreaterThan(60);
+
+    expect(ruyi?.values[5]).toBe(76); // browser 1080p overrode declared 480p
+    expect(ruyi?.values[7]).toBeCloseTo(36, 2); // 4 source_fault QoE visits (NOT 100% successRate!)
+  });
+
+  it('reserves up to 2 of 6 Cron slots for unranked/stale configured sites without exceeding batch cap', async () => {
+    const nowMs = 1_710_000_000_000;
+    const statements: StatementRecord[] = [];
+    // Query order:
+    // 1. loadFeedbackDerivedSamples (priority)
+    // 2. loadFeedbackDerivedSamples (popular)
+    // 3. pickProbeBatch
+    // 4. pickStaleExplorationSites (source_rank_snapshots MAX(updated_at))
+    // 5. loadSnapshotEnrichment (feedback)
+    // 6. loadSnapshotEnrichment (qoe)
+    const db = createFakeDatabase(statements, [
+      { results: [] },
+      { results: [] },
+      { results: [] },
+      {
+        results: [
+          { sourceKey: 'recent0-v0', updatedAt: nowMs - 1000 },
+          { sourceKey: 'recent1-v1', updatedAt: nowMs - 1000 },
+          { sourceKey: 'recent2-v2', updatedAt: nowMs - 1000 },
+          { sourceKey: 'recent3-v3', updatedAt: nowMs - 1000 },
+          { sourceKey: 'stale-site-9', updatedAt: nowMs - 5 * 86_400_000 },
+        ],
+      },
+    ]);
+
+    const exploredSites: string[] = [];
+    const result = await runLowFrequencySourceRankingCheck({
+      env: { DB: db },
+      origin: 'https://app.example.com',
+      now: () => nowMs,
+      getUsers: async () => ['u1', 'u2', 'u3'],
+      getPlayRecords: async (user) => {
+        const idx = Number(user.slice(1)) - 1;
+        return {
+          [`recent${idx * 2}+v${idx * 2}`]: createPlayRecord({
+            title: '热门剧集',
+            save_time: 1000 - idx * 2,
+          }),
+          [`recent${idx * 2 + 1}+v${idx * 2 + 1}`]: createPlayRecord({
+            title: '热门剧集',
+            save_time: 999 - idx * 2,
+          }),
+        };
+      },
+      getConfiguredSites: async () => [
+        { key: 'recent0', name: 'R0', api: 'https://r0.example/api' },
+        { key: 'recent1', name: 'R1', api: 'https://r1.example/api' },
+        { key: 'recent2', name: 'R2', api: 'https://r2.example/api' },
+        { key: 'recent3', name: 'R3', api: 'https://r3.example/api' },
+        { key: 'stale-site', name: 'Stale', api: 'https://stale.example/api' },
+        { key: 'unranked-a', name: 'UA', api: 'https://ua.example/api' },
+      ],
+      sampleSiteForExploration: async (site) => {
+        exploredSites.push(site.key);
+        return {
+          id: 'exp1',
+          source: site.key,
+          source_name: site.name,
+          title: '热门剧集',
+          year: '2026',
+          poster: '',
+          episodes: [`https://${site.key}.example.com/exp1.m3u8`],
+        };
+      },
+      fetchDetail: async ({ source, id }) => ({
+        id,
+        source,
+        source_name: source,
+        title: '热门剧集',
+        year: '2026',
+        poster: '',
+        episodes: [`https://${source}.example.com/${id}.m3u8`],
+      }),
+      probePlayback: async (episodeUrl) => ({
+        kind: 'direct',
+        domain: new URL(episodeUrl).hostname,
+        reason: '可直连',
+        upstreamStatus: 200,
+        probeTimeMs: 120,
+        resolutionLabel: '1080p',
+        firstSegmentLatencyMs: 200,
+        firstSegmentSpeedKbps: 3500,
+      }),
+      persistProbeResult: async () => undefined,
+    });
+
+    expect(result.status).toBe('completed');
+    expect(result.taskCount).toBe(6); // strictly bounded: 4 recent + 2 exploration
+    expect(result.snapshotCount).toBe(6);
+    expect(exploredSites).toEqual(['unranked-a', 'stale-site']);
   });
 });

@@ -78,21 +78,35 @@ RETURNING seq`;
 export const PLAYBACK_QOE_UPSERT_SQL = `
 INSERT INTO playback_qoe (
   owner, session_id, visit, seq, test_session, uninterrupted, recovered, failed,
-  day_key, received_at
+  source_key, attribution, day_key, received_at
 )
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE (SELECT COUNT(*) FROM playback_qoe WHERE owner = ? AND day_key = ?) < ?
    OR EXISTS (SELECT 1 FROM playback_qoe WHERE owner = ? AND session_id = ? AND visit = ?)
 ON CONFLICT(owner, session_id, visit) DO UPDATE SET
   seq = excluded.seq,
   uninterrupted = COALESCE(playback_qoe.uninterrupted, excluded.uninterrupted),
   recovered = excluded.recovered,
-  failed = excluded.failed
+  failed = excluded.failed,
+  source_key = COALESCE(playback_qoe.source_key, excluded.source_key),
+  attribution = CASE
+    WHEN excluded.attribution IS NULL THEN playback_qoe.attribution
+    WHEN playback_qoe.attribution IS NULL THEN excluded.attribution
+    WHEN playback_qoe.attribution = 'single' AND excluded.attribution IN ('source_fault', 'network_suspect') THEN excluded.attribution
+    ELSE playback_qoe.attribution
+  END
 WHERE excluded.seq > playback_qoe.seq
   AND excluded.test_session = playback_qoe.test_session
   AND (playback_qoe.uninterrupted IS NULL OR excluded.uninterrupted IS playback_qoe.uninterrupted)
   AND excluded.recovered >= playback_qoe.recovered
   AND excluded.failed >= playback_qoe.failed
+  AND (playback_qoe.source_key IS NULL OR excluded.source_key IS NULL OR excluded.source_key = playback_qoe.source_key)
+  AND (
+    excluded.attribution IS NULL
+    OR playback_qoe.attribution IS NULL
+    OR excluded.attribution = playback_qoe.attribution
+    OR (playback_qoe.attribution = 'single' AND excluded.attribution IN ('source_fault', 'network_suspect'))
+  )
 RETURNING seq`;
 
 // Each stage implies its predecessors, including when keepalive requests arrive out of order.
@@ -147,6 +161,8 @@ export async function savePlaybackQuality(
           record.uninterrupted === null ? null : Number(record.uninterrupted),
           record.recovered,
           record.failed,
+          record.sourceKey ?? null,
+          record.attribution ?? null,
           dayKey,
           now,
           owner,
