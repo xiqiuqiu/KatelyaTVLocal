@@ -323,11 +323,116 @@ describe('GET /api/search/tiered', () => {
     const body = (await response.json()) as {
       results: SearchResult[];
       timedOut: boolean;
+      timedOutSiteKeys: string[];
+      remainingSiteKeys: string[];
     };
 
     expect(body.timedOut).toBe(true);
     expect(body.results).toEqual([makeResult('site-1', 'fast')]);
+    expect(body.timedOutSiteKeys).toEqual(['site-2']);
+    expect(body.remainingSiteKeys[0]).toBe('site-2');
+    expect(body.remainingSiteKeys).not.toContain('site-1');
     expect(slowSignal?.aborted).toBe(true);
+  });
+
+  it('tier=1 merges timedOutSiteKeys to the front of remainingSiteKeys (deduped) and skips caching empty timed-out payloads', async () => {
+    jest.mocked(getConfig).mockResolvedValue(createConfig(6));
+
+    // Case 1: site-1 returns fast, site-2 fails fast, site-3 times out -> only site-3 is retried at front of remainingSiteKeys
+    jest.mocked(searchFromApi).mockImplementation((site, _q, opts) => {
+      const signal = (opts as { signal?: AbortSignal })?.signal;
+      if (site.key === 'site-1') {
+        return Promise.resolve([makeResult('site-1', 'fast')]);
+      }
+      if (site.key === 'site-2') {
+        return Promise.reject(new Error('upstream error'));
+      }
+      return new Promise<SearchResult[]>((resolve) => {
+        signal?.addEventListener('abort', () => resolve([]), { once: true });
+      });
+    });
+
+    const partialRes = await GET(
+      new Request(
+        'https://example.com/api/search/tiered?q=%E4%B8%89%E4%BD%93&tier=1&limit=3&deadlineMs=400'
+      ) as unknown as Request
+    );
+    const partialBody = (await partialRes.json()) as {
+      results: SearchResult[];
+      tier1SiteKeys: string[];
+      timedOutSiteKeys: string[];
+      remainingSiteKeys: string[];
+      timedOut: boolean;
+    };
+
+    expect(partialBody.tier1SiteKeys).toEqual(['site-1', 'site-2', 'site-3']);
+    expect(partialBody.timedOut).toBe(true);
+    expect(partialBody.timedOutSiteKeys).toEqual(['site-3']);
+    expect(partialBody.remainingSiteKeys).toEqual([
+      'site-3',
+      'site-4',
+      'site-5',
+      'site-6',
+    ]);
+    expect(new Set(partialBody.remainingSiteKeys).size).toBe(
+      partialBody.remainingSiteKeys.length
+    );
+
+    // Case 2: all Tier-1 sites time out with empty results -> should NOT be cached
+    invalidateSearchCache();
+    jest.clearAllMocks();
+    jest.mocked(getConfig).mockResolvedValue(createConfig(4));
+    jest.mocked(readSiteTierScores).mockResolvedValue(new Map());
+    jest.mocked(searchFromApi).mockImplementation((_site, _q, opts) => {
+      const signal = (opts as { signal?: AbortSignal })?.signal;
+      return new Promise<SearchResult[]>((resolve) => {
+        signal?.addEventListener('abort', () => resolve([]), { once: true });
+      });
+    });
+
+    const emptyTimeoutRes1 = await GET(
+      new Request(
+        'https://example.com/api/search/tiered?q=%E7%A9%BA%E8%B6%85%E6%97%B6&tier=1&limit=2&deadlineMs=400'
+      ) as unknown as Request
+    );
+    const emptyTimeoutBody1 = (await emptyTimeoutRes1.json()) as {
+      results: SearchResult[];
+      timedOut: boolean;
+      timedOutSiteKeys: string[];
+      remainingSiteKeys: string[];
+      cacheStatus: string;
+    };
+
+    expect(emptyTimeoutBody1.timedOut).toBe(true);
+    expect(emptyTimeoutBody1.results).toEqual([]);
+    expect(emptyTimeoutBody1.timedOutSiteKeys).toEqual(['site-1', 'site-2']);
+    expect(emptyTimeoutBody1.remainingSiteKeys).toEqual([
+      'site-1',
+      'site-2',
+      'site-3',
+      'site-4',
+    ]);
+
+    // Second identical request must re-invoke searchFromApi (not served from cache)
+    jest
+      .mocked(searchFromApi)
+      .mockImplementation(async (site) => [makeResult(site.key, 'recovered')]);
+    const recoveredRes = await GET(
+      new Request(
+        'https://example.com/api/search/tiered?q=%E7%A9%BA%E8%B6%85%E6%97%B6&tier=1&limit=2&deadlineMs=400'
+      ) as unknown as Request
+    );
+    const recoveredBody = (await recoveredRes.json()) as {
+      results: SearchResult[];
+      timedOut: boolean;
+      timedOutSiteKeys: string[];
+      cacheStatus: string;
+    };
+
+    expect(recoveredBody.cacheStatus).toBe('miss');
+    expect(recoveredBody.timedOut).toBe(false);
+    expect(recoveredBody.timedOutSiteKeys).toEqual([]);
+    expect(recoveredBody.results).toHaveLength(2);
   });
 
   it('tier=2 stream=1 clamps sites <= 18, emits NDJSON batches + done line with streaming headers', async () => {

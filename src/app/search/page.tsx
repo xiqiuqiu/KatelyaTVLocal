@@ -5,6 +5,7 @@ import { ChevronUp, Search, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   type Dispatch,
+  type RefObject,
   type SetStateAction,
   Suspense,
   useEffect,
@@ -23,15 +24,17 @@ import {
 import {
   type SearchCategory,
   buildSearchCategoryTabs,
-  filterSearchResultsByCategory,
   getSearchCardMeta,
 } from '@/lib/search-category';
+import { runTieredColdStartSearch } from '@/lib/search-early-return-client';
+import { shouldSuggestAiFind } from '@/lib/search-result-ranking';
 import {
-  shouldSuggestAiFind,
-  sortSearchResultGroupsByRanking,
-  sortSearchResultsByRanking,
-} from '@/lib/search-result-ranking';
-import { buildSourceSearchUrl } from '@/lib/source-query';
+  commitPendingReorder,
+  createSearchStreamMergeState,
+  mergeSearchStreamBatch,
+  projectSearchStreamView,
+} from '@/lib/search-stream-merge';
+import { buildSourceSearchUrl, SOURCE_DATA_VERSION } from '@/lib/source-query';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 import { SearchResult } from '@/lib/types';
 import { pageMeta, pageSectionLabels } from '@/lib/ui/page-meta';
@@ -61,6 +64,12 @@ export const runtime = 'edge';
 
 const SEARCH_HISTORY_INITIAL_LIMIT = 10;
 const SEARCH_RESULTS_PAGE_SIZE = 24;
+const SEARCH_TIER1_DEADLINE_MS = 2000;
+const SEARCH_TIER1_LIMIT = 5;
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
 
 function parseSearchCategory(value: string | null): SearchCategory | null {
   if (
@@ -86,13 +95,19 @@ type SearchPageSession = {
   categoryTabOptions: any;
   changeResultCategory: (category: SearchCategory) => void;
   changeViewMode: (view: 'agg' | 'all') => void;
+  commitPendingReorder: () => void;
   displayedResultCount: any;
   filteredSearchResults: SearchResult[];
+  hasPendingReorder: boolean;
   historyLoaded: boolean;
   isLoading: any;
+  isStreamingMore: boolean;
   modeHref: any;
+  pendingBetterCount: number;
+  refreshOrderButtonRef: RefObject<HTMLButtonElement>;
   resultCategory: SearchCategory;
   resultGridClass: any;
+  resultSectionRef: RefObject<HTMLElement>;
   router: any;
   scrollToTop: any;
   searchError: any;
@@ -269,7 +284,11 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
               const meta = getSearchCardMeta(group[0]);
               const groupRate = group.find((entry) => entry.rate)?.rate;
               return (
-                <div key={`agg-${mapKey}`} className='w-full'>
+                <div
+                  key={`agg-${mapKey}`}
+                  data-search-result-card='true'
+                  className='w-full'
+                >
                   <VideoCard
                     layout='result'
                     tvMode={session.tvMode}
@@ -291,7 +310,11 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
           : visibleFiltered.map((item) => {
               const meta = getSearchCardMeta(item);
               return (
-                <div key={`all-${item.source}-${item.id}`} className='w-full'>
+                <div
+                  key={`all-${item.source}-${item.id}`}
+                  data-search-result-card='true'
+                  className='w-full'
+                >
                   <VideoCard
                     layout='result'
                     tvMode={session.tvMode}
@@ -345,7 +368,7 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
 function SearchResultSection({ session }: { session: SearchPageSession }) {
   const showGuide = !session.tvMode && session.shouldShowAiFindGuide;
   return (
-    <section className='space-y-4'>
+    <section ref={session.resultSectionRef} className='space-y-4'>
       {showGuide ? (
         <Surface className='ui-ai-search-guide p-4 sm:p-5' variant='plain'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
@@ -410,9 +433,51 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
               </div>
             )}
           </div>
+          {session.isStreamingMore || session.hasPendingReorder ? (
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              {session.isStreamingMore ? (
+                <div
+                  role='status'
+                  aria-live='polite'
+                  className='inline-flex items-center gap-2 rounded-full border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-3 py-1 text-xs text-[rgb(var(--ui-text-muted))]'
+                >
+                  <span
+                    aria-hidden='true'
+                    className='h-2 w-2 animate-pulse rounded-full bg-[rgb(var(--ui-accent))]'
+                  />
+                  <span>正在补充更多来源…</span>
+                </div>
+              ) : null}
+              {session.hasPendingReorder ? (
+                <div
+                  role='status'
+                  aria-live='polite'
+                  data-tv-focus-band={session.tvMode ? 'true' : undefined}
+                  className='inline-flex flex-wrap items-center gap-2.5 rounded-ui-sm border border-[rgb(var(--ui-accent)/0.38)] bg-[rgb(var(--ui-surface-strong))] px-3 py-1.5 text-xs sm:text-sm'
+                >
+                  <span className='text-[rgb(var(--ui-text))]'>
+                    补充了 {session.pendingBetterCount} 条更匹配结果
+                  </span>
+                  <button
+                    ref={session.refreshOrderButtonRef}
+                    type='button'
+                    data-tv-focus-key='search-refresh-order'
+                    onClick={session.commitPendingReorder}
+                    className={
+                      session.tvMode
+                        ? 'ui-secondary-button px-4 py-2 text-base font-semibold'
+                        : 'ui-secondary-button px-3 py-1 text-xs font-medium'
+                    }
+                  >
+                    刷新排序
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <SearchResultCards session={session} />
         </>
-      ) : (
+      ) : !session.isStreamingMore ? (
         <Surface className='ui-empty-state space-y-3' variant='plain'>
           <p>未找到相关结果</p>
           <button
@@ -423,7 +488,7 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
             试试 AI 找片
           </button>
         </Surface>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -611,10 +676,17 @@ function SearchPageClient() {
   const tvMode = isTvMode(searchParams);
   const modeHref = `/search?${searchParams.toString()}`;
   const [isLoading, setIsLoading] = useState(false);
+  const [isStreamingMore, setIsStreamingMore] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchAttempt, setSearchAttempt] = useState(0);
   const [showResults, setShowResults] = useState(false);
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [streamMergeState, setStreamMergeState] = useState(() =>
+    createSearchStreamMergeState('')
+  );
+  const [reorderCommitVersion, setReorderCommitVersion] = useState(0);
+  const refreshOrderButtonRef = useRef<HTMLButtonElement>(null);
+  const resultSectionRef = useRef<HTMLElement>(null);
+  const focusFirstCardAfterReorderRef = useRef(false);
 
   // 从 URL 参数获取搜索词与状态
   const searchQuery = searchParams.get('q') || '';
@@ -685,6 +757,11 @@ function SearchPageClient() {
     }
   }, [tvMode, restoredTvQuery, searchQuery, tvDraft, resultCategory, viewMode]);
 
+  const searchResults = useMemo(
+    () => Array.from(streamMergeState.results),
+    [streamMergeState.results]
+  );
+
   const categoryTabs = useMemo(
     () => buildSearchCategoryTabs(searchResults),
     [searchResults]
@@ -699,36 +776,28 @@ function SearchPageClient() {
     [categoryTabs]
   );
 
-  // 仅对已加载结果做客户端分类过滤，不改动 /api/search 与聚合身份
-  const filteredSearchResults = useMemo(
-    () => filterSearchResultsByCategory(searchResults, resultCategory),
-    [resultCategory, searchResults]
+  // Strategy C: 客户端稳定增量投影（分类过滤 + 锁定已渲染顺序 + 聚合分组 + 更高匹配提醒）
+  const streamView = useMemo(
+    () =>
+      projectSearchStreamView(streamMergeState, {
+        viewMode,
+        category: resultCategory,
+      }),
+    [streamMergeState, viewMode, resultCategory]
   );
 
-  // 聚合后的结果（按标题和年份分组）
-  const aggregatedResults = useMemo(() => {
-    const map = new Map<string, SearchResult[]>();
-    filteredSearchResults.forEach((item) => {
-      // 使用 title + year + type 作为键，year 必然存在，但依然兜底 'unknown'
-      const key = `${item.title.replaceAll(' ', '')}-${
-        item.year || 'unknown'
-      }-${item.episodes.length === 1 ? 'movie' : 'tv'}`;
-      const arr = map.get(key) || [];
-      arr.push(item);
-      map.set(key, arr);
-    });
-    return sortSearchResultGroupsByRanking(
-      searchQuery,
-      Array.from(map.entries())
-    );
-  }, [filteredSearchResults, searchQuery]);
+  const filteredSearchResults = streamView.filteredItems;
+  const aggregatedResults = streamView.aggregatedGroups;
+  const pendingBetterCount = streamView.pendingBetterCount;
+  const hasPendingReorder = streamView.hasPendingReorder;
 
   const shouldShowAiFindGuide = useMemo(
     () =>
       searchMode === 'normal' &&
       showResults &&
+      !isStreamingMore &&
       shouldSuggestAiFind(searchQuery, searchResults),
-    [searchMode, searchQuery, searchResults, showResults]
+    [isStreamingMore, searchMode, searchQuery, searchResults, showResults]
   );
 
   useEffect(() => {
@@ -799,45 +868,146 @@ function SearchPageClient() {
   }, [searchQuery, searchCategoryParam, tvMode]);
 
   useEffect(() => {
+    if (!focusFirstCardAfterReorderRef.current) return;
+    focusFirstCardAfterReorderRef.current = false;
+    const container = resultSectionRef.current;
+    if (!container) return;
+    const firstFocusable = container.querySelector<HTMLElement>(
+      '[data-search-result-card="true"] [data-tv-focus-key], [data-search-result-card="true"] a[href], [data-search-result-card="true"] button'
+    );
+    firstFocusable?.focus();
+  }, [reorderCommitVersion]);
+
+  useEffect(() => {
     if (searchMode === 'ai') {
       setIsLoading(false);
+      setIsStreamingMore(false);
       return;
     }
     const query = searchQuery;
     if (!query) {
       setShowResults(false);
       setSearchError('');
+      setIsLoading(false);
+      setIsStreamingMore(false);
+      setStreamMergeState(createSearchStreamMergeState(''));
       return;
     }
 
     const controller = new AbortController();
     let cancelled = false;
+    let tier1UnsupportedStatus: number | null = null;
+    const isStale = () => cancelled || controller.signal.aborted;
+
+    const trackedFetch: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      if (
+        urlStr.includes('/api/search/tiered') &&
+        urlStr.includes('tier=1') &&
+        (response.status === 404 ||
+          response.status === 405 ||
+          response.status === 501)
+      ) {
+        tier1UnsupportedStatus = response.status;
+      }
+      return response;
+    };
 
     (async () => {
       try {
         setIsLoading(true);
+        setIsStreamingMore(false);
+        setShowResults(false);
         setSearchError('');
-        const response = await fetch(buildSourceSearchUrl(query), {
+        setStreamMergeState(createSearchStreamMergeState(query));
+
+        const handle = await runTieredColdStartSearch({
+          query,
+          sourceDataVersion: SOURCE_DATA_VERSION,
+          tier1DeadlineMs: SEARCH_TIER1_DEADLINE_MS,
+          tier1Limit: SEARCH_TIER1_LIMIT,
           signal: controller.signal,
+          fetchImpl: trackedFetch,
+          onResultsBatch: (added, meta) => {
+            if (isStale()) return;
+            if (added.length > 0) {
+              setStreamMergeState((prev) =>
+                mergeSearchStreamBatch(prev, added)
+              );
+              setIsLoading(false);
+              setShowResults(true);
+            }
+            if (meta.done) {
+              setIsStreamingMore(false);
+              setIsLoading(false);
+              setShowResults(true);
+            } else {
+              setIsStreamingMore(true);
+            }
+          },
+          onComplete: (meta) => {
+            if (isStale() || meta.aborted) return;
+            setIsStreamingMore(false);
+            if (meta.tier2Error && meta.mergedResults.length === 0) {
+              // eslint-disable-next-line no-console
+              console.error(meta.tier2Error);
+              setStreamMergeState(createSearchStreamMergeState(query));
+              setSearchError('搜索失败，请重试。');
+              setIsLoading(false);
+              setShowResults(false);
+              return;
+            }
+            setIsLoading(false);
+            setShowResults(true);
+          },
         });
-        if (!response.ok) {
-          throw new Error(`搜索失败 (${response.status})`);
-        }
-        const data = await response.json();
-        if (cancelled) return;
-        const results = Array.isArray(data?.results) ? data.results : [];
-        setSearchResults(sortSearchResultsByRanking(query, results));
-        setShowResults(true);
+
+        void handle.backgroundCompletion;
       } catch (error) {
-        if ((error as Error).name === 'AbortError') return;
+        if (isStale() || isAbortError(error)) return;
+
+        if (tier1UnsupportedStatus !== null) {
+          try {
+            const response = await fetch(buildSourceSearchUrl(query), {
+              signal: controller.signal,
+            });
+            if (!response.ok) {
+              throw new Error(`搜索失败 (${response.status})`);
+            }
+            const data = await response.json();
+            if (isStale()) return;
+            const results = Array.isArray(data?.results) ? data.results : [];
+            setStreamMergeState(
+              mergeSearchStreamBatch(
+                createSearchStreamMergeState(query),
+                results
+              )
+            );
+            setIsStreamingMore(false);
+            setShowResults(true);
+            setIsLoading(false);
+            return;
+          } catch (legacyError) {
+            if (isStale() || isAbortError(legacyError)) return;
+            // eslint-disable-next-line no-console
+            console.error(legacyError);
+            setStreamMergeState(createSearchStreamMergeState(query));
+            setSearchError('搜索失败，请重试。');
+            setIsStreamingMore(false);
+            setShowResults(false);
+            setIsLoading(false);
+            return;
+          }
+        }
+
         // eslint-disable-next-line no-console
         console.error(error);
-        if (!cancelled) {
-          setSearchResults([]);
-          setSearchError('搜索失败，请重试。');
-        }
-      } finally {
-        if (!cancelled) setIsLoading(false);
+        setStreamMergeState(createSearchStreamMergeState(query));
+        setSearchError('搜索失败，请重试。');
+        setIsStreamingMore(false);
+        setShowResults(false);
+        setIsLoading(false);
       }
     })();
 
@@ -910,6 +1080,18 @@ function SearchPageClient() {
     }
   };
 
+  const handleCommitPendingReorder = () => {
+    if (
+      tvMode ||
+      (refreshOrderButtonRef.current &&
+        document.activeElement === refreshOrderButtonRef.current)
+    ) {
+      focusFirstCardAfterReorderRef.current = true;
+    }
+    setStreamMergeState((prev) => commitPendingReorder(prev));
+    setReorderCommitVersion((version) => version + 1);
+  };
+
   const resultGridClass = 'ui-search-results';
 
   const displayedResultCount =
@@ -929,13 +1111,19 @@ function SearchPageClient() {
     categoryTabOptions,
     changeResultCategory,
     changeViewMode,
+    commitPendingReorder: handleCommitPendingReorder,
     displayedResultCount,
     filteredSearchResults,
+    hasPendingReorder,
     historyLoaded,
     isLoading,
+    isStreamingMore,
     modeHref,
+    pendingBetterCount,
+    refreshOrderButtonRef,
     resultCategory,
     resultGridClass,
+    resultSectionRef,
     router,
     scrollToTop: scrollSearchPageToTop,
     searchError,

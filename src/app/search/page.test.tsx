@@ -1,8 +1,27 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { ReadableStream as WebReadableStream } from 'stream/web';
+import {
+  TextDecoder as NodeTextDecoder,
+  TextEncoder as NodeTextEncoder,
+} from 'util';
 
 import { getSearchHistory, subscribeToDataUpdates } from '@/lib/db.client';
 
 import SearchPage from '@/app/search/page';
+
+if (typeof global.ReadableStream === 'undefined') {
+  (
+    global as unknown as { ReadableStream: typeof WebReadableStream }
+  ).ReadableStream = WebReadableStream;
+}
+if (typeof global.TextEncoder === 'undefined') {
+  (global as unknown as { TextEncoder: typeof NodeTextEncoder }).TextEncoder =
+    NodeTextEncoder;
+}
+if (typeof global.TextDecoder === 'undefined') {
+  (global as unknown as { TextDecoder: typeof NodeTextDecoder }).TextDecoder =
+    NodeTextDecoder;
+}
 
 const push = jest.fn();
 const replace = jest.fn();
@@ -143,7 +162,9 @@ jest.mock('@/components/VideoCard', () => {
     const title = props.title || props.items?.[0]?.title || 'Video Card';
     return (
       <div data-testid='video-card' data-tv-mode={props.tvMode}>
-        <span>{title}</span>
+        <button type='button' data-tv-focus-key={`card:${title}`}>
+          {title}
+        </button>
         {props.typeName ? <span>{props.typeName}</span> : null}
         {props.year ? <span>{props.year}</span> : null}
         {props.statusText ? <span>{props.statusText}</span> : null}
@@ -333,7 +354,7 @@ describe('SearchPage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('passes AbortSignal to search fetch', async () => {
+  it('passes AbortSignal and tiered cold-start params to search fetch', async () => {
     mockSearchParams = new URLSearchParams('q=test');
     const fetchMock = jest.fn().mockResolvedValue({
       ok: true,
@@ -346,8 +367,13 @@ describe('SearchPage', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining('/api/search?q=test'),
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
+      expect.stringContaining(
+        '/api/search/tiered?q=test&tier=1&v=2&limit=5&deadlineMs=2000'
+      ),
+      expect.objectContaining({
+        cache: 'no-store',
+        signal: expect.any(AbortSignal),
+      })
     );
   });
 
@@ -714,5 +740,426 @@ describe('SearchPage', () => {
       '/search?q=%E4%B8%8D%E5%AD%98%E5%9C%A8%E7%9A%84%E7%89%87%E5%90%8D&mode=ai',
       { scroll: false }
     );
+  });
+
+  it('renders Tier-1 results immediately with streaming indicator, locks order on better Tier-2 arrivals, and reorders on 刷新排序 click', async () => {
+    mockSearchParams = new URLSearchParams('q=三体');
+
+    const tier1Item = {
+      id: '10',
+      title: '三体解说',
+      poster: 'https://img.example/t1.jpg',
+      episodes: ['1'],
+      source: 's1',
+      source_name: '源1',
+      year: '2023',
+      type_name: '电影',
+    };
+    const tier2ExactMatch = {
+      id: '20',
+      title: '三体',
+      poster: 'https://img.example/t2.jpg',
+      episodes: Array.from({ length: 30 }, (_, i) => `ep-${i + 1}`),
+      source: 's2',
+      source_name: '源2',
+      year: '2023',
+      douban_id: 26647087,
+      type_name: '电视剧',
+    };
+
+    const encoder = new TextEncoder();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const tier2Stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('tier=1')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (): string => 'application/json; charset=utf-8' },
+          json: async () => ({
+            results: [tier1Item],
+            tier1SiteKeys: ['s1'],
+            remainingSiteKeys: ['s2'],
+            tier2ChunkSize: 15,
+            totalSites: 2,
+            timedOut: false,
+            cacheStatus: 'miss',
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (): string => 'application/x-ndjson; charset=utf-8' },
+        body: tier2Stream,
+      } as unknown as Response;
+    });
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = fetchMock;
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    // Tier-1 rendered immediately while Tier-2 is still streaming
+    expect(screen.getByText('三体解说')).toBeInTheDocument();
+    expect(screen.getByText('正在补充更多来源…')).toBeInTheDocument();
+    expect(screen.queryByText('未找到相关结果')).not.toBeInTheDocument();
+
+    // Stream Tier-2 batch with a higher-ranked exact match
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          `${JSON.stringify({
+            type: 'batch',
+            siteKeys: ['s2'],
+            results: [tier2ExactMatch],
+          })}\n`
+        )
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Strategy C locks Tier-1 item at index 0 (zero jumping) and offers 刷新排序
+    const cardsBeforeReorder = screen.getAllByTestId('video-card');
+    expect(cardsBeforeReorder).toHaveLength(2);
+    expect(cardsBeforeReorder[0]).toHaveTextContent('三体解说');
+    expect(cardsBeforeReorder[1]).toHaveTextContent('三体');
+    expect(screen.getByText('补充了 1 条更匹配结果')).toBeInTheDocument();
+
+    // Finish Tier-2 stream -> streaming pill disappears, reorder bar remains until clicked
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          `${JSON.stringify({
+            type: 'done',
+            completedSiteKeys: ['s2'],
+            totalResults: 1,
+          })}\n`
+        )
+      );
+      streamController.close();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('正在补充更多来源…')).not.toBeInTheDocument();
+    const refreshButton = screen.getByRole('button', { name: '刷新排序' });
+    expect(refreshButton).toHaveAttribute(
+      'data-tv-focus-key',
+      'search-refresh-order'
+    );
+
+    fireEvent.click(refreshButton);
+
+    const cardsAfterReorder = screen.getAllByTestId('video-card');
+    expect(cardsAfterReorder[0]).toHaveTextContent('三体');
+    expect(cardsAfterReorder[0]).not.toHaveTextContent('三体解说');
+    expect(cardsAfterReorder[1]).toHaveTextContent('三体解说');
+    expect(
+      screen.queryByRole('button', { name: '刷新排序' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not flash empty state while Tier-2 is still streaming after an empty Tier-1', async () => {
+    mockSearchParams = new URLSearchParams('q=冷门剧');
+
+    let resolveTier2!: (value: Response) => void;
+    const fetchMock = jest.fn((input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url.includes('tier=1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: (): string => 'application/json' },
+          json: async () => ({
+            results: [],
+            tier1SiteKeys: ['s1'],
+            remainingSiteKeys: ['s2'],
+            tier2ChunkSize: 15,
+            totalSites: 2,
+            timedOut: true,
+            cacheStatus: 'miss',
+          }),
+        } as unknown as Response);
+      }
+      return new Promise<Response>((resolve) => {
+        resolveTier2 = resolve;
+      });
+    });
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = fetchMock;
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    // Tier-1 returned 0 results but Tier-2 is still in-flight -> MUST NOT flash empty state
+    expect(screen.queryByText('未找到相关结果')).not.toBeInTheDocument();
+
+    // Complete Tier-2 with 0 results -> NOW empty state appears
+    await act(async () => {
+      resolveTier2({
+        ok: true,
+        status: 200,
+        headers: { get: (): string => 'application/json' },
+        text: async () =>
+          JSON.stringify({
+            results: [],
+            completedSiteKeys: ['s2'],
+            totalResults: 0,
+          }),
+      } as unknown as Response);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('未找到相关结果')).toBeInTheDocument();
+  });
+
+  it('aborts active Tier-2 stream on query switch so late batches never leak into the new query', async () => {
+    mockSearchParams = new URLSearchParams('q=旧片');
+
+    let oldTier2Signal: AbortSignal | undefined;
+    let resolveOldTier2!: (value: Response) => void;
+
+    const fetchMock = jest.fn(
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        if (
+          url.includes(encodeURIComponent('旧片')) &&
+          url.includes('tier=1')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: (): string => 'application/json' },
+            json: async () => ({
+              results: [
+                {
+                  id: 'old-1',
+                  title: '旧片第一批',
+                  poster: '',
+                  episodes: ['1'],
+                  source: 's1',
+                  source_name: '源1',
+                  year: '2024',
+                },
+              ],
+              tier1SiteKeys: ['s1'],
+              remainingSiteKeys: ['s2'],
+              tier2ChunkSize: 15,
+              totalSites: 2,
+              timedOut: false,
+              cacheStatus: 'miss',
+            }),
+          } as unknown as Response);
+        }
+        if (
+          url.includes(encodeURIComponent('旧片')) &&
+          url.includes('tier=2')
+        ) {
+          oldTier2Signal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolveOldTier2 = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: (): string => 'application/json' },
+          json: async () => ({
+            results: [
+              {
+                id: 'new-1',
+                title: '新片结果',
+                poster: '',
+                episodes: ['1'],
+                source: 's1',
+                source_name: '源1',
+                year: '2025',
+              },
+            ],
+            tier1SiteKeys: ['s1'],
+            remainingSiteKeys: [],
+            tier2ChunkSize: 15,
+            totalSites: 1,
+            timedOut: false,
+            cacheStatus: 'miss',
+          }),
+        } as unknown as Response);
+      }
+    );
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = fetchMock;
+
+    const view = render(<SearchPage />);
+    await act(async () => undefined);
+
+    expect(screen.getByText('旧片第一批')).toBeInTheDocument();
+    expect(oldTier2Signal?.aborted).toBe(false);
+
+    // Switch query while old Tier-2 stream is in-flight
+    mockSearchParams = new URLSearchParams('q=新片');
+    await act(async () => {
+      view.rerender(<SearchPage />);
+    });
+
+    expect(oldTier2Signal?.aborted).toBe(true);
+    expect(screen.getByText('新片结果')).toBeInTheDocument();
+
+    // Even if the old Tier-2 promise resolves late, its results must never leak
+    await act(async () => {
+      resolveOldTier2({
+        ok: true,
+        status: 200,
+        headers: { get: (): string => 'application/json' },
+        text: async () =>
+          JSON.stringify({
+            results: [
+              {
+                id: 'old-late',
+                title: '旧片延迟泄漏',
+                poster: '',
+                episodes: ['1'],
+                source: 's2',
+                source_name: '源2',
+                year: '2024',
+              },
+            ],
+            completedSiteKeys: ['s2'],
+            totalResults: 1,
+          }),
+      } as unknown as Response);
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('旧片延迟泄漏')).not.toBeInTheDocument();
+    expect(screen.queryByText('旧片第一批')).not.toBeInTheDocument();
+    expect(screen.getByText('新片结果')).toBeInTheDocument();
+  });
+
+  it('gracefully falls back to legacy /api/search when /api/search/tiered returns 404', async () => {
+    mockSearchParams = new URLSearchParams('q=庆余年');
+
+    const fetchMock = jest.fn(
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const url = String(input);
+        if (url.includes('/api/search/tiered')) {
+          return {
+            ok: false,
+            status: 404,
+            json: async () => ({ error: 'Not Found' }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ results: sampleResults }),
+        } as unknown as Response;
+      }
+    );
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = fetchMock;
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining(
+        '/api/search/tiered?q=%E5%BA%86%E4%BD%99%E5%B9%B4&tier=1'
+      ),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/search?q=%E5%BA%86%E4%BD%99%E5%B9%B4'),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(screen.getByText('电影甲')).toBeInTheDocument();
+    expect(screen.getByText('剧集乙')).toBeInTheDocument();
+    expect(screen.getByText('综艺丙')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('preserves TV focus by moving focus to the first reordered card when clicking 刷新排序 in TV mode', async () => {
+    mockSearchParams = new URLSearchParams('tv=1&q=三体');
+
+    const tier1Item = {
+      id: '10',
+      title: '三体解说',
+      poster: 'https://img.example/t1.jpg',
+      episodes: ['1'],
+      source: 's1',
+      source_name: '源1',
+      year: '2023',
+      type_name: '电影',
+    };
+    const tier2ExactMatch = {
+      id: '20',
+      title: '三体',
+      poster: 'https://img.example/t2.jpg',
+      episodes: Array.from({ length: 30 }, (_, i) => `ep-${i + 1}`),
+      source: 's2',
+      source_name: '源2',
+      year: '2023',
+      douban_id: 26647087,
+      type_name: '电视剧',
+    };
+
+    const fetchMock = jest.fn(
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const url = String(input);
+        if (url.includes('tier=1')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: (): string => 'application/json' },
+            json: async () => ({
+              results: [tier1Item],
+              tier1SiteKeys: ['s1'],
+              remainingSiteKeys: ['s2'],
+              tier2ChunkSize: 15,
+              totalSites: 2,
+              timedOut: false,
+              cacheStatus: 'miss',
+            }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (): string => 'application/json' },
+          text: async () =>
+            JSON.stringify({
+              results: [tier2ExactMatch],
+              completedSiteKeys: ['s2'],
+              totalResults: 1,
+            }),
+        } as unknown as Response;
+      }
+    );
+    (global as typeof globalThis & { fetch: jest.Mock }).fetch = fetchMock;
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    const refreshButton = await screen.findByRole('button', {
+      name: '刷新排序',
+    });
+    refreshButton.focus();
+    expect(document.activeElement).toBe(refreshButton);
+
+    fireEvent.click(refreshButton);
+
+    const firstCardButton = screen.getByRole('button', { name: '三体' });
+    expect(document.activeElement).toBe(firstCardButton);
   });
 });
