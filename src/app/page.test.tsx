@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -9,6 +10,11 @@ import Swal from 'sweetalert2';
 
 import * as dbClient from '@/lib/db.client';
 import { getDoubanCategories } from '@/lib/douban.client';
+import { FAVORITE_UPDATE_BASELINES_STORAGE_KEY } from '@/lib/favorite-updates';
+import {
+  buildWatchProgressContentKey,
+  buildWatchProgressStorageKey,
+} from '@/lib/watch-progress';
 
 import HomePage from '@/app/page';
 
@@ -109,12 +115,22 @@ jest.mock('@/components/VideoCard', () => ({
     showFavoriteAction,
     type,
     typeName,
+    episodes,
+    currentEpisode,
+    updateBadgeText,
+    updateBadgeLabel,
+    onBeforeNavigate,
   }: {
     title: string;
     tvMode?: boolean;
     showFavoriteAction?: boolean;
     type?: string;
     typeName?: string;
+    episodes?: number;
+    currentEpisode?: number;
+    updateBadgeText?: string;
+    updateBadgeLabel?: string;
+    onBeforeNavigate?: () => void;
   }) => (
     <div>
       <div
@@ -122,9 +138,18 @@ jest.mock('@/components/VideoCard', () => ({
         data-show-favorite-action={showFavoriteAction}
         data-type={type}
         data-type-name={typeName}
+        data-episodes={episodes}
+        data-current-episode={currentEpisode}
+        data-update-badge={updateBadgeText}
+        onClick={onBeforeNavigate}
       >
         {title}
       </div>
+      {updateBadgeText ? (
+        <span data-favorite-update-badge='true' aria-label={updateBadgeLabel}>
+          {updateBadgeText}
+        </span>
+      ) : null}
       {typeName ? <span>{typeName}</span> : null}
     </div>
   ),
@@ -132,11 +157,22 @@ jest.mock('@/components/VideoCard', () => ({
 
 describe('Home page composition', () => {
   beforeEach(() => {
+    localStorage.clear();
     mockSearchParams = new URLSearchParams();
     push.mockReset();
     replace.mockReset();
     jest.mocked(dbClient.clearAllFavorites).mockReset();
+    jest.mocked(dbClient.getAllPlayRecords).mockReset();
+    jest.mocked(dbClient.getAllPlayRecords).mockResolvedValue({});
+    jest.mocked(dbClient.subscribeToDataUpdates).mockReset();
+    jest
+      .mocked(dbClient.subscribeToDataUpdates)
+      .mockImplementation(() => jest.fn());
     jest.mocked(Swal.fire).mockReset();
+  });
+
+  afterEach(() => {
+    delete (global as { fetch?: typeof fetch }).fetch;
   });
 
   it('leads with the personalized hero, then Continue Watching, then the catalog', async () => {
@@ -436,5 +472,142 @@ describe('Home page composition', () => {
     fireEvent.click(screen.getByRole('button', { name: '显示更多收藏' }));
     expect(screen.getByText('电影25')).toBeInTheDocument();
     expect(screen.getByText('电影26')).toBeInTheDocument();
+  });
+
+  it('matches cross-source wp: play records, updates badges progressively, ignores regressions, and clears unwatched badges on click', async () => {
+    mockSearchParams = new URLSearchParams('tab=favorites');
+    const watchedContentKey = buildWatchProgressContentKey({
+      title: '庆余年',
+      year: '2024',
+    });
+
+    // Seed baseline for the unwatched show so an episode increase surfaces a badge.
+    localStorage.setItem(
+      FAVORITE_UPDATE_BASELINES_STORAGE_KEY,
+      JSON.stringify({ 'source-a+unwatched': 10 })
+    );
+
+    jest.mocked(dbClient.getAllFavorites).mockResolvedValueOnce({
+      'source-a+watched': {
+        title: '庆余年',
+        source_name: '测试源',
+        year: '2024',
+        cover: '',
+        total_episodes: 12,
+        save_time: 3,
+      },
+      'source-a+unwatched': {
+        title: '未看追更剧',
+        source_name: '测试源',
+        year: '2025',
+        cover: '',
+        total_episodes: 10,
+        save_time: 2,
+      },
+      'source-a+regressed': {
+        title: '回退保护剧',
+        source_name: '测试源',
+        year: '2025',
+        cover: '',
+        total_episodes: 12,
+        save_time: 1,
+      },
+    });
+
+    jest.mocked(dbClient.getAllPlayRecords).mockResolvedValueOnce({
+      [buildWatchProgressStorageKey(watchedContentKey, 11)]: {
+        title: '庆余年',
+        source_name: '另一源',
+        year: '2024',
+        cover: '',
+        index: 12,
+        total_episodes: 12,
+        play_time: 500,
+        total_time: 2400,
+        save_time: 100,
+      },
+    });
+
+    const listenerRef: {
+      current: ((records: Record<string, dbClient.PlayRecord>) => void) | null;
+    } = { current: null };
+    jest
+      .mocked(dbClient.subscribeToDataUpdates)
+      .mockImplementation((eventType, callback) => {
+        if (eventType === 'playRecordsUpdated') {
+          listenerRef.current = callback as (
+            records: Record<string, dbClient.PlayRecord>
+          ) => void;
+        }
+        return jest.fn();
+      });
+
+    (global as { fetch?: typeof fetch }).fetch = jest.fn(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('id=watched')) {
+          return {
+            ok: true,
+            json: async () => ({ episodes: new Array(14).fill('ep') }),
+          } as Response;
+        }
+        if (url.includes('id=unwatched')) {
+          return {
+            ok: true,
+            json: async () => ({ episodes: new Array(13).fill('ep') }),
+          } as Response;
+        }
+        if (url.includes('id=regressed')) {
+          return {
+            ok: true,
+            json: async () => ({ episodes: new Array(8).fill('ep') }),
+          } as Response;
+        }
+        return { ok: false, json: async () => ({}) } as Response;
+      }
+    ) as unknown as typeof fetch;
+
+    render(<HomePage />);
+
+    // Cross-source wp: play record sets currentEpisode=12 immediately.
+    const watchedCard = await screen.findByText('庆余年');
+    expect(watchedCard).toHaveAttribute('data-current-episode', '12');
+
+    // Progressive refresh surfaces badges for both watched and unwatched series.
+    await waitFor(() => {
+      expect(screen.getByText('新 +2 集')).toBeInTheDocument();
+      expect(screen.getByText('更新至 13 集')).toBeInTheDocument();
+    });
+
+    // Regression response (8 < 12) does not lower episodes or show a false badge.
+    const regressedCard = screen.getByText('回退保护剧');
+    expect(regressedCard).toHaveAttribute('data-episodes', '12');
+    expect(regressedCard).not.toHaveAttribute('data-update-badge');
+
+    // Clicking an unwatched updated favorite marks it seen and clears its badge.
+    fireEvent.click(screen.getByText('未看追更剧'));
+    expect(screen.queryByText('更新至 13 集')).not.toBeInTheDocument();
+
+    // playRecordsUpdated catching up to ep 14 clears the watched badge automatically.
+    await waitFor(() => expect(listenerRef.current).not.toBeNull());
+    act(() => {
+      listenerRef.current?.({
+        [buildWatchProgressStorageKey(watchedContentKey, 13)]: {
+          title: '庆余年',
+          source_name: '另一源',
+          year: '2024',
+          cover: '',
+          index: 14,
+          total_episodes: 14,
+          play_time: 500,
+          total_time: 2400,
+          save_time: 200,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('新 +2 集')).not.toBeInTheDocument();
+    });
   });
 });

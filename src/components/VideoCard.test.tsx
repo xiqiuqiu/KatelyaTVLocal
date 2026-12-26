@@ -492,4 +492,55 @@ describe('VideoCard favorites store integration', () => {
 
     expect(heart.className).toContain('ui-critical');
   });
+
+  it('renders favorite update badge with accessible label and invokes onBeforeNavigate before navigating', () => {
+    const onBeforeNavigate = jest.fn();
+
+    render(
+      <VideoCard
+        id='1'
+        source='source-a'
+        title='追更剧集'
+        poster='https://example.com/poster.jpg'
+        from='favorite'
+        episodes={14}
+        currentEpisode={12}
+        updateBadgeText='新 +2 集'
+        updateBadgeLabel='有 2 集未看，更新至第 14 集'
+        onBeforeNavigate={onBeforeNavigate}
+      />
+    );
+
+    const badge = screen.getByText('新 +2 集');
+    expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(badge).toHaveAttribute('aria-label', '有 2 集未看，更新至第 14 集');
+    expect(badge).toHaveAttribute('title', '有 2 集未看，更新至第 14 集');
+    expect(screen.getByText('第 12 集')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '打开 追更剧集 海报' }));
+
+    expect(onBeforeNavigate).toHaveBeenCalledTimes(1);
+    expect(mockPlaybackPreparationStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps update badge non-overlapping when favorite management actions are visible', () => {
+    render(
+      <VideoCard
+        id='1'
+        source='source-a'
+        title='管理中的收藏'
+        poster='https://example.com/poster.jpg'
+        from='favorite'
+        episodes={16}
+        showFavoriteAction={true}
+        updateBadgeText='更新至 16 集'
+      />
+    );
+
+    const badge = screen.getByText('更新至 16 集');
+    expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(
+      screen.getByRole('button', { name: '切换收藏' })
+    ).toBeInTheDocument();
+  });
 });

@@ -16,12 +16,20 @@ import {
 // 客户端收藏 API
 import {
   type Favorite,
+  type PlayRecord,
   clearAllFavorites,
   getAllFavorites,
   getAllPlayRecords,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { getDoubanCategories } from '@/lib/douban.client';
+import {
+  type FavoriteUpdateBadge,
+  computeFavoriteUpdateBadge,
+  markFavoriteUpdateSeen,
+  refreshFavoriteEpisodes,
+  resolveFavoriteWatchSummary,
+} from '@/lib/favorite-updates';
 import { buildHomeRecommendations } from '@/lib/home-recommendations';
 import { buildTopRated } from '@/lib/top-rated';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
@@ -147,18 +155,67 @@ function HomePosterSection({
 }
 
 type FavoriteItem = {
+  favKey: string;
   id: string;
   source: string;
   title: string;
   poster: string;
   episodes: number;
+  storedEpisodes: number;
   year?: string;
   source_name: string;
   currentEpisode?: number;
+  maxWatchedEpisode: number;
   search_title?: string;
+  updateBadge?: FavoriteUpdateBadge | null;
 };
 
 const FAVORITES_PAGE_SIZE = 24;
+
+function buildFavoriteItems(
+  allFavorites: Record<string, Favorite>,
+  allPlayRecords: Record<string, PlayRecord>,
+  fetchedEpisodes: Record<string, number>
+): FavoriteItem[] {
+  return Object.entries(allFavorites)
+    .sort(([, a], [, b]) => b.save_time - a.save_time)
+    .map(([favKey, fav]) => {
+      const plusIndex = favKey.indexOf('+');
+      const source = plusIndex >= 0 ? favKey.slice(0, plusIndex) : '';
+      const id = plusIndex >= 0 ? favKey.slice(plusIndex + 1) : favKey;
+
+      const watchSummary = resolveFavoriteWatchSummary(
+        favKey,
+        fav,
+        allPlayRecords
+      );
+      const fetched = fetchedEpisodes[favKey] ?? 0;
+      const storedEpisodes = fav.total_episodes || 0;
+      const effectiveEpisodes = Math.max(storedEpisodes, fetched);
+      const updateBadge = computeFavoriteUpdateBadge({
+        favKey,
+        fav,
+        maxWatchedEpisode: watchSummary.maxWatchedEpisode,
+        fetchedEpisodes: fetched,
+      });
+
+      return {
+        favKey,
+        id,
+        source,
+        title: fav.title,
+        year: fav.year,
+        poster: fav.cover,
+        episodes: effectiveEpisodes,
+        storedEpisodes,
+        source_name: fav.source_name,
+        currentEpisode: watchSummary.latestEpisode,
+        maxWatchedEpisode: watchSummary.maxWatchedEpisode,
+        search_title: fav?.search_title,
+        updateBadge,
+      };
+    });
+}
 
 function parseFavoriteCategory(value: string | null): 'all' | 'movie' | 'tv' {
   if (value === 'movie' || value === 'tv') return value;
@@ -174,8 +231,10 @@ function HomeFavorites({
   favoritesLoading,
   filteredFavorites,
   managingFavorites,
+  onClearFavorites,
+  onFavoriteCardOpen,
   onFavoriteCategoryChange,
-  setFavoriteItems,
+  onFetchedEpisodes,
   setFavoritesAttempt,
   setManagingFavorites,
   tvMode,
@@ -188,8 +247,10 @@ function HomeFavorites({
   favoritesLoading: boolean;
   filteredFavorites: FavoriteItem[];
   managingFavorites: boolean;
+  onClearFavorites: () => void;
+  onFavoriteCardOpen: (item: FavoriteItem) => void;
   onFavoriteCategoryChange: (value: 'all' | 'movie' | 'tv') => void;
-  setFavoriteItems: (items: FavoriteItem[]) => void;
+  onFetchedEpisodes: (favKey: string, totalEpisodes: number) => void;
   setFavoritesAttempt: (value: number) => void;
   setManagingFavorites: (value: boolean) => void;
   tvMode: boolean;
@@ -197,13 +258,74 @@ function HomeFavorites({
   const [visibleCount, setVisibleCount] = useState(FAVORITES_PAGE_SIZE);
   const listContainerRef = useRef<HTMLElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const refreshedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setVisibleCount(FAVORITES_PAGE_SIZE);
   }, [favoriteCategory]);
 
+  useEffect(() => {
+    refreshedKeysRef.current.clear();
+  }, [favoritesAttempt]);
+
   const visibleFavorites = filteredFavorites.slice(0, visibleCount);
   const hasMoreFavorites = filteredFavorites.length > visibleCount;
+
+  const visibleRefreshTargets = useMemo(() => {
+    if (favoritesLoading || favoritesError) {
+      return [];
+    }
+    return visibleFavorites
+      .filter((item) => item.episodes > 1 && item.source && item.id)
+      .map((item) => ({
+        favKey: item.favKey,
+        source: item.source,
+        id: item.id,
+        episodes: item.episodes,
+      }));
+  }, [favoritesError, favoritesLoading, visibleFavorites]);
+
+  const visibleRefreshKey = visibleRefreshTargets
+    .map((item) => item.favKey)
+    .join('|');
+
+  useEffect(() => {
+    if (!visibleRefreshKey) {
+      return;
+    }
+
+    const targets = visibleRefreshTargets
+      .filter((item) => !refreshedKeysRef.current.has(item.favKey))
+      .slice(0, FAVORITES_PAGE_SIZE);
+
+    if (targets.length === 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+
+    void refreshFavoriteEpisodes(targets, {
+      signal: controller.signal,
+      onResult: (favKey, totalEpisodes) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        refreshedKeysRef.current.add(favKey);
+        onFetchedEpisodes(favKey, totalEpisodes);
+      },
+    }).then(() => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      targets.forEach((target) => {
+        refreshedKeysRef.current.add(target.favKey);
+      });
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [visibleRefreshKey, favoritesAttempt, onFetchedEpisodes]);
 
   useInfiniteLoadMore({
     enabled: !favoritesLoading && !favoritesError,
@@ -232,7 +354,7 @@ function HomeFavorites({
     });
     if (!result.isConfirmed) return;
     await clearAllFavorites();
-    setFavoriteItems([]);
+    onClearFavorites();
   };
 
   return (
@@ -294,14 +416,24 @@ function HomeFavorites({
                   <SkeletonPosterCard key={index} widths={['78%', '54%']} />
                 ))
               : visibleFavorites.map((item) => (
-                  <div key={item.id + item.source} className='w-full'>
+                  <div key={item.favKey} className='w-full'>
                     <VideoCard
-                      query={item.search_title}
-                      {...item}
+                      currentEpisode={item.currentEpisode}
+                      episodes={item.episodes}
                       from='favorite'
-                      tvMode={tvMode}
+                      id={item.id}
+                      onBeforeNavigate={() => onFavoriteCardOpen(item)}
+                      poster={item.poster}
+                      query={item.search_title}
                       showFavoriteAction={managingFavorites}
+                      source={item.source}
+                      source_name={item.source_name}
+                      title={item.title}
+                      tvMode={tvMode}
                       type={item.episodes > 1 ? 'tv' : ''}
+                      updateBadgeLabel={item.updateBadge?.ariaLabel}
+                      updateBadgeText={item.updateBadge?.badgeText}
+                      year={item.year}
                     />
                   </div>
                 ))}
@@ -479,6 +611,9 @@ function HomeClient() {
   const [favoritesLoading, setFavoritesLoading] = useState(true);
   const [favoritesError, setFavoritesError] = useState('');
   const [favoritesAttempt, setFavoritesAttempt] = useState(0);
+  const favoritesMapRef = useRef<Record<string, Favorite>>({});
+  const playRecordsMapRef = useRef<Record<string, PlayRecord>>({});
+  const fetchedEpisodesRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     setFavoriteCategory(categoryFromUrl);
@@ -545,67 +680,99 @@ function HomeClient() {
   }, []);
 
   // 处理收藏数据更新的函数
-  const updateFavoriteItems = async (
-    allFavorites: Record<string, Favorite>
-  ) => {
-    const allPlayRecords = await getAllPlayRecords();
+  const rebuildFavoriteItems = useCallback(() => {
+    setFavoriteItems(
+      buildFavoriteItems(
+        favoritesMapRef.current,
+        playRecordsMapRef.current,
+        fetchedEpisodesRef.current
+      )
+    );
+  }, []);
 
-    // 根据保存时间排序（从近到远）
-    const sorted = Object.entries(allFavorites)
-      .sort(([, a], [, b]) => b.save_time - a.save_time)
-      .map(([key, fav]) => {
-        const plusIndex = key.indexOf('+');
-        const source = key.slice(0, plusIndex);
-        const id = key.slice(plusIndex + 1);
+  const handleFetchedEpisodes = useCallback(
+    (favKey: string, totalEpisodes: number) => {
+      const previous = fetchedEpisodesRef.current[favKey] ?? 0;
+      const next = Math.max(previous, totalEpisodes);
+      if (next <= previous) {
+        return;
+      }
+      fetchedEpisodesRef.current[favKey] = next;
+      rebuildFavoriteItems();
+    },
+    [rebuildFavoriteItems]
+  );
 
-        // 查找对应的播放记录，获取当前集数
-        const playRecord = allPlayRecords[key];
-        const currentEpisode = playRecord?.index;
+  const handleFavoriteCardOpen = useCallback(
+    (item: FavoriteItem) => {
+      if (item.updateBadge?.kind !== 'updated') {
+        return;
+      }
+      markFavoriteUpdateSeen(item.favKey, item.updateBadge.latestEpisodes);
+      rebuildFavoriteItems();
+    },
+    [rebuildFavoriteItems]
+  );
 
-        return {
-          id,
-          source,
-          title: fav.title,
-          year: fav.year,
-          poster: fav.cover,
-          episodes: fav.total_episodes,
-          source_name: fav.source_name,
-          currentEpisode,
-          search_title: fav?.search_title,
-        } as FavoriteItem;
-      });
-    setFavoriteItems(sorted);
-  };
+  const handleClearFavorites = useCallback(() => {
+    favoritesMapRef.current = {};
+    fetchedEpisodesRef.current = {};
+    setFavoriteItems([]);
+  }, []);
 
   // 当切换到收藏夹时加载收藏数据
   useEffect(() => {
     if (activeTab !== 'favorites') return;
 
+    let cancelled = false;
+
     const loadFavorites = async () => {
       setFavoritesLoading(true);
       setFavoritesError('');
       try {
-        const allFavorites = await getAllFavorites();
-        await updateFavoriteItems(allFavorites);
+        const [allFavorites, allPlayRecords] = await Promise.all([
+          getAllFavorites(),
+          getAllPlayRecords().catch(() => ({})),
+        ]);
+        if (cancelled) return;
+        favoritesMapRef.current = allFavorites;
+        playRecordsMapRef.current = allPlayRecords;
+        rebuildFavoriteItems();
       } catch {
-        setFavoritesError('收藏加载失败，请重试。');
+        if (!cancelled) {
+          setFavoritesError('收藏加载失败，请重试。');
+        }
       } finally {
-        setFavoritesLoading(false);
+        if (!cancelled) {
+          setFavoritesLoading(false);
+        }
       }
     };
 
     loadFavorites();
 
-    // 监听收藏更新事件
-    const unsubscribe = subscribeToDataUpdates(
+    // 监听收藏和播放记录更新事件
+    const unsubscribeFavorites = subscribeToDataUpdates(
       'favoritesUpdated',
       (newFavorites: Record<string, Favorite>) => {
-        updateFavoriteItems(newFavorites);
+        favoritesMapRef.current = newFavorites;
+        rebuildFavoriteItems();
+      }
+    );
+    const unsubscribePlayRecords = subscribeToDataUpdates(
+      'playRecordsUpdated',
+      (newPlayRecords: Record<string, PlayRecord>) => {
+        playRecordsMapRef.current = newPlayRecords;
+        rebuildFavoriteItems();
       }
     );
 
-    return unsubscribe;
-  }, [activeTab, favoritesAttempt]);
+    return () => {
+      cancelled = true;
+      unsubscribeFavorites();
+      unsubscribePlayRecords();
+    };
+  }, [activeTab, favoritesAttempt, rebuildFavoriteItems]);
 
   const currentHeaderMeta =
     activeTab === 'favorites' ? homeTabMeta.favorites : homeTabMeta.home;
@@ -622,8 +789,10 @@ function HomeClient() {
           favoritesLoading={favoritesLoading}
           filteredFavorites={filteredFavorites}
           managingFavorites={managingFavorites}
+          onClearFavorites={handleClearFavorites}
+          onFavoriteCardOpen={handleFavoriteCardOpen}
           onFavoriteCategoryChange={handleFavoriteCategoryChange}
-          setFavoriteItems={setFavoriteItems}
+          onFetchedEpisodes={handleFetchedEpisodes}
           setFavoritesAttempt={setFavoritesAttempt}
           setManagingFavorites={setManagingFavorites}
           tvMode={tvMode}
