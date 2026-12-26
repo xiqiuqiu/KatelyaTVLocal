@@ -498,6 +498,7 @@ export async function GET(request: Request) {
     const partition = partitionSitesForTieredSearch(apiSites, siteScores, {
       tier1Limit: limit,
       tier2ChunkSize,
+      now: Date.now(),
     });
     const tier1SiteKeys = partition.tier1.map((site) => site.key);
     const baseRemainingSiteKeys = partition.tier2Chunks

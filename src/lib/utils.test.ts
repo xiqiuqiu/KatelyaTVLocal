@@ -100,11 +100,12 @@ describe('source status behavior', () => {
     ).toBeNull();
   });
 
-  it('restores source-specific successful playback memory with measured speed', () => {
+  it('restores source-specific successful playback memory with measured speed and browser quality', () => {
     rememberSourcePlaybackQuality('fast-2', 'media.example.com', {
       mode: 'direct',
       episodeUrl: 'https://media.example.com/20250508/demo/index.m3u8',
       startupTimeMs: 1200,
+      browserQuality: '1080p',
       browserSpeedLabel: '2.5 MB/s',
       confidence: 'high',
     });
@@ -115,8 +116,28 @@ describe('source status behavior', () => {
 
     expect(status?.kind).toBe('direct');
     expect(status?.fromMemory).toBe(true);
+    expect(status?.measured?.quality).toBe('1080p');
     expect(status?.measured?.loadSpeed).toBe('2.5 MB/s');
     expect(status?.reason).toBe('本机近期播放流畅');
+  });
+
+  it('preserves previous browserQuality on same-episode updates when omitted', () => {
+    const episodeUrl = 'https://media.example.com/20250508/demo/index.m3u8';
+    rememberSourcePlaybackQuality('fast-2', 'media.example.com', {
+      mode: 'direct',
+      episodeUrl,
+      browserQuality: '4K',
+      browserSpeedLabel: '4.0 MB/s',
+    });
+    rememberSourcePlaybackQuality('fast-2', 'media.example.com', {
+      mode: 'direct',
+      episodeUrl,
+      browserSpeedLabel: '4.2 MB/s',
+    });
+
+    const status = getRememberedSourceStatusForSource('fast-2', [episodeUrl]);
+    expect(status?.measured?.quality).toBe('4K');
+    expect(status?.measured?.loadSpeed).toBe('4.2 MB/s');
   });
 
   it('uses playback memory for another episode on the same CDN only as a ranking hint', () => {

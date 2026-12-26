@@ -1,3 +1,4 @@
+import { getVideoQualityLabel } from './hls-playback-policy';
 import {
   fetchWithValidatedRedirects,
   validateProxyTargetUrl,
@@ -15,6 +16,8 @@ const SOURCE_PROBE_NEGATIVE_TTL_SECONDS = 2 * 60;
 const SOURCE_PROBE_FETCH_TIMEOUT_MS = 5000;
 const SOURCE_PROBE_MAX_NESTED_REQUESTS = 3;
 const FIRST_SEGMENT_SAMPLE_BYTES = 256 * 1024;
+const MIN_EFFECTIVE_BITRATE_DURATION_SEC = 0.2;
+const MIN_HEADROOM_BITRATE_KBPS = 300;
 const PLAYLIST_CONTENT_TYPES = [
   'application/vnd.apple.mpegurl',
   'application/x-mpegurl',
@@ -25,12 +28,18 @@ const PLAYLIST_CONTENT_TYPES = [
 export interface SourceProbeMetrics extends SourceProbeResult {
   probeTimeMs?: number;
   cacheState?: 'hit' | 'miss';
+  qualityLabel?: string | null;
+  effectiveBitrateKbps?: number | null;
+  headroomRatio?: number;
 }
 
-interface HlsProbeMetrics {
+export interface HlsProbeMetrics {
+  resolutionWidth: number | null;
   resolutionHeight: number | null;
   firstSegmentLatencyMs: number | null;
   firstSegmentSpeedKbps: number | null;
+  effectiveBitrateKbps: number | null;
+  headroomRatio: number | null;
 }
 
 interface UpstreamProbeOptions extends SourceProbeOptions {
@@ -140,23 +149,129 @@ function isCorsAccessible(
   );
 }
 
+interface PlaylistTarget {
+  url: string;
+  resolutionWidth: number | null;
+  resolutionHeight: number | null;
+  segmentDurationSec: number | null;
+}
+
 function getFirstPlaylistTarget(
   content: string,
-  baseUrl: string
-): { url: string; resolutionHeight: number | null } | null {
-  let resolutionHeight = null;
+  baseUrl: string,
+  options?: { preferMidSegment?: boolean }
+): PlaylistTarget | null {
+  let resolutionWidth: number | null = null;
+  let resolutionHeight: number | null = null;
+  let pendingDurationSec: number | null = null;
+  let sawExtinfForNextUrl = false;
+  let isMasterPlaylist = false;
+  let firstTarget: PlaylistTarget | null = null;
+  const mediaSegments: Array<{ url: string; durationSec: number | null }> = [];
 
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
-    if (line.startsWith('#EXT-X-STREAM-INF:')) {
-      const resolution = line.match(/RESOLUTION=\d+x(\d+)/i);
-      resolutionHeight = resolution ? Number(resolution[1]) : null;
-    }
-    if (!line || line.startsWith('#')) {
+    if (!line) {
       continue;
     }
 
-    return { url: buildAbsoluteUrl(line, baseUrl), resolutionHeight };
+    if (line.startsWith('#EXT-X-STREAM-INF:')) {
+      isMasterPlaylist = true;
+      const resolution = line.match(/RESOLUTION=(\d+)x(\d+)/i);
+      if (resolution) {
+        const width = Number(resolution[1]);
+        const height = Number(resolution[2]);
+        resolutionWidth = Number.isFinite(width) && width > 0 ? width : null;
+        resolutionHeight =
+          Number.isFinite(height) && height > 0 ? height : null;
+      } else {
+        resolutionWidth = null;
+        resolutionHeight = null;
+      }
+      continue;
+    }
+
+    if (line.startsWith('#EXTINF:')) {
+      sawExtinfForNextUrl = true;
+      const match = line.match(/^#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)/i);
+      const parsed = match ? Number(match[1]) : NaN;
+      pendingDurationSec =
+        Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      continue;
+    }
+
+    if (line.startsWith('#')) {
+      continue;
+    }
+
+    const url = buildAbsoluteUrl(line, baseUrl);
+    if (!firstTarget) {
+      firstTarget = {
+        url,
+        resolutionWidth,
+        resolutionHeight,
+        segmentDurationSec: pendingDurationSec,
+      };
+      if (!options?.preferMidSegment || isMasterPlaylist) {
+        return firstTarget;
+      }
+    }
+
+    if (sawExtinfForNextUrl) {
+      mediaSegments.push({ url, durationSec: pendingDurationSec });
+    }
+    sawExtinfForNextUrl = false;
+    pendingDurationSec = null;
+  }
+
+  if (
+    options?.preferMidSegment &&
+    !isMasterPlaylist &&
+    mediaSegments.length >= 10
+  ) {
+    const idx = Math.min(30, Math.floor(mediaSegments.length * 0.15));
+    const chosen = mediaSegments[idx];
+    if (chosen) {
+      return {
+        url: chosen.url,
+        resolutionWidth: null,
+        resolutionHeight: null,
+        segmentDurationSec: chosen.durationSec,
+      };
+    }
+  }
+
+  return firstTarget;
+}
+
+function resolveSegmentTotalBytes(
+  response: Response,
+  bytesRead: number,
+  completedUnderCap: boolean
+): number | null {
+  const contentRange = response.headers.get('content-range');
+  if (contentRange) {
+    const match = contentRange.match(/bytes\s+\d+-\d+\/(\d+)/i);
+    const total = match ? Number(match[1]) : NaN;
+    if (Number.isFinite(total) && total > 0) {
+      return total;
+    }
+  }
+
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader) {
+    const parsed = Number(contentLengthHeader.trim());
+    if (
+      Number.isFinite(parsed) &&
+      parsed > 0 &&
+      (response.status !== 206 || parsed !== FIRST_SEGMENT_SAMPLE_BYTES)
+    ) {
+      return parsed;
+    }
+  }
+
+  if (completedUnderCap && bytesRead > 0) {
+    return bytesRead;
   }
 
   return null;
@@ -165,15 +280,20 @@ function getFirstPlaylistTarget(
 async function measureFirstSegment(
   response: Response,
   startedAt: number,
-  timeoutMs: number
+  timeoutMs: number,
+  segmentDurationSec: number | null
 ): Promise<Pick<
   HlsProbeMetrics,
-  'firstSegmentLatencyMs' | 'firstSegmentSpeedKbps'
+  | 'firstSegmentLatencyMs'
+  | 'firstSegmentSpeedKbps'
+  | 'effectiveBitrateKbps'
+  | 'headroomRatio'
 > | null> {
   const reader = response.body?.getReader();
   if (!reader) return null;
 
   let bytes = 0;
+  let completed = false;
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -182,14 +302,43 @@ async function measureFirstSegment(
   try {
     while (bytes < FIRST_SEGMENT_SAMPLE_BYTES) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        completed = true;
+        break;
+      }
       bytes += Math.min(value.byteLength, FIRST_SEGMENT_SAMPLE_BYTES - bytes);
     }
     if (timedOut || !bytes) return null;
     const elapsed = Math.max(1, Date.now() - startedAt);
+    const firstSegmentSpeedKbps = Number(((bytes / elapsed) * 8).toFixed(2));
+    const completedUnderCap = completed && bytes < FIRST_SEGMENT_SAMPLE_BYTES;
+    const totalBytes = resolveSegmentTotalBytes(
+      response,
+      bytes,
+      completedUnderCap
+    );
+    const effectiveBitrateKbps =
+      totalBytes !== null &&
+      segmentDurationSec !== null &&
+      Number.isFinite(segmentDurationSec) &&
+      segmentDurationSec > MIN_EFFECTIVE_BITRATE_DURATION_SEC
+        ? Number(((totalBytes * 8) / (segmentDurationSec * 1000)).toFixed(2))
+        : null;
+    const headroomRatio =
+      effectiveBitrateKbps !== null && effectiveBitrateKbps > 0
+        ? Number(
+            (
+              firstSegmentSpeedKbps /
+              Math.max(MIN_HEADROOM_BITRATE_KBPS, effectiveBitrateKbps)
+            ).toFixed(2)
+          )
+        : null;
+
     return {
       firstSegmentLatencyMs: elapsed,
-      firstSegmentSpeedKbps: Number(((bytes / elapsed) * 8).toFixed(2)),
+      firstSegmentSpeedKbps,
+      effectiveBitrateKbps,
+      headroomRatio,
     };
   } catch {
     return null;
@@ -200,7 +349,7 @@ async function measureFirstSegment(
 }
 
 async function probeNestedTarget(
-  target: NonNullable<ReturnType<typeof getFirstPlaylistTarget>>,
+  target: PlaylistTarget,
   rootUrl: string,
   origin: string,
   options?: UpstreamProbeOptions
@@ -208,13 +357,17 @@ async function probeNestedTarget(
   ok: boolean;
   status?: number;
   reason?: string;
+  resolutionWidth?: number | null;
+  resolutionHeight?: number | null;
   hlsMetrics?: HlsProbeMetrics;
   mediaReadyAt?: number;
 }> {
   const rootValidation = validateProxyTargetUrl(rootUrl);
   const visited = new Set(rootValidation.ok ? [rootValidation.url.href] : []);
   let currentUrl = target.url;
+  let resolutionWidth = target.resolutionWidth;
   let resolutionHeight = target.resolutionHeight;
+  let segmentDurationSec = target.segmentDurationSec;
 
   for (
     let requestCount = 0;
@@ -282,24 +435,35 @@ async function probeNestedTarget(
     if (!isPlaylistResponse(currentUrl, response.headers.get('content-type'))) {
       if (!options?.measureHls) {
         void response.body?.cancel().catch(() => undefined);
-        return { ok: true, status: response.status };
+        return {
+          ok: true,
+          status: response.status,
+          resolutionWidth,
+          resolutionHeight,
+        };
       }
       const mediaReadyAt = Date.now();
       const measurement = sampleSegment
         ? await measureFirstSegment(
             response,
             startedAt,
-            normalizeProbeTimeoutMs(options.timeoutMs)
+            normalizeProbeTimeoutMs(options.timeoutMs),
+            segmentDurationSec
           )
         : null;
       return {
         ok: true,
         status: response.status,
         mediaReadyAt,
+        resolutionWidth,
+        resolutionHeight,
         hlsMetrics: {
+          resolutionWidth,
           resolutionHeight,
           firstSegmentLatencyMs: measurement?.firstSegmentLatencyMs ?? null,
           firstSegmentSpeedKbps: measurement?.firstSegmentSpeedKbps ?? null,
+          effectiveBitrateKbps: measurement?.effectiveBitrateKbps ?? null,
+          headroomRatio: measurement?.headroomRatio ?? null,
         },
       };
     }
@@ -315,7 +479,8 @@ async function probeNestedTarget(
 
     const nextTarget = getFirstPlaylistTarget(
       await response.text(),
-      response.url || currentUrl
+      response.url || currentUrl,
+      { preferMidSegment: Boolean(options?.measureHls) }
     );
     if (!nextTarget) {
       return {
@@ -325,7 +490,9 @@ async function probeNestedTarget(
       };
     }
     currentUrl = nextTarget.url;
+    resolutionWidth = nextTarget.resolutionWidth ?? resolutionWidth;
     resolutionHeight = nextTarget.resolutionHeight ?? resolutionHeight;
+    segmentDurationSec = nextTarget.segmentDurationSec;
   }
 
   return {
@@ -434,7 +601,9 @@ export async function probeSourcePlaybackUpstream(
 
     const playlistContent = await upstreamResponse.text();
     const playlistUrl = upstreamResponse.url || targetUrl;
-    const nextTarget = getFirstPlaylistTarget(playlistContent, playlistUrl);
+    const nextTarget = getFirstPlaylistTarget(playlistContent, playlistUrl, {
+      preferMidSegment: Boolean(options?.measureHls),
+    });
 
     if (!nextTarget) {
       return {
@@ -463,13 +632,32 @@ export async function probeSourcePlaybackUpstream(
       };
     }
 
+    const qualityLabel =
+      nestedProbe.resolutionHeight != null
+        ? getVideoQualityLabel(
+            nestedProbe.resolutionHeight,
+            nestedProbe.resolutionWidth ?? undefined
+          )
+        : null;
+
     return {
       kind: 'direct',
       reason: '播放列表和首个媒体片段可访问',
       domain,
       upstreamStatus: upstreamResponse.status,
       probeTimeMs: (nestedProbe.mediaReadyAt ?? Date.now()) - startedAt,
-      ...(nestedProbe.hlsMetrics && { hlsMetrics: nestedProbe.hlsMetrics }),
+      ...(qualityLabel ? { qualityLabel } : {}),
+      ...(nestedProbe.hlsMetrics && {
+        hlsMetrics: nestedProbe.hlsMetrics,
+        ...(nestedProbe.hlsMetrics.effectiveBitrateKbps != null
+          ? {
+              effectiveBitrateKbps: nestedProbe.hlsMetrics.effectiveBitrateKbps,
+            }
+          : {}),
+        ...(nestedProbe.hlsMetrics.headroomRatio != null
+          ? { headroomRatio: nestedProbe.hlsMetrics.headroomRatio }
+          : {}),
+      }),
     };
   } catch (error) {
     return {

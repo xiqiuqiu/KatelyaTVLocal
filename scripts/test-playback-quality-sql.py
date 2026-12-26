@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "src/lib/playback-quality.server.ts").read_text()
 MIGRATION = (ROOT / "migrations/2026-10-26_playback_quality.sql").read_text()
 QOE_MIGRATION = (ROOT / "migrations/2026-11-19_playback_qoe.sql").read_text()
+QOE_STABILITY_MIGRATION = (ROOT / "migrations/2026-12-26_playback_qoe_source_stability.sql").read_text()
 NOW = int(datetime.datetime(2026, 10, 26, tzinfo=datetime.timezone.utc).timestamp() * 1000)
 DAY = "2026-10-26"
 
@@ -63,6 +64,7 @@ def database(path=":memory:"):
     db.executescript(MIGRATION)
     db.executescript(MIGRATION)
     db.executescript(QOE_MIGRATION)
+    db.executescript(QOE_STABILITY_MIGRATION)
     db.executescript((ROOT / "migrations/2026-11-20_home_banner_visits.sql").read_text())
     return db
 
@@ -102,9 +104,9 @@ def test_qoe_cohorts_and_retries():
     assert db.execute(counts, (DAY, 0, NOW, NOW)).fetchone()["starts"] == 1
     assert db.execute(counts, (DAY, 1, NOW, NOW)).fetchone()["starts"] == 1
 
-    def put(session, seq, test, uninterrupted, recovered, failed):
-        values = ("alice", session, 1, seq, test, uninterrupted, recovered, failed,
-                  DAY, NOW, "alice", DAY, 2000, "alice", session, 1)
+    def put(session, seq, test, uninterrupted, recovered, failed, source_key=None, attribution=None, visit=1):
+        values = ("alice", session, visit, seq, test, uninterrupted, recovered, failed,
+                  source_key, attribution, DAY, NOW, "alice", DAY, 2000, "alice", session, visit)
         return db.execute(sql("PLAYBACK_QOE_UPSERT_SQL"), values).fetchone()
 
     assert put("test", 1, 1, 0, 0, 0)
@@ -117,6 +119,26 @@ def test_qoe_cohorts_and_retries():
     qoe_counts = sql("PLAYBACK_QOE_COUNTS_SQL")
     assert tuple(db.execute(qoe_counts, (DAY, 0)).fetchone()) == (1, 1, 0, 1)
     assert tuple(db.execute(qoe_counts, (DAY, 1)).fetchone()) == (1, 0, 1, 1)
+
+    # Source key & monotonic attribution upgrades: NULL -> single -> source_fault / network_suspect
+    assert put("attr-fault", 1, 0, 0, 0, 0, source_key="src-a", attribution="single")
+    assert put("attr-fault", 2, 0, 0, 0, 1, source_key="src-b", attribution="source_fault") is None
+    assert put("attr-fault", 2, 0, 0, 0, 1, source_key="src-a", attribution="source_fault")
+    assert put("attr-fault", 3, 0, 0, 0, 1, source_key="src-a", attribution="single") is None
+    assert put("attr-fault", 3, 0, 0, 0, 1, source_key="src-a", attribution="network_suspect") is None
+    fault_row = db.execute(
+        "SELECT source_key, attribution, failed FROM playback_qoe WHERE session_id = 'attr-fault'"
+    ).fetchone()
+    assert tuple(fault_row) == ("src-a", "source_fault", 1)
+
+    assert put("attr-net", 1, 0, 0, 0, 0, source_key=None, attribution=None)
+    assert put("attr-net", 2, 0, 0, 0, 0, source_key="src-c", attribution="single")
+    assert put("attr-net", 3, 0, 0, 0, 1, source_key="src-c", attribution="network_suspect")
+    assert put("attr-net", 4, 0, 0, 0, 1, source_key="src-c", attribution="source_fault") is None
+    net_row = db.execute(
+        "SELECT source_key, attribution, failed FROM playback_qoe WHERE session_id = 'attr-net'"
+    ).fetchone()
+    assert tuple(net_row) == ("src-c", "network_suspect", 1)
     db.close()
 
 
@@ -142,10 +164,10 @@ def test_ranking_experiment():
     put("test", ranking, "media-error", test=True)
     put("legacy", "startup-budget-v1", "frame-ready", 500)
     db.execute(sql("PLAYBACK_QOE_UPSERT_SQL"),
-               ("alice", "fallback", 1, 1, 0, 0, 1, 1, DAY, NOW,
+               ("alice", "fallback", 1, 1, 0, 0, 1, 1, None, None, DAY, NOW,
                 "alice", DAY, 2000, "alice", "fallback", 1))
     db.execute(sql("PLAYBACK_QOE_UPSERT_SQL"),
-               ("alice", "fallback", 2, 1, 0, 1, 3, 0, DAY, NOW,
+               ("alice", "fallback", 2, 1, 0, 1, 3, 0, None, None, DAY, NOW,
                 "alice", DAY, 2000, "alice", "fallback", 2))
     query = sql("SOURCE_RANKING_EXPERIMENT_SQL")
     rows = {row["policyVersion"]: row for row in db.execute(query, (DAY, 0, control, ranking))}

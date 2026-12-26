@@ -1,3 +1,4 @@
+import { playbackQoeRecordSchema } from './playback-quality';
 import {
   cleanupPlaybackQuality,
   playbackQualityDayKey,
@@ -74,5 +75,91 @@ describe('playback quality storage', () => {
     );
     expect(statement.bind).toHaveBeenCalledWith(10 * 86_400_000);
     expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it('validates and persists optional sourceKey and attribution on playback_qoe rows', async () => {
+    const legacy = playbackQoeRecordSchema.parse({
+      rowKind: 'qoe',
+      sessionId: 'legacy-1',
+      testSession: false,
+      visit: 1,
+      seq: 1,
+      uninterrupted: true,
+      recovered: 0,
+      failed: 0,
+    });
+    const attributed = playbackQoeRecordSchema.parse({
+      rowKind: 'qoe',
+      sessionId: 'attr-1',
+      testSession: false,
+      visit: 1,
+      seq: 2,
+      uninterrupted: false,
+      recovered: 0,
+      failed: 1,
+      sourceKey: 'bfzy-123',
+      attribution: 'source_fault',
+    });
+    expect(
+      playbackQoeRecordSchema.safeParse({
+        ...attributed,
+        attribution: 'invalid_reason',
+      }).success
+    ).toBe(false);
+
+    const first = jest.fn().mockResolvedValue({ seq: 1 });
+    const statement = { bind: jest.fn().mockReturnThis(), first };
+    const db = { prepare: jest.fn(() => statement) };
+
+    const status = await savePlaybackQuality(
+      { DB: db },
+      'alice',
+      [legacy, attributed],
+      Date.parse('2026-12-26T00:00:00Z')
+    );
+
+    expect(status).toBe('saved');
+    expect(statement.bind).toHaveBeenNthCalledWith(
+      1,
+      'alice',
+      'legacy-1',
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      null,
+      null,
+      '2026-12-26',
+      Date.parse('2026-12-26T00:00:00Z'),
+      'alice',
+      '2026-12-26',
+      2000,
+      'alice',
+      'legacy-1',
+      1
+    );
+    expect(statement.bind).toHaveBeenNthCalledWith(
+      2,
+      'alice',
+      'attr-1',
+      1,
+      2,
+      0,
+      0,
+      0,
+      1,
+      'bfzy-123',
+      'source_fault',
+      '2026-12-26',
+      Date.parse('2026-12-26T00:00:00Z'),
+      'alice',
+      '2026-12-26',
+      2000,
+      'alice',
+      'attr-1',
+      1
+    );
   });
 });

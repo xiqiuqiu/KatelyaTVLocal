@@ -129,12 +129,16 @@ describe('source ranking read', () => {
       1710000400000
     );
 
-    expect(prepare).toHaveBeenCalledTimes(3);
+    expect(prepare).toHaveBeenCalledTimes(4);
     expect(prepare).toHaveBeenNthCalledWith(
       3,
       expect.stringMatching(
         /playback_mode = 'direct'\s+AND switched_to_proxy = 0/
       )
+    );
+    expect(prepare).toHaveBeenNthCalledWith(
+      4,
+      expect.stringContaining('FROM playback_qoe')
     );
     expect(prepare).toHaveBeenNthCalledWith(
       1,
@@ -185,8 +189,8 @@ describe('source ranking read', () => {
         speedKbps: 2450,
         updatedAt: 1710000300000,
         rankingSource: 'd1',
-        rankScore: 99.5,
-        rankScoreWithoutCron: 58,
+        rankScore: 107.5,
+        rankScoreWithoutCron: 66,
       },
     ]);
   });
@@ -424,10 +428,10 @@ describe('source ranking read', () => {
       1710000400000
     );
 
-    // All three queries must be issued before the first one resolves.
-    expect(prepare).toHaveBeenCalledTimes(3);
-    expect(all).toHaveBeenCalledTimes(3);
-    expect(resolvers).toHaveLength(3);
+    // All four queries must be issued before the first one resolves.
+    expect(prepare).toHaveBeenCalledTimes(4);
+    expect(all).toHaveBeenCalledTimes(4);
+    expect(resolvers).toHaveLength(4);
 
     resolvers[0]({
       results: [
@@ -445,12 +449,147 @@ describe('source ranking read', () => {
     });
     resolvers[1]({ results: [] });
     resolvers[2]({ results: [] });
+    resolvers[3]({ results: [] });
 
     await expect(pending).resolves.toEqual([
       expect.objectContaining({
         sourceKey: 'alpha',
         kind: 'direct',
         rankScore: 88,
+      }),
+    ]);
+  });
+
+  it('computes decayed attributed stabilityScore from playback_qoe, demotes chronic-stall sources, and scores browserQuality', async () => {
+    const now = 1710000400000;
+    const all = jest
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'stable-1080p',
+            playbackDomain: 'stable.example',
+            finalScore: 80,
+            stabilityScore: 72,
+            successRate: 100,
+            directRate: 100,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+          {
+            sourceKey: 'stalling-480p',
+            playbackDomain: 'stall.example',
+            finalScore: 80,
+            stabilityScore: 72,
+            successRate: 100,
+            directRate: 100,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'stable-1080p',
+            playbackDomain: 'stable.example',
+            startupSuccess: 1,
+            startupTimeMs: 3000,
+            browserQuality: '1080p',
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: null,
+            recordedAt: now - 500,
+          },
+          {
+            sourceKey: 'stalling-480p',
+            playbackDomain: 'stall.example',
+            startupSuccess: 1,
+            startupTimeMs: 3000,
+            browserQuality: '480p',
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: null,
+            recordedAt: now - 500,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        results: [
+          ...Array.from({ length: 4 }, () => ({
+            sourceKey: 'stable-1080p',
+            uninterrupted: 1,
+            recovered: 0,
+            failed: 0,
+            attribution: null,
+            receivedAt: now - 1000,
+          })),
+          ...Array.from({ length: 4 }, () => ({
+            sourceKey: 'stalling-480p',
+            uninterrupted: 0,
+            recovered: 0,
+            failed: 1,
+            attribution: 'source_fault',
+            receivedAt: now - 1000,
+          })),
+        ],
+      });
+    const prepare = jest.fn().mockReturnValue({ bind: () => ({ all }) });
+
+    const results = await readLatestSourceRanks(
+      { DB: { prepare } },
+      ['stable-1080p', 'stalling-480p'],
+      '24h',
+      now
+    );
+
+    const stable = results.find((r) => r.sourceKey === 'stable-1080p');
+    const stalling = results.find((r) => r.sourceKey === 'stalling-480p');
+    expect(stable?.stabilityScore).toBeCloseTo(86, 2);
+    expect(stalling?.stabilityScore).toBeCloseTo(36, 2);
+    expect(stable?.rankScore).toBeGreaterThan(
+      (stalling?.rankScore ?? Number.POSITIVE_INFINITY) + 20
+    );
+  });
+
+  it('gracefully falls back when playback_qoe lacks source_key/attribution columns', async () => {
+    const now = 1710000400000;
+    const all = jest
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'alpha',
+            playbackDomain: 'alpha.example',
+            finalScore: 82,
+            successRate: 95,
+            directRate: 95,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [] })
+      .mockRejectedValueOnce(new Error('no such column: source_key'));
+    const prepare = jest.fn().mockReturnValue({ bind: () => ({ all }) });
+
+    const results = await readLatestSourceRanks(
+      { DB: { prepare } },
+      ['alpha'],
+      '24h',
+      now
+    );
+
+    expect(results).toEqual([
+      expect.objectContaining({
+        sourceKey: 'alpha',
+        kind: 'direct',
+        rankScore: 82,
       }),
     ]);
   });

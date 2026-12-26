@@ -1,4 +1,5 @@
 import { createPlaybackQoeObserver } from './playback-qoe.client';
+import { playbackQoeRecordSchema } from './playback-quality';
 
 function setup(testSession = false) {
   const publish = jest.fn();
@@ -99,4 +100,152 @@ it('credits an attributed title once after five actual minutes across interrupti
   expect(watched).not.toHaveBeenCalled();
   play(101);
   expect(watched).toHaveBeenCalledTimes(1);
+});
+
+it('attributes troubled source A as source_fault when switched source B plays cleanly for 15s', () => {
+  const publish = jest.fn();
+  let position = 0;
+  const qoe = createPlaybackQoeObserver(publish, Date.now);
+  qoe.start({
+    sessionId: 'session-ab-fault',
+    testSession: false,
+    sourceKey: 'srcA-100',
+  });
+  const play = (seconds: number) => {
+    qoe.progress(position, 1);
+    for (let elapsed = 0; elapsed < seconds; elapsed++) {
+      jest.advanceTimersByTime(1000);
+      qoe.progress(++position, 1);
+    }
+  };
+
+  play(5);
+  qoe.interrupt();
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      visit: 1,
+      seq: 1,
+      uninterrupted: false,
+      sourceKey: 'srcA-100',
+      attribution: 'single',
+    }),
+    'qoe.interrupted'
+  );
+
+  // Switch to source B while A's recovery is unsettled -> settles A as failed on visit 1, starts visit 2
+  qoe.setSource('srcB-200');
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      visit: 1,
+      seq: 2,
+      failed: 1,
+      sourceKey: 'srcA-100',
+      attribution: 'single',
+    }),
+    'qoe.recovery-failed'
+  );
+
+  play(14);
+  expect(publish).toHaveBeenCalledTimes(2);
+  play(1);
+  expect(publish).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      visit: 1,
+      seq: 3,
+      uninterrupted: false,
+      failed: 1,
+      sourceKey: 'srcA-100',
+      attribution: 'source_fault',
+    }),
+    'qoe.attributed'
+  );
+
+  // All emitted records must pass strict schema validation.
+  for (const [record] of publish.mock.calls) {
+    expect(() => playbackQoeRecordSchema.parse(record)).not.toThrow();
+  }
+});
+
+it('attributes both source A and source B as network_suspect when B also interrupts', () => {
+  const publish = jest.fn();
+  let position = 0;
+  const qoe = createPlaybackQoeObserver(publish, Date.now);
+  qoe.start({
+    sessionId: 'session-ab-net',
+    testSession: false,
+    sourceKey: 'srcA-100',
+  });
+  const play = (seconds: number) => {
+    qoe.progress(position, 1);
+    for (let elapsed = 0; elapsed < seconds; elapsed++) {
+      jest.advanceTimersByTime(1000);
+      qoe.progress(++position, 1);
+    }
+  };
+
+  play(5);
+  qoe.interrupt();
+  qoe.setSource('srcB-200');
+  play(4);
+  qoe.interrupt();
+
+  expect(publish).toHaveBeenNthCalledWith(
+    3,
+    expect.objectContaining({
+      visit: 1,
+      seq: 3,
+      sourceKey: 'srcA-100',
+      attribution: 'network_suspect',
+    }),
+    'qoe.attributed'
+  );
+  expect(publish).toHaveBeenNthCalledWith(
+    4,
+    expect.objectContaining({
+      visit: 2,
+      seq: 1,
+      uninterrupted: false,
+      sourceKey: 'srcB-200',
+      attribution: 'network_suspect',
+    }),
+    'qoe.interrupted'
+  );
+  for (const [record] of publish.mock.calls) {
+    expect(() => playbackQoeRecordSchema.parse(record)).not.toThrow();
+  }
+});
+
+it('clears prior troubled attribution on nextEpisode and ignores healthy switches', () => {
+  const publish = jest.fn();
+  let position = 0;
+  const qoe = createPlaybackQoeObserver(publish, Date.now);
+  qoe.start({
+    sessionId: 'session-ep',
+    testSession: false,
+    sourceKey: 'srcA-100',
+  });
+  const play = (seconds: number) => {
+    qoe.progress(position, 1);
+    for (let elapsed = 0; elapsed < seconds; elapsed++) {
+      jest.advanceTimersByTime(1000);
+      qoe.progress(++position, 1);
+    }
+  };
+
+  // Switch away from healthy source A -> no attribution emitted on B play
+  play(5);
+  qoe.setSource('srcB-200');
+  play(20);
+  expect(publish).not.toHaveBeenCalled();
+
+  // Interrupt on episode 1, then move to episode 2 -> no cross-episode attribution
+  qoe.interrupt();
+  const countAfterInterrupt = publish.mock.calls.length;
+  qoe.nextEpisode('srcC-300');
+  play(20);
+  expect(
+    publish.mock.calls
+      .slice(countAfterInterrupt)
+      .some(([, event]) => event === 'qoe.attributed')
+  ).toBe(false);
 });

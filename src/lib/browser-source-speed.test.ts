@@ -12,6 +12,8 @@ const mockDestroy = jest.fn();
 const mockStopLoad = jest.fn();
 let mockFetchSetup: HlsConfig['fetchSetup'];
 let mockVideo: HTMLVideoElement;
+let mockVideoWidth = 1920;
+let mockVideoHeight = 720;
 
 jest.mock('hls.js', () => ({
   __esModule: true,
@@ -40,8 +42,8 @@ jest.mock('hls.js', () => ({
 
     attachMedia(video: HTMLVideoElement) {
       mockVideo = video;
-      Object.defineProperty(video, 'videoWidth', { value: 1920 });
-      Object.defineProperty(video, 'videoHeight', { value: 720 });
+      Object.defineProperty(video, 'videoWidth', { value: mockVideoWidth });
+      Object.defineProperty(video, 'videoHeight', { value: mockVideoHeight });
     }
   },
 }));
@@ -77,6 +79,8 @@ beforeEach(() => {
   mockDestroy.mockClear();
   mockStopLoad.mockClear();
   request.mockClear();
+  mockVideoWidth = 1920;
+  mockVideoHeight = 720;
   Object.defineProperty(globalThis, 'Request', {
     configurable: true,
     value: request,
@@ -107,7 +111,7 @@ it('measures two complete network samples using dedicated no-cache requests when
     priority: 'low',
   });
   await expect(measurement).resolves.toMatchObject({
-    quality: '720p',
+    quality: '1080p',
     loadSpeed: '976.6 KB/s',
     speedSource: 'browser',
     playbackBitrateBps: 4_000_000,
@@ -134,7 +138,7 @@ it('completes early on 1 valid fragment >= 48 KiB and calls stopLoad before meta
 
   mockVideo.dispatchEvent(new Event('loadedmetadata'));
   await expect(measurement).resolves.toMatchObject({
-    quality: '720p',
+    quality: '1080p',
     speedSource: 'browser',
   });
   expect(mockDestroy).toHaveBeenCalledTimes(1);
@@ -147,7 +151,7 @@ it('returns playable metadata without a speed when there is only one small valid
   jest.advanceTimersByTime(1800);
 
   await expect(measurement).resolves.toMatchObject({
-    quality: '720p',
+    quality: '1080p',
     loadSpeed: '速度未测得',
     speedSource: 'none',
     browserSpeedUnmeasured: true,
@@ -323,12 +327,34 @@ it('keeps a completed two-segment sample even if mobile timer jitter lands sligh
     loadFragment(1, 40_000, 400);
     await expect(measurement).resolves.toMatchObject({
       speedSource: 'browser',
-      quality: '720p',
+      quality: '1080p',
     });
   } finally {
     nowSpy.mockRestore();
   }
 });
+
+it.each([
+  [3840, 1608, '4K'],
+  [1920, 816, '1080p'],
+  [1280, 536, '720p'],
+  [1280, 720, '720p'],
+])(
+  'classifies decoded %ix%i streams as %s via widescreen-aware quality labels',
+  async (width, height, expectedQuality) => {
+    mockVideoWidth = width;
+    mockVideoHeight = height;
+    const measurement = getVideoResolutionFromM3u8(stream, {
+      background: true,
+    });
+    loadFragment(0, 64 * 1024, 100);
+    mockVideo.dispatchEvent(new Event('loadedmetadata'));
+    await expect(measurement).resolves.toMatchObject({
+      quality: expectedQuality,
+      speedSource: 'browser',
+    });
+  }
+);
 
 it('attaches lightweight diagnostics to timeout errors for mobile probe triage', async () => {
   const measurement = getVideoResolutionFromM3u8(stream, {

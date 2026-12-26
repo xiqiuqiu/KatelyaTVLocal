@@ -77,6 +77,16 @@ export const playbackQualityRecordSchema = z
       });
   });
 
+export const playbackQoeAttributionSchema = z.enum([
+  'single',
+  'source_fault',
+  'network_suspect',
+]);
+
+export type PlaybackQoeAttribution = z.infer<
+  typeof playbackQoeAttributionSchema
+>;
+
 export const playbackQoeRecordSchema = z
   .object({
     rowKind: z.literal('qoe'),
@@ -87,6 +97,8 @@ export const playbackQoeRecordSchema = z
     uninterrupted: z.boolean().nullable(),
     recovered: z.number().int().min(0).max(10000),
     failed: z.number().int().min(0).max(10000),
+    sourceKey: nullableKey.optional(),
+    attribution: playbackQoeAttributionSchema.nullable().optional(),
   })
   .strict()
   .refine(

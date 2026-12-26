@@ -228,6 +228,7 @@ export function rememberSourcePlaybackQuality(
     episodeUrl?: string;
     startupTimeMs?: number;
     observedSpeedKbps?: number;
+    browserQuality?: string;
     browserSpeedLabel?: string;
     stallCount?: number;
     confidence?: 'low' | 'medium' | 'high';
@@ -254,6 +255,7 @@ export function rememberSourcePlaybackQuality(
     lastFailedAt: update.mode === 'unavailable' ? now : previous?.lastFailedAt,
     startupTimeMs: update.startupTimeMs ?? previous?.startupTimeMs,
     observedSpeedKbps,
+    browserQuality: update.browserQuality ?? previous?.browserQuality,
     browserSpeedLabel: update.browserSpeedLabel ?? previous?.browserSpeedLabel,
     stallCount: update.stallCount ?? previous?.stallCount,
     confidence:
@@ -326,6 +328,7 @@ export function createSourceStatus(
     rankingSource?: 'd1' | 'live';
     rankScore?: number;
     rankScoreWithoutCron?: number;
+    stabilityScore?: number;
     localConfidence?: 'low' | 'medium' | 'high';
   } = {}
 ): SourceStatus {
@@ -340,6 +343,7 @@ export function createSourceStatus(
     rankingSource: options.rankingSource,
     rankScore: options.rankScore,
     rankScoreWithoutCron: options.rankScoreWithoutCron,
+    stabilityScore: options.stabilityScore,
     localConfidence: options.localConfidence,
   };
 }
@@ -355,6 +359,7 @@ export function createPlayableSourceStatus(
     rankingSource?: 'd1' | 'live';
     rankScore?: number;
     rankScoreWithoutCron?: number;
+    stabilityScore?: number;
     localConfidence?: 'low' | 'medium' | 'high';
   } = {}
 ): SourceStatus {
@@ -368,6 +373,7 @@ export function createPlayableSourceStatus(
     rankingSource: options.rankingSource,
     rankScore: options.rankScore,
     rankScoreWithoutCron: options.rankScoreWithoutCron,
+    stabilityScore: options.stabilityScore,
     localConfidence: options.localConfidence,
   });
 }
@@ -460,7 +466,7 @@ export function getRememberedSourceStatusForSource(
     reason: '本机近期播放流畅',
     fromMemory: true,
     measured: {
-      quality: '未知',
+      quality: preference.browserQuality || '未知',
       loadSpeed: speedLabel,
       pingTime: preference.startupTimeMs || 0,
       speedSource: 'feedback',
@@ -937,7 +943,8 @@ export function getVideoResolutionFromM3u8(
         fail(abortError());
         return;
       }
-      const quality = getVideoQualityLabel(video.videoHeight) ?? '未知';
+      const quality =
+        getVideoQualityLabel(video.videoHeight, video.videoWidth) ?? '未知';
       const speedKbps =
         hasEnoughSamples() && (!extending || Boolean(extension?.canContinue()))
           ? (sampleBytes * 8) / sampleTimeMs

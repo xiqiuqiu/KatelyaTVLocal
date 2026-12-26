@@ -29,13 +29,21 @@ export function getInitialHlsBandwidthEstimate(
   return Math.min(sample.bandwidthBps, MAX_INITIAL_BANDWIDTH_BPS);
 }
 
-export function getVideoQualityLabel(height: number): string | null {
+export function getVideoQualityLabel(
+  height: number,
+  width?: number
+): string | null {
   if (!Number.isFinite(height) || height <= 0) return null;
-  if (height >= 2160) return '4K';
-  if (height >= 1440) return '2K';
-  if (height >= 1080) return '1080p';
-  if (height >= 720) return '720p';
-  if (height >= 480) return '480p';
+  const validWidth =
+    typeof width === 'number' && Number.isFinite(width) && width > 0
+      ? width
+      : 0;
+  const maxDim = Math.max(height, validWidth);
+  if (height >= 2160 || maxDim >= 3840) return '4K';
+  if (height >= 1440 || maxDim >= 2560) return '2K';
+  if (height >= 1080 || maxDim >= 1900) return '1080p';
+  if (height >= 720 || maxDim >= 1260) return '720p';
+  if (height >= 480 || maxDim >= 840) return '480p';
   return 'SD';
 }
 

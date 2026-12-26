@@ -106,6 +106,53 @@ function isMetadataOnly(info: SourceVideoInfo) {
   );
 }
 
+// Balanced selection priority: health 20% / stability 25% / clarity 25% / headroom 22% / latency 8%.
+// Within the measured 55% slice (clarity 25 + headroom 22 + latency 8):
+const MEASURED_CLARITY_WEIGHT = 25 / 55;
+const MEASURED_HEADROOM_WEIGHT = 22 / 55;
+const MEASURED_LATENCY_WEIGHT = 8 / 55;
+const MEASURED_SCORE_MULTIPLIER = 0.75;
+// Stability shares the same 25% weight as clarity, centered on the Bayesian prior (72).
+const STABILITY_NEUTRAL_PRIOR = 72;
+const STABILITY_SCORE_WEIGHT = (25 / 55) * MEASURED_SCORE_MULTIPLIER;
+
+function getHeadroomScore(headroomRatio: number): number {
+  if (!Number.isFinite(headroomRatio) || headroomRatio <= 0) {
+    return 0;
+  }
+  if (headroomRatio >= 1.5) {
+    return 100;
+  }
+  if (headroomRatio >= 1.0) {
+    return 60 + ((headroomRatio - 1.0) / 0.5) * 40;
+  }
+  // Sub-realtime (< 1.0) risks continuous rebuffering; penalize sharply.
+  return Math.max(0, headroomRatio * 35);
+}
+
+function resolveMeasuredHeadroomScore(testResult: SourceVideoInfo): number {
+  if (testResult.speedSource === 'feedback' || testResult.speedPending) {
+    return 0;
+  }
+  if (
+    typeof testResult.headroomRatio === 'number' &&
+    Number.isFinite(testResult.headroomRatio)
+  ) {
+    return getHeadroomScore(testResult.headroomRatio);
+  }
+  const speedBps = parseSpeedBps(testResult.loadSpeed);
+  if (speedBps <= 0) {
+    return 0;
+  }
+  const variantBitrate = testResult.playbackBitrateBps;
+  if (variantBitrate && Number.isFinite(variantBitrate) && variantBitrate > 0) {
+    return getHeadroomScore(speedBps / variantBitrate);
+  }
+  const targetBps =
+    SPEED_TARGET_BPS[testResult.quality] ?? SPEED_TARGET_BPS['720p'];
+  return getHeadroomScore((speedBps / targetBps) * 1.5);
+}
+
 export function calculateMeasuredSourceScore(
   testResult: SourceVideoInfo,
   minPing: number,
@@ -114,19 +161,8 @@ export function calculateMeasuredSourceScore(
   if (isMetadataOnly(testResult)) return 0;
   let score = 0;
 
-  score += getQualityScore(testResult.quality) * 0.4;
-
-  const variantBitrate = testResult.playbackBitrateBps;
-  const targetBps =
-    variantBitrate && Number.isFinite(variantBitrate) && variantBitrate > 0
-      ? variantBitrate * 1.5
-      : SPEED_TARGET_BPS[testResult.quality] ?? SPEED_TARGET_BPS['720p'];
-  const speedBps =
-    testResult.speedSource === 'feedback' || testResult.speedPending
-      ? 0
-      : parseSpeedBps(testResult.loadSpeed);
-  const speedScore = Math.min(100, (speedBps / targetBps) * 100);
-  score += speedScore * 0.4;
+  score += getQualityScore(testResult.quality) * MEASURED_CLARITY_WEIGHT;
+  score += resolveMeasuredHeadroomScore(testResult) * MEASURED_HEADROOM_WEIGHT;
 
   const pingScore = (() => {
     const ping = testResult.pingTime;
@@ -138,7 +174,7 @@ export function calculateMeasuredSourceScore(
       Math.max(0, ((maxPing - ping) / (maxPing - minPing)) * 100)
     );
   })();
-  score += pingScore * 0.2;
+  score += pingScore * MEASURED_LATENCY_WEIGHT;
 
   return Math.round(score * 100) / 100;
 }
@@ -189,6 +225,17 @@ export function buildSourceSelectionScores({
     if (typeof rankScore === 'number') {
       score += Math.max(-50, Math.min(100, rankScore)) * 0.35;
     }
+    if (
+      typeof status?.stabilityScore === 'number' &&
+      Number.isFinite(status.stabilityScore)
+    ) {
+      const clampedStability = Math.max(
+        0,
+        Math.min(100, status.stabilityScore)
+      );
+      score +=
+        (clampedStability - STABILITY_NEUTRAL_PRIOR) * STABILITY_SCORE_WEIGHT;
+    }
     if (status?.fromMemory) {
       score += status.localConfidence === 'low' ? 25 : 55;
     }
@@ -205,7 +252,7 @@ export function buildSourceSelectionScores({
             info,
             measuredContext.minPing,
             measuredContext.maxPing
-          ) * 0.75;
+          ) * MEASURED_SCORE_MULTIPLIER;
       }
     }
 

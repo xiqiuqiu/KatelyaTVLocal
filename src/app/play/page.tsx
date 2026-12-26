@@ -58,7 +58,6 @@ import {
   detectAppleDevice,
   detectPlaybackProbePlatform,
   getInitialHlsBandwidthEstimate,
-  getVideoQualityLabel,
   resolveHlsPlaybackPolicy,
 } from '@/lib/hls-playback-policy';
 import {
@@ -133,6 +132,12 @@ import {
   createPlaybackQualityReporter,
   observePlaybackFirstFrame,
 } from '@/lib/playback-quality.client';
+import {
+  AUTO_QUALITY_UPGRADE_ROLLBACK_TIMEOUT_MS,
+  evaluateAutoQualityUpgrade,
+  parseSpeedLabelToBps,
+  resolveVideoQualityLabel,
+} from '@/lib/playback-quality-upgrade';
 import { classifySeekingEvent } from '@/lib/playback-seek-intent';
 import {
   type PlaybackSessionEffect,
@@ -412,10 +417,25 @@ interface PlaybackDebugCanplaySnapshot {
 
 interface SourceChangeOptions {
   autoRecovery?: boolean;
+  autoQualityUpgrade?: boolean;
+  autoQualityUpgradeTargetQuality?: string;
+  autoQualityUpgradeRollback?: boolean;
   resumeTime?: number | null;
   reason?: string;
   autoPlayAfterReady?: boolean;
   allowFallbackToFirstEpisode?: boolean;
+}
+
+interface PendingAutoQualityUpgrade {
+  episodeIndex: number;
+  playbackAttemptSessionId: string | null;
+  attemptId: number;
+  previousSource: SearchResult;
+  previousSourceKey: string;
+  targetSourceKey: string;
+  targetQuality: string;
+  resumeTime: number;
+  rollbackTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface MissingEpisodePromptState {
@@ -1555,6 +1575,46 @@ function usePlayPageSession() {
       }
     })
   );
+  type PlaybackQoeObserverWithSource = ReturnType<
+    typeof createPlaybackQoeObserver
+  > & {
+    start: (
+      input: {
+        sessionId: string;
+        testSession: boolean;
+        sourceKey?: string | null;
+      },
+      onWatched?: () => void
+    ) => void;
+    setSource?: (sourceKey: string | null) => void;
+    nextEpisode: (sourceKey?: string | null) => void;
+  };
+  const startPlaybackQoe = (
+    input: {
+      sessionId: string;
+      testSession: boolean;
+      sourceKey?: string | null;
+    },
+    onWatched?: () => void
+  ) => {
+    (playbackQoeRef.current as PlaybackQoeObserverWithSource).start(
+      input,
+      onWatched
+    );
+  };
+  const setPlaybackQoeSource = (sourceKey: string | null): boolean => {
+    const qoe = playbackQoeRef.current as PlaybackQoeObserverWithSource;
+    if (typeof qoe.setSource === 'function') {
+      qoe.setSource(sourceKey);
+      return true;
+    }
+    return false;
+  };
+  const advancePlaybackQoeEpisode = (sourceKey?: string | null) => {
+    (playbackQoeRef.current as PlaybackQoeObserverWithSource).nextEpisode(
+      sourceKey
+    );
+  };
   const [verifiedPlayback, setVerifiedPlayback] = useState<{
     sourceKey: string;
     episodeIndex: number;
@@ -2260,6 +2320,39 @@ function usePlayPageSession() {
     mediaFinalized?: boolean;
   } | null>(null);
   const sourceSwitchAutomaticRef = useRef(false);
+  const userManualSourcePinRef = useRef(false);
+  const autoUpgradeUsedEpisodeRef = useRef<number | null>(null);
+  const autoUpgradeFailedKeysRef = useRef<Set<string>>(new Set());
+  const playbackStableStartAtRef = useRef(0);
+  const currentPlaybackQualityRef = useRef<string | null>(null);
+  const autoUpgradeRollbackAttemptIdRef = useRef<number | null>(null);
+  const pendingAutoQualityUpgradeRef = useRef<PendingAutoQualityUpgrade | null>(
+    null
+  );
+  const maybeTriggerAutoQualityUpgradeRef = useRef<(trigger: string) => void>(
+    () => undefined
+  );
+  const rollbackPendingAutoQualityUpgradeRef = useRef<
+    (reason: string) => boolean
+  >(() => false);
+  const clearPendingAutoQualityUpgrade = () => {
+    const pending = pendingAutoQualityUpgradeRef.current;
+    if (pending?.rollbackTimer != null) {
+      clearTimeout(pending.rollbackTimer);
+    }
+    pendingAutoQualityUpgradeRef.current = null;
+  };
+  const resetAutoQualityUpgradeStateForScope = (clearManualPin: boolean) => {
+    clearPendingAutoQualityUpgrade();
+    autoUpgradeRollbackAttemptIdRef.current = null;
+    autoUpgradeUsedEpisodeRef.current = null;
+    autoUpgradeFailedKeysRef.current = new Set();
+    playbackStableStartAtRef.current = 0;
+    currentPlaybackQualityRef.current = null;
+    if (clearManualPin) {
+      userManualSourcePinRef.current = false;
+    }
+  };
   // 上次使用的音量，默认 0.7
   const lastVolumeRef = useRef<number>(0.7);
 
@@ -3409,6 +3502,7 @@ function usePlayPageSession() {
 
   const setCurrentEpisodeIndex = (index: number) => {
     if (index !== currentEpisodeIndexRef.current) {
+      resetAutoQualityUpgradeStateForScope(true);
       sourcePreferenceGenerationRef.current += 1;
       sourcePreferenceAbortRef.current?.abort();
       const ranks = new Map<string, SourceStatus>();
@@ -5912,6 +6006,7 @@ function usePlayPageSession() {
     progressiveSourceProbeAttemptedKeysRef.current =
       nextLedgers.probeSchedulingAttempted;
     authFailedSourceKeysRef.current = new Set();
+    resetAutoQualityUpgradeStateForScope(true);
     dispatchPlaybackSessionEvent({ type: 'recoveredSources.reset' });
     resetProgressiveSourceProbeStability();
     const entryAt = performance.now();
@@ -5929,8 +6024,8 @@ function usePlayPageSession() {
     const testSession =
       new URLSearchParams(window.location.search).get('playbackTest') === '1';
     const bannerClick = takeBannerClick(new URL(window.location.href));
-    playbackQoeRef.current.start(
-      { sessionId, testSession },
+    startPlaybackQoe(
+      { sessionId, testSession, sourceKey: getCurrentSourceKey() || null },
       bannerClick
         ? () => playbackQualityRef.current.visit({ ...bannerClick, seq: 3 })
         : undefined
@@ -5956,6 +6051,7 @@ function usePlayPageSession() {
   const rememberCurrentSourcePlaybackQuality = (input: {
     mode: SourcePlaybackMode | 'unavailable';
     startupTimeMs?: number;
+    browserQuality?: string;
     browserSpeedLabel?: string;
     confidence?: 'low' | 'medium' | 'high';
     lastError?: string;
@@ -6203,6 +6299,9 @@ function usePlayPageSession() {
             rankingSource:
               nextStatuses.get(sourceKey)?.rankingSource ??
               previousStatus?.rankingSource,
+            stabilityScore:
+              nextStatuses.get(sourceKey)?.stabilityScore ??
+              previousStatus?.stabilityScore,
             fromMemory: true,
             localConfidence: 'medium',
           })
@@ -6216,6 +6315,12 @@ function usePlayPageSession() {
         rememberSourcePlaybackQuality(sourceKey, domain, {
           mode: 'direct',
           episodeUrl,
+          browserQuality:
+            testResult.quality &&
+            testResult.quality !== '未知' &&
+            testResult.quality !== '错误'
+              ? testResult.quality
+              : undefined,
           browserSpeedLabel: testResult.loadSpeed,
           confidence: 'medium',
         });
@@ -6229,6 +6334,7 @@ function usePlayPageSession() {
             pingTime: testResult.pingTime,
           }
         );
+        maybeTriggerAutoQualityUpgradeRef.current('progressive-source-probe');
       }
     } catch (error) {
       if (isCurrentProbe()) {
@@ -6485,10 +6591,16 @@ function usePlayPageSession() {
             rankScore: result.rankScore,
             rankScoreWithoutCron: result.rankScoreWithoutCron,
             rankingSource: result.rankingSource,
+            stabilityScore:
+              result.stabilityScore ?? existingStatus?.stabilityScore,
           });
           return;
         }
-        const measured = buildVideoInfoFromPreferenceResult(result);
+        const rawMeasured = buildVideoInfoFromPreferenceResult(result);
+        const measured =
+          rawMeasured && result.headroomRatio != null
+            ? { ...rawMeasured, headroomRatio: result.headroomRatio }
+            : rawMeasured;
         const canRescueFromMemory =
           existingStatus?.kind === 'unavailable' &&
           existingStatus.fromMemory &&
@@ -6507,11 +6619,22 @@ function usePlayPageSession() {
             rankScore: result.rankScore,
             rankScoreWithoutCron: result.rankScoreWithoutCron,
             rankingSource: result.rankingSource,
+            stabilityScore:
+              result.stabilityScore ?? existingStatus.stabilityScore,
             updatedAt: Math.max(
               existingStatus.updatedAt || 0,
               result.updatedAt || 0
             ),
           });
+          if (result.headroomRatio != null) {
+            const existingInfo = videoInfoMap.get(result.sourceKey);
+            if (existingInfo && existingInfo.headroomRatio == null) {
+              videoInfoMap.set(result.sourceKey, {
+                ...existingInfo,
+                headroomRatio: result.headroomRatio,
+              });
+            }
+          }
           return;
         }
 
@@ -6524,6 +6647,8 @@ function usePlayPageSession() {
           rankingSource: result.rankingSource,
           rankScore: result.rankScore,
           rankScoreWithoutCron: result.rankScoreWithoutCron,
+          stabilityScore:
+            result.stabilityScore ?? existingStatus?.stabilityScore,
         };
         const nextStatus =
           canRescueFromMemory && (!measured || measured.speedPending)
@@ -6550,6 +6675,13 @@ function usePlayPageSession() {
       setPrecomputedSourceStatuses(statusMap);
       setPrecomputedVideoInfo(videoInfoMap);
       scoreCurrentSelection();
+      if (
+        startupMediaReadyRef.current &&
+        progressMediaEpochRef.current.ready &&
+        progressMediaEpochRef.current.episodeIndex === episodeIndex
+      ) {
+        maybeTriggerAutoQualityUpgradeRef.current('source-preference-batch');
+      }
       if (
         !options.background &&
         preferenceData.results.some((result) => {
@@ -8366,6 +8498,9 @@ function usePlayPageSession() {
           currentSourceRef.current = detailData.source;
           currentIdRef.current = detailData.id;
           detailRef.current = detailData;
+          setPlaybackQoeSource(
+            getSourceIdentityKey(detailData.source, detailData.id)
+          );
           videoTitleRef.current = detailData.title || urlTitle;
           videoYearRef.current = detailData.year;
           recordSeriesUpdateBaseline({
@@ -8379,6 +8514,9 @@ function usePlayPageSession() {
 
           if (restoredEpisodeIndex != null) {
             setCurrentEpisodeIndex(restoredEpisodeIndex);
+            if (options.selectedSource) {
+              userManualSourcePinRef.current = true;
+            }
             const historySourceKey = getSourceIdentityKey(
               detailData.source,
               detailData.id
@@ -8657,7 +8795,19 @@ function usePlayPageSession() {
         return false;
       }
 
-      if (!options.autoRecovery && playbackQualityRef.current.canRetry()) {
+      const isAutomaticSwitch = Boolean(
+        options.autoRecovery ||
+          options.autoQualityUpgrade ||
+          options.autoQualityUpgradeRollback
+      );
+      if (!isAutomaticSwitch) {
+        userManualSourcePinRef.current = true;
+      }
+      if (!options.autoQualityUpgrade && !options.autoQualityUpgradeRollback) {
+        clearPendingAutoQualityUpgrade();
+      }
+      currentPlaybackQualityRef.current = null;
+      if (!isAutomaticSwitch && playbackQualityRef.current.canRetry()) {
         playbackQualityRef.current.startRound('manual-source', targetIndex);
         dispatchPlaybackSessionEvent({
           type: 'startup.retry',
@@ -8674,11 +8824,13 @@ function usePlayPageSession() {
             }
           : null
       );
+      const nextSourceKey = getSourceIdentityKey(newSource, newId);
       if (options.autoRecovery && targetIndex === activeEpisodeIndex) {
         playbackQoeRef.current.interrupt();
+        setPlaybackQoeSource(nextSourceKey);
       } else if (targetIndex !== activeEpisodeIndex) {
-        playbackQoeRef.current.nextEpisode();
-      } else {
+        advancePlaybackQoeEpisode(nextSourceKey);
+      } else if (!setPlaybackQoeSource(nextSourceKey)) {
         playbackQoeRef.current.boundary();
       }
       startHlsPlaybackSession();
@@ -8689,9 +8841,8 @@ function usePlayPageSession() {
         typeof options.resumeTime === 'number' && options.resumeTime > 0
           ? options.resumeTime
           : resumeTimeRef.current;
-      const nextSourceKey = getSourceIdentityKey(newSource, newId);
       const resumePlan =
-        options.autoRecovery && typeof options.resumeTime === 'number'
+        isAutomaticSwitch && typeof options.resumeTime === 'number'
           ? {
               resumeTime: options.resumeTime,
               saveAfterCanPlay: options.resumeTime > 0,
@@ -8723,8 +8874,12 @@ function usePlayPageSession() {
       // Intent='playing' and explicitly drives playback once the new line is ready.
       sourceSwitchAutoPlayPendingRef.current =
         options.autoPlayAfterReady ?? true;
-      sourceSwitchAutomaticRef.current = Boolean(options.autoRecovery);
+      sourceSwitchAutomaticRef.current = isAutomaticSwitch;
       skipNextPlayHistoryRef.current = true;
+      const previousSourceBeforeSwitch = detailRef.current;
+      const previousSourceKeyBeforeSwitch = getCurrentSourceKey();
+      const playbackAttemptSessionIdBeforeSwitch =
+        playbackAttemptReporterRef.current.getSessionId();
       scheduleSourceChangeTimeout({
         source: newDetail,
         targetIndex,
@@ -8734,6 +8889,32 @@ function usePlayPageSession() {
         // with the resolved playback-policy URL when the player reloads.
         playbackUrl: newDetail.episodes?.[targetIndex] || undefined,
       });
+      autoUpgradeRollbackAttemptIdRef.current =
+        options.autoQualityUpgradeRollback
+          ? sourceChangeAttemptIdRef.current
+          : null;
+      if (
+        options.autoQualityUpgrade &&
+        previousSourceBeforeSwitch &&
+        typeof window !== 'undefined'
+      ) {
+        clearPendingAutoQualityUpgrade();
+        const attemptId = sourceChangeAttemptIdRef.current;
+        const rollbackTimer = setTimeout(() => {
+          rollbackPendingAutoQualityUpgradeRef.current('rollback-timeout');
+        }, AUTO_QUALITY_UPGRADE_ROLLBACK_TIMEOUT_MS);
+        pendingAutoQualityUpgradeRef.current = {
+          episodeIndex: targetIndex,
+          playbackAttemptSessionId: playbackAttemptSessionIdBeforeSwitch,
+          attemptId,
+          previousSource: previousSourceBeforeSwitch,
+          previousSourceKey: previousSourceKeyBeforeSwitch,
+          targetSourceKey: nextSourceKey,
+          targetQuality: options.autoQualityUpgradeTargetQuality || '1080p',
+          resumeTime: resumePlan.resumeTime ?? 0,
+          rollbackTimer,
+        };
+      }
 
       if (options.autoRecovery) {
         emitPlaybackDebugLog(
@@ -8792,7 +8973,7 @@ function usePlayPageSession() {
       // A rewind on the line being left must not block the new line from
       // adopting a further server playhead.
       userRewoundRef.current = false;
-      if (!options.autoRecovery) {
+      if (!isAutomaticSwitch) {
         dispatchPlaybackSessionEvent({
           type: 'user.switchSource',
           sourceKey: nextSourceKey,
@@ -8808,6 +8989,192 @@ function usePlayPageSession() {
       return false;
     }
   };
+
+  const rollbackPendingAutoQualityUpgrade = (reason: string): boolean => {
+    const pending = pendingAutoQualityUpgradeRef.current;
+    if (!pending) return false;
+    const isStillCurrent =
+      pending.attemptId === sourceChangeAttemptIdRef.current &&
+      pending.targetSourceKey === getCurrentSourceKey() &&
+      pending.episodeIndex === currentEpisodeIndexRef.current &&
+      pending.playbackAttemptSessionId ===
+        playbackAttemptReporterRef.current.getSessionId();
+    clearPendingAutoQualityUpgrade();
+    if (!isStillCurrent) {
+      return false;
+    }
+    autoUpgradeFailedKeysRef.current.add(pending.targetSourceKey);
+    const snapshotTime = getCurrentVideoSnapshot().currentTime;
+    const rollbackResumeTime =
+      snapshotTime > 0
+        ? Math.max(pending.resumeTime, snapshotTime)
+        : pending.resumeTime;
+    emitPlaybackDebugLog(
+      'auto-quality-upgrade-rollback',
+      '清晰度自动升级失败，回退至原播放线路',
+      {
+        reason,
+        targetSourceKey: pending.targetSourceKey,
+        targetQuality: pending.targetQuality,
+        previousSourceKey: pending.previousSourceKey,
+        episodeIndex: pending.episodeIndex,
+        rollbackResumeTime,
+      }
+    );
+    void handleSourceChange(
+      pending.previousSource.source,
+      pending.previousSource.id,
+      pending.previousSource.title,
+      {
+        autoQualityUpgradeRollback: true,
+        resumeTime: rollbackResumeTime,
+        reason: '清晰度自动升级失败，已回退原线路',
+        autoPlayAfterReady: true,
+      }
+    );
+    return true;
+  };
+  rollbackPendingAutoQualityUpgradeRef.current =
+    rollbackPendingAutoQualityUpgrade;
+
+  const maybeTriggerAutoQualityUpgrade = (trigger: string) => {
+    if (
+      typeof window === 'undefined' ||
+      !canStartStartupWork() ||
+      !artPlayerRef.current ||
+      !detailRef.current ||
+      !startupMediaReadyRef.current ||
+      !progressMediaEpochRef.current.ready ||
+      playbackSessionStateRef.current.sourceChangeInFlight
+    ) {
+      return;
+    }
+
+    const episodeIndex = currentEpisodeIndexRef.current;
+    if (progressMediaEpochRef.current.episodeIndex !== episodeIndex) {
+      return;
+    }
+    const currentSourceKey = getCurrentSourceKey();
+    const video = artPlayerRef.current.video as HTMLVideoElement | undefined;
+    const hlsState = hlsRecoveryStateRef.current;
+    const sessionState = playbackSessionStateRef.current;
+    const currentInfo =
+      precomputedVideoInfoRef.current.get(currentSourceKey) ??
+      precomputedSourceStatusesRef.current.get(currentSourceKey)?.measured;
+    const currentQuality =
+      currentPlaybackQualityRef.current ??
+      resolveVideoQualityLabel(
+        video?.videoHeight ?? 0,
+        video?.videoWidth ?? 0
+      ) ??
+      currentInfo?.quality ??
+      null;
+    const elapsedPlaybackMs =
+      playbackStableStartAtRef.current > 0
+        ? Math.max(0, Date.now() - playbackStableStartAtRef.current)
+        : 0;
+
+    const candidates = availableSourcesRef.current.map((source) => {
+      const sourceKey = getSourceIdentityKey(source.source, source.id);
+      const status = precomputedSourceStatusesRef.current.get(sourceKey);
+      const info =
+        precomputedVideoInfoRef.current.get(sourceKey) ?? status?.measured;
+      const speedBps =
+        info?.browserBandwidthSample?.bandwidthBps ??
+        parseSpeedLabelToBps(info?.loadSpeed);
+      return {
+        sourceKey,
+        kind: status?.kind ?? null,
+        hasCurrentEpisode: Boolean(source.episodes?.[episodeIndex]?.trim()),
+        quality: info?.quality ?? null,
+        stabilityScore: status?.stabilityScore ?? null,
+        headroomRatio: info?.headroomRatio ?? null,
+        speedBps,
+        playbackBitrateBps: info?.playbackBitrateBps ?? null,
+        loadSpeed: info?.loadSpeed ?? null,
+        speedPending: info?.speedPending,
+        hasError: info?.hasError,
+        rankScore: status?.rankScore ?? null,
+        pingTimeMs: info?.pingTime ?? null,
+      };
+    });
+
+    const decision = evaluateAutoQualityUpgrade({
+      currentSourceKey,
+      currentQuality,
+      currentEpisodeIndex: episodeIndex,
+      userManuallyPinnedSource: userManualSourcePinRef.current,
+      alreadyUpgradedThisEpisode:
+        autoUpgradeUsedEpisodeRef.current === episodeIndex,
+      upgradeInFlight: pendingAutoQualityUpgradeRef.current !== null,
+      elapsedPlaybackMs,
+      isPaused:
+        Boolean(video?.paused) || sessionState.playbackIntent === 'user-paused',
+      isSeeking:
+        Boolean(video?.seeking) ||
+        hlsState.isSeeking ||
+        scrubberDragActiveRef.current,
+      isEnded: Boolean(video?.ended),
+      isDocumentHidden:
+        typeof document !== 'undefined' && Boolean(document.hidden),
+      isRecoveryActive:
+        waitingRecoveryTimerRef.current !== null ||
+        hlsState.stallCount > 0 ||
+        hlsState.stallWindowCount > 0 ||
+        sessionState.recoveryStage !== 'idle' ||
+        sessionState.recoveryInFlight !== null,
+      isVideoLoading: isVideoLoadingRef.current,
+      failedUpgradeKeys: autoUpgradeFailedKeysRef.current,
+      candidates,
+    });
+
+    if (
+      !decision.shouldUpgrade ||
+      !decision.targetSourceKey ||
+      !decision.targetQuality
+    ) {
+      return;
+    }
+
+    const targetSource = availableSourcesRef.current.find(
+      (source) =>
+        getSourceIdentityKey(source.source, source.id) ===
+        decision.targetSourceKey
+    );
+    const previousSource = detailRef.current;
+    if (!targetSource || !previousSource) {
+      return;
+    }
+
+    const resumeTime = getCurrentVideoSnapshot().currentTime;
+    emitPlaybackDebugLog(
+      'auto-quality-upgrade-start',
+      '后台发现更清晰稳定的直连源，开始无感升级',
+      {
+        trigger,
+        fromSourceKey: currentSourceKey,
+        fromQuality: currentQuality,
+        targetSourceKey: decision.targetSourceKey,
+        targetQuality: decision.targetQuality,
+        episodeIndex,
+        resumeTime,
+      }
+    );
+
+    void handleSourceChange(
+      targetSource.source,
+      targetSource.id,
+      targetSource.title,
+      {
+        autoQualityUpgrade: true,
+        autoQualityUpgradeTargetQuality: decision.targetQuality,
+        resumeTime,
+        reason: `自动升级清晰度 (${decision.targetQuality})`,
+        autoPlayAfterReady: true,
+      }
+    );
+  };
+  maybeTriggerAutoQualityUpgradeRef.current = maybeTriggerAutoQualityUpgrade;
 
   const handleOpenRecoveryPanel = (tab: 'episodes' | 'sources') => {
     clearWaitingRecoveryTimer();
@@ -8958,6 +9325,8 @@ function usePlayPageSession() {
         source === currentSourceRef.current &&
         id === currentIdRef.current
       ) {
+        userManualSourcePinRef.current = true;
+        clearPendingAutoQualityUpgrade();
         playbackQualityRef.current.startRound(
           'manual-source',
           currentEpisodeIndexRef.current
@@ -8975,6 +9344,8 @@ function usePlayPageSession() {
       (item) => item.source === source && item.id === id
     );
     if (!selectedSource) return false;
+    userManualSourcePinRef.current = true;
+    clearPendingAutoQualityUpgrade();
     playbackQualityRef.current.startRound(
       'manual-source',
       currentEpisodeIndexRef.current
@@ -9046,7 +9417,8 @@ function usePlayPageSession() {
     qualityFrameCleanupRef.current?.();
     clearSystemSeekInFlight();
     clearKeySeekDebounce();
-    playbackQoeRef.current.nextEpisode();
+    resetAutoQualityUpgradeStateForScope(true);
+    advancePlaybackQoeEpisode(getCurrentSourceKey() || null);
     setVerifiedPlayback(null);
     playbackQualityRef.current.startRound('episode', episodeIndex, true);
     dispatchPlaybackSessionEvent({
@@ -9522,6 +9894,7 @@ function usePlayPageSession() {
       }
       clearSourceChangeTimeoutTimer();
       clearEndedAutoAdvanceTimer();
+      clearPendingAutoQualityUpgrade();
     };
   }, []);
 
@@ -9824,6 +10197,26 @@ function usePlayPageSession() {
             }
           }
 
+          const pendingUpgrade = pendingAutoQualityUpgradeRef.current;
+          const completedAutoUpgrade =
+            pendingUpgrade &&
+            pendingUpgrade.attemptId === finalizedAttemptId &&
+            pendingUpgrade.targetSourceKey === getCurrentSourceKey() &&
+            pendingUpgrade.episodeIndex === currentEpisodeIndexRef.current &&
+            pendingUpgrade.playbackAttemptSessionId ===
+              playbackAttemptReporterRef.current.getSessionId()
+              ? pendingUpgrade
+              : null;
+          if (completedAutoUpgrade) {
+            clearPendingAutoQualityUpgrade();
+            autoUpgradeUsedEpisodeRef.current = currentEpisodeIndexRef.current;
+          }
+          const completedAutoUpgradeRollback =
+            autoUpgradeRollbackAttemptIdRef.current === finalizedAttemptId;
+          if (completedAutoUpgradeRollback) {
+            autoUpgradeRollbackAttemptIdRef.current = null;
+          }
+
           setTimeout(() => {
             if (
               artPlayerRef.current !== player ||
@@ -9836,7 +10229,7 @@ function usePlayPageSession() {
             if (Math.abs(player.volume - lastVolumeRef.current) > 0.01) {
               player.volume = lastVolumeRef.current;
             }
-            if (player.notice) {
+            if (player.notice && !completedAutoUpgrade) {
               player.notice.show = '';
             }
           }, 0);
@@ -9888,6 +10281,14 @@ function usePlayPageSession() {
             }, 0);
           }
 
+          const resolvedBrowserQuality =
+            resolveVideoQualityLabel(
+              canplayVideo?.videoHeight ?? 0,
+              canplayVideo?.videoWidth ?? 0
+            ) ?? undefined;
+          if (resolvedBrowserQuality) {
+            currentPlaybackQualityRef.current = resolvedBrowserQuality;
+          }
           if (!startupFeedbackSentRef.current) {
             startupFeedbackSentRef.current = true;
             const measured = precomputedVideoInfoRef.current.get(
@@ -9902,6 +10303,7 @@ function usePlayPageSession() {
             rememberCurrentSourcePlaybackQuality({
               mode: 'direct',
               startupTimeMs,
+              browserQuality: resolvedBrowserQuality,
               browserSpeedLabel: browserInfo?.loadSpeed,
               confidence: 'high',
             });
@@ -9913,9 +10315,7 @@ function usePlayPageSession() {
               playbackMode: playbackModeRef.current,
               startupSuccess: true,
               startupTimeMs,
-              browserQuality:
-                getVideoQualityLabel(canplayVideo?.videoHeight ?? 0) ??
-                undefined,
+              browserQuality: resolvedBrowserQuality,
               browserPingMs: browserInfo?.pingTime || undefined,
               browserSpeedLabel: browserInfo?.loadSpeed,
             });
@@ -9934,7 +10334,26 @@ function usePlayPageSession() {
           }
           startupMediaReadyRef.current = true;
           startupSelectionPendingFirstFrameRef.current = false;
+          if (playbackStableStartAtRef.current <= 0) {
+            playbackStableStartAtRef.current = Date.now();
+          }
           syncProbeCoordinatorCriticalWindows(playbackSessionStateRef.current);
+          if (completedAutoUpgrade) {
+            const upgradedQuality =
+              resolvedBrowserQuality || completedAutoUpgrade.targetQuality;
+            showAdSkipMarkFeedback(`已自动升级至 ${upgradedQuality} 清晰度`);
+            emitPlaybackDebugLog(
+              'auto-quality-upgrade-success',
+              '清晰度自动升级完成',
+              {
+                sourceKey: completedAutoUpgrade.targetSourceKey,
+                quality: upgradedQuality,
+                episodeIndex: completedAutoUpgrade.episodeIndex,
+              }
+            );
+          } else if (!completedAutoUpgradeRollback) {
+            maybeTriggerAutoQualityUpgradeRef.current('media-ready');
+          }
           if (episodeHistoryPendingRef.current)
             void adoptFurtherServerPlayhead();
           return true;
@@ -11089,6 +11508,17 @@ function usePlayPageSession() {
             }
 
             console.error('HLS Error:', event, data);
+            if (
+              fatal &&
+              pendingAutoQualityUpgradeRef.current &&
+              pendingAutoQualityUpgradeRef.current.attemptId ===
+                qualityAttemptId &&
+              rollbackPendingAutoQualityUpgradeRef.current(
+                errorDetails || 'hls-fatal-error'
+              )
+            ) {
+              return;
+            }
             const directFaultFragEnd =
               fatal &&
               (errorDetails === 'fragLoadError' ||
@@ -11619,6 +12049,10 @@ function usePlayPageSession() {
           }
           scheduleProgressiveSourceProbe();
           finalizeSourceChangeMediaReady('playing');
+          if (playbackStableStartAtRef.current <= 0) {
+            playbackStableStartAtRef.current = Date.now();
+          }
+          maybeTriggerAutoQualityUpgradeRef.current('video-playing');
           // Backstop for the preparation transition: if the video is genuinely
           // playing while the overlay is still covering (e.g. its canplay was
           // swallowed by the source-change stale gate, or the source is direct
@@ -11663,6 +12097,12 @@ function usePlayPageSession() {
           }
 
           if (playbackSessionStateRef.current.sourceChangeInFlight) {
+            if (
+              pendingAutoQualityUpgradeRef.current &&
+              rollbackPendingAutoQualityUpgradeRef.current('player-error')
+            ) {
+              return;
+            }
             emitPlaybackDebugLog(
               'player-error-deferred',
               '换源或起播仍在进行，等待 HLS 结果或起播超时',

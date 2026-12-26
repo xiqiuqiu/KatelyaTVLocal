@@ -10,6 +10,8 @@ export interface OfflineProbeResult {
   resolutionLabel?: string | null;
   firstSegmentLatencyMs?: number | null;
   firstSegmentSpeedKbps?: number | null;
+  effectiveBitrateKbps?: number | null;
+  headroomRatio?: number | null;
 }
 
 export interface OfflineProbeTask {
@@ -49,6 +51,10 @@ export async function probePlaybackForRanking(
     measureHls: true,
   });
   const metrics = result.hlsMetrics;
+  const resolutionLabel = getVideoQualityLabel(
+    metrics?.resolutionHeight ?? 0,
+    metrics?.resolutionWidth ?? undefined
+  );
 
   return {
     kind: result.kind,
@@ -56,9 +62,11 @@ export async function probePlaybackForRanking(
     domain: result.domain,
     upstreamStatus: result.upstreamStatus,
     probeTimeMs: result.probeTimeMs,
-    resolutionLabel: getVideoQualityLabel(metrics?.resolutionHeight ?? 0),
+    resolutionLabel,
     firstSegmentLatencyMs: metrics?.firstSegmentLatencyMs ?? null,
     firstSegmentSpeedKbps: metrics?.firstSegmentSpeedKbps ?? null,
+    effectiveBitrateKbps: metrics?.effectiveBitrateKbps ?? null,
+    headroomRatio: metrics?.headroomRatio ?? null,
   };
 }
 
