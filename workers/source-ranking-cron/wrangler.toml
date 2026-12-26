@@ -1,9 +1,11 @@
 name = "katelyatv-source-ranking-cron"
 main = "worker.js"
 compatibility_date = "2026-05-11"
+workers_dev = false
+preview_urls = false
 
 [vars]
-CRON_TARGET_URL = "https://katelyatv-b3u.pages.dev/api/cron"
+CRON_TARGET_URL = "https://movie.sigclr.com/api/cron"
 
 [triggers]
 crons = ["0 3 * * *", "0 11,19 * * *"]

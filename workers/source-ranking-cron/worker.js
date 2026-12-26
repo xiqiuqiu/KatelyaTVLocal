@@ -94,8 +94,59 @@ async function handleManualTrigger(env, triggerType, mode) {
   }
 }
 
+function extractProvidedCronToken(request) {
+  const headerToken = request.headers.get('x-cron-token')?.trim();
+  if (headerToken) {
+    return headerToken;
+  }
+
+  const authorization = request.headers.get('authorization')?.trim() || '';
+  if (authorization.toLowerCase().startsWith('bearer ')) {
+    return authorization.slice(7).trim();
+  }
+
+  return '';
+}
+
+function timingSafeEqualString(left, right) {
+  if (left.length !== right.length) {
+    return false;
+  }
+
+  let diff = 0;
+  for (let i = 0; i < left.length; i += 1) {
+    diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function isAuthorizedManualTrigger(request, env) {
+  const expected =
+    typeof env.CRON_API_TOKEN === 'string' ? env.CRON_API_TOKEN.trim() : '';
+  const provided = extractProvidedCronToken(request);
+
+  if (!expected || !provided) {
+    return false;
+  }
+
+  return timingSafeEqualString(provided, expected);
+}
+
 const worker = {
   async fetch(request, env) {
+    if (!isAuthorizedManualTrigger(request, env)) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Unauthorized' }),
+        {
+          status: 401,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        }
+      );
+    }
+
     const url = new URL(request.url);
 
     if (url.pathname === '/health') {

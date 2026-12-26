@@ -2,17 +2,36 @@ import type { NextRequest } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 
-import { middleware } from '@/middleware';
+import { config, middleware } from '@/middleware';
 
 jest.mock('@/lib/auth', () => ({ getAuthInfoFromCookie: jest.fn() }));
-jest.mock('next/server', () => ({
-  NextResponse: {
-    next: () => ({ headers: new Map([['x-middleware-next', '1']]) }),
-    redirect: (url: URL) => ({
-      headers: new Map([['location', url.toString()]]),
-    }),
-  },
-}));
+jest.mock('next/server', () => {
+  class MockNextResponse {
+    status: number;
+    headers: Map<string, string>;
+    body: unknown;
+
+    constructor(body?: unknown, init?: { status?: number }) {
+      this.body = body;
+      this.status = init?.status ?? 200;
+      this.headers = new Map();
+    }
+
+    static next() {
+      const res = new MockNextResponse();
+      res.headers.set('x-middleware-next', '1');
+      return res;
+    }
+
+    static redirect(url: URL) {
+      const res = new MockNextResponse(null, { status: 307 });
+      res.headers.set('location', url.toString());
+      return res;
+    }
+  }
+
+  return { NextResponse: MockNextResponse };
+});
 
 describe('TV automatic entry middleware', () => {
   const oldPassword = process.env.PASSWORD;
@@ -119,5 +138,37 @@ describe('TV automatic entry middleware', () => {
     );
     expect(login.pathname).toBe('/login');
     expect(login.searchParams.get('redirect')).toBe('/play?source=a&id=1');
+  });
+
+  it('requires authentication on search, detail, image-proxy, and tvbox APIs', async () => {
+    const matcherRegex = new RegExp(`^${config.matcher[0]}$`);
+    const protectedApiPaths = [
+      '/api/search',
+      '/api/search/tiered',
+      '/api/detail',
+      '/api/image-proxy',
+      '/api/tvbox',
+    ];
+    const publicPaths = [
+      '/login',
+      '/api/login',
+      '/api/register',
+      '/api/logout',
+      '/api/cron',
+      '/api/server-config',
+    ];
+
+    for (const path of protectedApiPaths) {
+      expect(matcherRegex.test(path)).toBe(true);
+    }
+    for (const path of publicPaths) {
+      expect(matcherRegex.test(path)).toBe(false);
+    }
+
+    auth.mockResolvedValue(null);
+    for (const path of protectedApiPaths) {
+      const response = await middleware(request(path));
+      expect(response.status).toBe(401);
+    }
   });
 });

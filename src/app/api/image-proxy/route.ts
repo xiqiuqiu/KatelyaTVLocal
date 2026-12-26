@@ -17,6 +17,19 @@ const ALLOWED_IMAGE_CONTENT_TYPES = new Set([
   'image/webp',
 ]);
 
+// Restrict Cloudflare Image Transformations to fixed UI presets so arbitrary
+// w/h combinations cannot exhaust the monthly unique-transformation quota.
+const ALLOWED_IMAGE_TRANSFORM_PRESETS = new Map<
+  string,
+  { width: number; height: number }
+>([
+  ['160x240', { width: 160, height: 240 }],
+  ['240x360', { width: 240, height: 360 }],
+  ['360x540', { width: 360, height: 540 }],
+  ['480x720', { width: 480, height: 720 }],
+  ['1280x720', { width: 1280, height: 720 }],
+]);
+
 type CloudflareImageFetchInit = RequestInit & {
   cf?: {
     image?: {
@@ -42,6 +55,26 @@ function parseBoundedInteger(
   return Math.min(Math.max(parsed, min), max);
 }
 
+function resolveAllowedImageTransform(
+  widthParam: string | null,
+  heightParam: string | null,
+  qualityParam: string | null
+): { width: number; height: number; quality?: number } | null {
+  if (!widthParam || !heightParam) return null;
+
+  const preset = ALLOWED_IMAGE_TRANSFORM_PRESETS.get(
+    `${widthParam.trim()}x${heightParam.trim()}`
+  );
+  if (!preset) return null;
+
+  const quality = parseBoundedInteger(qualityParam, 40, 90);
+  return {
+    width: preset.width,
+    height: preset.height,
+    ...(quality ? { quality } : {}),
+  };
+}
+
 // 处理OPTIONS预检请求（OrionTV客户端需要）
 export async function OPTIONS() {
   return handleOptionsRequest();
@@ -51,9 +84,11 @@ export async function OPTIONS() {
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const imageUrl = searchParams.get('url');
-  const width = parseBoundedInteger(searchParams.get('w'), 32, 1200);
-  const height = parseBoundedInteger(searchParams.get('h'), 32, 1800);
-  const quality = parseBoundedInteger(searchParams.get('q'), 40, 90);
+  const transform = resolveAllowedImageTransform(
+    searchParams.get('w'),
+    searchParams.get('h'),
+    searchParams.get('q')
+  );
 
   if (!imageUrl) {
     const response = NextResponse.json(
@@ -81,14 +116,14 @@ export async function GET(request: Request) {
       },
     };
 
-    if (width || height || quality) {
+    if (transform) {
       fetchInit.cf = {
         image: {
           fit: 'cover',
           format: 'auto',
-          ...(width ? { width } : {}),
-          ...(height ? { height } : {}),
-          ...(quality ? { quality } : {}),
+          width: transform.width,
+          height: transform.height,
+          ...(transform.quality ? { quality: transform.quality } : {}),
         },
       };
     }

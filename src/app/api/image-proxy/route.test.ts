@@ -104,7 +104,9 @@ describe('image proxy route', () => {
 
   it('returns 400 when url is missing', async () => {
     const response = await GET(
-      new MockRequest('https://app.example.com/api/image-proxy') as unknown as Request
+      new MockRequest(
+        'https://app.example.com/api/image-proxy'
+      ) as unknown as Request
     );
 
     expect(response.status).toBe(400);
@@ -228,6 +230,43 @@ describe('image proxy route', () => {
     await expect(response.json()).resolves.toEqual({
       error: 'Unsupported image content type',
     });
+  });
+
+  it('applies cf.image transform for allowed UI dimension presets', async () => {
+    const response = await GET(
+      new MockRequest(
+        'https://app.example.com/api/image-proxy?url=https%3A%2F%2Fimg.example.com%2Fposter.jpg&w=1280&h=720&q=82'
+      ) as unknown as Request
+    );
+
+    expect(response.status).toBe(200);
+    expect(global.fetch).toHaveBeenCalledWith(
+      'https://img.example.com/poster.jpg',
+      expect.objectContaining({
+        redirect: 'manual',
+        cf: {
+          image: {
+            fit: 'cover',
+            format: 'auto',
+            width: 1280,
+            height: 720,
+            quality: 82,
+          },
+        },
+      })
+    );
+  });
+
+  it('ignores cf.image transform for arbitrary non-preset dimensions', async () => {
+    const response = await GET(
+      new MockRequest(
+        'https://app.example.com/api/image-proxy?url=https%3A%2F%2Fimg.example.com%2Fposter.jpg&w=333&h=444&q=80'
+      ) as unknown as Request
+    );
+
+    expect(response.status).toBe(200);
+    const [, fetchInit] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(fetchInit.cf).toBeUndefined();
   });
 
   it('rejects redirects to private hosts', async () => {
