@@ -269,4 +269,29 @@ describe('IntroOutroSkipPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: '全部重置' }));
     expect(onClear).toHaveBeenCalledTimes(1);
   });
+
+  it('stops Escape key propagation while open so window-level Escape handlers do not fire', () => {
+    const windowEscape = jest.fn();
+    window.addEventListener('keydown', windowEscape);
+    try {
+      render(
+        <IntroOutroSkipPopover
+          config={null}
+          duration={1200}
+          getCurrentTime={() => 30}
+          onChange={jest.fn()}
+          onClear={jest.fn()}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /片头片尾/ }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(windowEscape).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', windowEscape);
+    }
+  });
 });

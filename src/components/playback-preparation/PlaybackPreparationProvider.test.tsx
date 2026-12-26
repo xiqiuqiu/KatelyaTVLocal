@@ -381,6 +381,29 @@ describe('PlaybackPreparationProvider', () => {
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
   });
 
+  it('does not trigger router.back on Escape in Web Mode once playback is ready', () => {
+    window.history.replaceState({}, '', '/search');
+    render(
+      <PlaybackPreparationProvider>
+        <Harness />
+      </PlaybackPreparationProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '播放' }));
+    fireEvent.click(screen.getByRole('button', { name: '首帧' }));
+    act(() => {
+      jest.advanceTimersByTime(220);
+    });
+
+    const escapeEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    fireEvent(window, escapeEvent);
+    expect(escapeEvent.defaultPrevented).toBe(false);
+    expect(back).not.toHaveBeenCalled();
+  });
+
   it('restores the source card when browser history returns across query-only routes', () => {
     const scrollIntoView = jest.fn();
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
