@@ -2,6 +2,11 @@
 
 import React, { useEffect, useRef } from 'react';
 
+import type {
+  EpisodeWatchState,
+  EpisodeWatchStatus,
+} from '@/lib/episode-watch-status';
+
 interface EpisodeSelectorEpisodesProps {
   totalEpisodes: number;
   episodesPerPage: number;
@@ -9,6 +14,7 @@ interface EpisodeSelectorEpisodesProps {
   value: number;
   currentPage: number;
   descending: boolean;
+  episodeWatchStatusMap?: ReadonlyMap<number, EpisodeWatchStatus>;
   onCategoryClick: (index: number) => void;
   onToggleDescending: () => void;
   onEpisodeClick: (episodeNumber: number) => void;
@@ -18,6 +24,23 @@ const stateActiveClass =
   'border-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))]';
 const stateIdleClass =
   'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]';
+const episodeWatchedClass =
+  'border-[rgb(var(--ui-border)/0.75)] bg-[rgb(var(--ui-surface-strong)/0.78)] text-[rgb(var(--ui-text-muted)/0.72)] hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]';
+const episodeInProgressClass =
+  'border-[rgb(var(--ui-accent)/0.38)] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text))] hover:border-[rgb(var(--ui-accent)/0.6)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]';
+
+function buildEpisodeAriaLabel(
+  episodeNumber: number,
+  watchStatus?: EpisodeWatchStatus
+): string {
+  if (watchStatus?.state === 'watched') {
+    return `第${episodeNumber}集，已看完`;
+  }
+  if (watchStatus?.state === 'in-progress') {
+    return `第${episodeNumber}集，已看${watchStatus.progressPercent}%`;
+  }
+  return `第${episodeNumber}集`;
+}
 
 function buildCategories(
   pageCount: number,
@@ -51,6 +74,7 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
   value,
   currentPage,
   descending,
+  episodeWatchStatusMap,
   onCategoryClick,
   onToggleDescending,
   onEpisodeClick,
@@ -173,6 +197,18 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
       <div className='ui-player-episode-grid grid flex-1 grid-cols-[repeat(auto-fill,minmax(44px,1fr))] justify-center gap-2 overflow-y-auto pb-1 pr-0.5 sm:grid-cols-[repeat(auto-fill,minmax(48px,1fr))]'>
         {episodes.map((episodeNumber) => {
           const isActive = episodeNumber === value;
+          const watchStatus = episodeWatchStatusMap?.get(episodeNumber);
+          const watchState: EpisodeWatchState =
+            watchStatus?.state ?? 'unwatched';
+          const ariaLabel = buildEpisodeAriaLabel(episodeNumber, watchStatus);
+          const stateClass = isActive
+            ? 'border-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-accent))] text-[rgb(var(--ui-on-accent))]'
+            : watchState === 'watched'
+            ? episodeWatchedClass
+            : watchState === 'in-progress'
+            ? episodeInProgressClass
+            : stateIdleClass;
+
           return (
             <button
               key={episodeNumber}
@@ -181,17 +217,47 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
                 e.stopPropagation();
                 onEpisodeClick(episodeNumber);
               }}
-              className={`flex h-11 w-full cursor-pointer items-center justify-center rounded-ui-sm border text-sm font-medium transition-[border-color,background-color,color] duration-150
-                    ${
-                      isActive
-                        ? 'border border-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-accent))] text-[rgb(var(--ui-on-accent))]'
-                        : stateIdleClass
-                    }`.trim()}
+              className={`relative flex h-11 w-full cursor-pointer items-center justify-center overflow-hidden rounded-ui-sm border text-sm font-medium transition-[border-color,background-color,color] duration-150 ${stateClass}`.trim()}
               type='button'
+              data-watch-state={watchState}
               aria-current={isActive ? 'true' : undefined}
-              aria-label={`第${episodeNumber}集`}
+              aria-label={ariaLabel}
+              title={watchState !== 'unwatched' ? ariaLabel : undefined}
             >
-              {episodeNumber}
+              <span className='relative z-10'>{episodeNumber}</span>
+              {!isActive && watchState === 'watched' ? (
+                <span
+                  aria-hidden='true'
+                  className='pointer-events-none absolute right-1 top-1 flex h-2.5 w-2.5 items-center justify-center text-[rgb(var(--ui-success))]'
+                >
+                  <svg
+                    className='h-2.5 w-2.5'
+                    viewBox='0 0 12 12'
+                    fill='none'
+                    stroke='currentColor'
+                    strokeWidth='2.2'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                  >
+                    <path d='M2.5 6.2 4.9 8.6 9.5 3.6' />
+                  </svg>
+                </span>
+              ) : null}
+              {!isActive &&
+              watchState === 'in-progress' &&
+              watchStatus &&
+              watchStatus.progressPercent > 0 ? (
+                <span
+                  aria-hidden='true'
+                  className='pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[rgb(var(--ui-border)/0.65)]'
+                >
+                  <span
+                    data-testid={`episode-progress-bar-${episodeNumber}`}
+                    className='block h-full bg-[rgb(var(--ui-accent))]'
+                    style={{ width: `${watchStatus.progressPercent}%` }}
+                  />
+                </span>
+              ) : null}
             </button>
           );
         })}

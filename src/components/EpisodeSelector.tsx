@@ -11,6 +11,7 @@ import React, {
   useState,
 } from 'react';
 
+import type { EpisodeWatchStatus } from '@/lib/episode-watch-status';
 import type { PlaybackProbeCoordinator } from '@/lib/playback-probe-coordinator';
 import { buildSourceAvailabilityList } from '@/lib/source-availability/index';
 import { fetchSourcePreferencesInBatches } from '@/lib/source-preference-client';
@@ -175,6 +176,8 @@ interface EpisodeSelectorProps {
   probeCoordinator?: PlaybackProbeCoordinator;
   /** 本会话中当前集播放失败过的线路（Decision 5A） */
   sessionFailedSourceKeys?: Set<string>;
+  /** 每集观看状态（1-based 集号 -> 状态） */
+  episodeWatchStatusMap?: ReadonlyMap<number, EpisodeWatchStatus>;
   /** 将面板探测结果回传给播放页与 PlaybackSession */
   onProbeOutcome?: (update: {
     statuses?: Map<string, SourceStatus>;
@@ -1411,6 +1414,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
           value={value}
           currentPage={currentPage}
           descending={descending}
+          episodeWatchStatusMap={props.episodeWatchStatusMap}
           onCategoryClick={handleCategoryClick}
           onToggleDescending={() => setDescending((prev) => !prev)}
           onEpisodeClick={handleEpisodeClick}

@@ -58,6 +58,12 @@ interface VideoCardProps {
   layout?: 'poster' | 'landscape' | 'result';
   /** 追加到 /play 链接上的参数（例如筛选页带过来的原名与来源） */
   linkParams?: Record<string, string>;
+  /** 收藏更新角标文案（例如「新 +2 集」「更新至 14 集」） */
+  updateBadgeText?: string;
+  /** 收藏更新角标的可访问性说明 / 悬浮提示 */
+  updateBadgeLabel?: string;
+  /** 卡片即将跳转到播放页前的回调 */
+  onBeforeNavigate?: () => void;
 }
 
 interface FavoriteHeartButtonProps {
@@ -170,6 +176,8 @@ function buildVideoCardFacts({
   imageSize,
   tvMode,
   layout,
+  updateBadgeText,
+  updateBadgeLabel,
   aggregateData,
   imageState,
   showOpeningState,
@@ -201,6 +209,8 @@ function buildVideoCardFacts({
   imageSize?: ImageProxyOptions;
   tvMode: boolean;
   layout: 'poster' | 'landscape' | 'result';
+  updateBadgeText?: string;
+  updateBadgeLabel?: string;
   aggregateData: {
     first: SearchResult;
     mostFrequentDoubanId?: string | number;
@@ -386,6 +396,9 @@ function buildVideoCardFacts({
     showContinue: isLandscape && tvMode,
     showDoubanLink: !tvMode && config.showDoubanLink && !!actualDoubanId,
     showEpisodeBadge: !isLandscape && !!actualEpisodes && actualEpisodes > 1,
+    showUpdateBadge: !isLandscape && Boolean(updateBadgeText?.trim()),
+    updateBadgeText: updateBadgeText?.trim() || '',
+    updateBadgeLabel: updateBadgeLabel?.trim() || updateBadgeText?.trim() || '',
     showFavoriteBar:
       !(tvMode && isLandscape) && (showHeartButton || config.showDeleteRecord),
     showHeartButton,
@@ -448,6 +461,9 @@ function useVideoCardModel({
   imageSize,
   tvMode = false,
   layout = 'poster',
+  updateBadgeText,
+  updateBadgeLabel,
+  onBeforeNavigate,
 }: VideoCardProps) {
   const router = useRouter();
   const posterRef = useRef<HTMLDivElement>(null);
@@ -541,6 +557,8 @@ function useVideoCardModel({
     tvMode,
     type,
     typeName,
+    updateBadgeLabel,
+    updateBadgeText,
     year,
   });
   const {
@@ -622,6 +640,7 @@ function useVideoCardModel({
     }
     if (tvMode) href = buildTvModeHref(href, true);
 
+    onBeforeNavigate?.();
     setIsOpening(true);
     if (playbackPreparation.active) {
       const rect = posterRef.current?.getBoundingClientRect();
@@ -655,6 +674,7 @@ function useVideoCardModel({
     from,
     playbackCardKey,
     linkParams,
+    onBeforeNavigate,
     playbackPreparation,
     router,
     showOpeningState,
@@ -788,15 +808,42 @@ function VideoCardDoubanLink({ model }: { model: VideoCardModel }) {
 }
 
 function VideoCardBadges({ model }: { model: VideoCardModel }) {
+  if (!model.showEpisodeBadge && !model.showUpdateBadge) {
+    return null;
+  }
+
+  const updateBadge = model.showUpdateBadge ? (
+    <span
+      aria-label={model.updateBadgeLabel}
+      className={`ui-video-update-badge pointer-events-none inline-flex max-w-full items-center justify-center truncate rounded-full bg-[rgb(var(--ui-accent))] font-semibold tracking-[0.01em] text-[rgb(var(--ui-on-accent))] shadow-sm ring-1 ring-black/15 ${model.badgeSizeClass}`}
+      data-favorite-update-badge='true'
+      title={model.updateBadgeLabel}
+    >
+      {model.updateBadgeText}
+    </span>
+  ) : null;
+
+  const episodeBadge = model.showEpisodeBadge ? (
+    <span
+      className={`ui-video-episode-badge inline-flex items-center justify-center rounded-md bg-black/80 font-semibold text-white ${model.badgeSizeClass}`}
+    >
+      {model.episodeBadgeText}
+    </span>
+  ) : null;
+
+  if (updateBadge && !model.showDoubanLink) {
+    return (
+      <div className='pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-1.5'>
+        {updateBadge}
+        {episodeBadge ? <span className='ml-auto'>{episodeBadge}</span> : null}
+      </div>
+    );
+  }
+
   return (
-    <div className='absolute right-3 top-3 z-20 flex flex-col items-end gap-2'>
-      {model.showEpisodeBadge ? (
-        <span
-          className={`ui-video-episode-badge inline-flex items-center justify-center rounded-md bg-black/80 font-semibold text-white ${model.badgeSizeClass}`}
-        >
-          {model.episodeBadgeText}
-        </span>
-      ) : null}
+    <div className='pointer-events-none absolute right-3 top-3 z-20 flex flex-col items-end gap-2'>
+      {updateBadge}
+      {episodeBadge}
     </div>
   );
 }

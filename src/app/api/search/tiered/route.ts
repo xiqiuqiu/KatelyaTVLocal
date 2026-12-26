@@ -40,6 +40,7 @@ const TIER2_STREAM_FLUSH_DEBOUNCE_MS = 150;
 interface Tier1CachedPayload {
   results: SearchResult[];
   timedOut: boolean;
+  timedOutSiteKeys: string[];
 }
 
 function getOptionalRuntimeContext(): {
@@ -103,10 +104,11 @@ async function runTier1SearchWithDeadline(
   deadlineMs: number
 ): Promise<Tier1CachedPayload> {
   if (tier1Sites.length === 0) {
-    return { results: [], timedOut: false };
+    return { results: [], timedOut: false, timedOutSiteKeys: [] };
   }
 
   const completedByIndex: SearchResult[][] = tier1Sites.map(() => []);
+  const settledBeforeDeadline: boolean[] = tier1Sites.map(() => false);
   const deadlineController = new AbortController();
   let timedOut = false;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -118,10 +120,16 @@ async function runTier1SearchWithDeadline(
         signal: deadlineController.signal,
       })
         .then((siteResults) => {
-          completedByIndex[index] = siteResults;
+          if (!timedOut && !deadlineController.signal.aborted) {
+            completedByIndex[index] = siteResults;
+            settledBeforeDeadline[index] = true;
+          }
         })
         .catch(() => {
-          completedByIndex[index] = [];
+          if (!timedOut && !deadlineController.signal.aborted) {
+            completedByIndex[index] = [];
+            settledBeforeDeadline[index] = true;
+          }
         })
     )
   );
@@ -143,9 +151,19 @@ async function runTier1SearchWithDeadline(
     }
   }
 
+  const timedOutSiteKeys: string[] = [];
+  if (timedOut) {
+    for (let i = 0; i < tier1Sites.length; i += 1) {
+      if (!settledBeforeDeadline[i]) {
+        timedOutSiteKeys.push(tier1Sites[i].key);
+      }
+    }
+  }
+
   return {
     results: completedByIndex.flat(),
     timedOut,
+    timedOutSiteKeys,
   };
 }
 
@@ -458,6 +476,7 @@ export async function GET(request: Request) {
           {
             results: [],
             tier1SiteKeys: [],
+            timedOutSiteKeys: [],
             remainingSiteKeys: [],
             tier2ChunkSize,
             totalSites: apiSites.length,
@@ -481,7 +500,7 @@ export async function GET(request: Request) {
       tier2ChunkSize,
     });
     const tier1SiteKeys = partition.tier1.map((site) => site.key);
-    const remainingSiteKeys = partition.tier2Chunks
+    const baseRemainingSiteKeys = partition.tier2Chunks
       .flat()
       .map((site) => site.key);
 
@@ -511,10 +530,29 @@ export async function GET(request: Request) {
         ),
     });
 
+    const timedOutSiteKeys = Array.isArray(cacheResult.value.timedOutSiteKeys)
+      ? cacheResult.value.timedOutSiteKeys
+      : [];
+    const remainingSiteKeys: string[] = [];
+    const seenRemaining = new Set<string>();
+    for (let i = 0; i < timedOutSiteKeys.length; i += 1) {
+      const key = timedOutSiteKeys[i];
+      if (!key || seenRemaining.has(key)) continue;
+      seenRemaining.add(key);
+      remainingSiteKeys.push(key);
+    }
+    for (let i = 0; i < baseRemainingSiteKeys.length; i += 1) {
+      const key = baseRemainingSiteKeys[i];
+      if (!key || seenRemaining.has(key)) continue;
+      seenRemaining.add(key);
+      remainingSiteKeys.push(key);
+    }
+
     const response = NextResponse.json(
       {
         results: cacheResult.value.results,
         tier1SiteKeys,
+        timedOutSiteKeys,
         remainingSiteKeys,
         tier2ChunkSize,
         totalSites: apiSites.length,

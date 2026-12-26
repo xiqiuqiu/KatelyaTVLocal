@@ -36,6 +36,10 @@ type MockSourceChangeHandler = (
 ) => Promise<boolean>;
 let mockSourceChangeHandler: MockSourceChangeHandler | undefined;
 let mockEpisodeChangeHandler: ((episode: number) => void) | undefined;
+let mockEpisodeWatchStatusMap:
+  | ReadonlyMap<number, import('@/lib/episode-watch-status').EpisodeWatchStatus>
+  | undefined;
+let mockRenderRealEpisodeSelectorEpisodes = false;
 let mockSourceStatuses: Map<string, SourceStatus> | undefined;
 let mockProbeCoordinator:
   | import('@/lib/playback-probe-coordinator').PlaybackProbeCoordinator
@@ -236,15 +240,22 @@ jest.mock('@/components/EpisodeSelector', () => ({
     activeTab,
     onChange,
     currentSource,
+    episodeWatchStatusMap,
     precomputedSourceStatuses,
     probeCoordinator,
     sessionFailedSourceKeys,
+    totalEpisodes,
     value,
     tvMode,
   }: {
     onChange: (episode: number) => void;
     currentSource: string;
+    totalEpisodes: number;
     value: number;
+    episodeWatchStatusMap?: ReadonlyMap<
+      number,
+      import('@/lib/episode-watch-status').EpisodeWatchStatus
+    >;
     precomputedSourceStatuses?: Map<string, SourceStatus>;
     probeCoordinator?: import('@/lib/playback-probe-coordinator').PlaybackProbeCoordinator;
     sessionFailedSourceKeys?: Set<string>;
@@ -255,9 +266,14 @@ jest.mock('@/components/EpisodeSelector', () => ({
   }) => {
     mockSourceChangeHandler = onSourceChange;
     mockEpisodeChangeHandler = onChange;
+    mockEpisodeWatchStatusMap = episodeWatchStatusMap;
     mockSourceStatuses = precomputedSourceStatuses;
     mockProbeCoordinator = probeCoordinator;
     mockSessionFailedSourceKeys = sessionFailedSourceKeys;
+    const RealEpisodeSelectorEpisodes = mockRenderRealEpisodeSelectorEpisodes
+      ? jest.requireActual('@/components/player/EpisodeSelectorEpisodes')
+          .default
+      : null;
     return (
       <div
         data-testid='episode-selector-sources'
@@ -276,6 +292,20 @@ jest.mock('@/components/EpisodeSelector', () => ({
             </button>
           </>
         )}
+        {RealEpisodeSelectorEpisodes && totalEpisodes > 0 ? (
+          <RealEpisodeSelectorEpisodes
+            totalEpisodes={totalEpisodes}
+            episodesPerPage={10}
+            pageCount={Math.max(1, Math.ceil(totalEpisodes / 10))}
+            value={value}
+            currentPage={Math.floor(Math.max(0, value - 1) / 10)}
+            descending={false}
+            episodeWatchStatusMap={episodeWatchStatusMap}
+            onCategoryClick={() => undefined}
+            onToggleDescending={() => undefined}
+            onEpisodeClick={onChange}
+          />
+        ) : null}
         {availableSources.map((source) => source.source_name).join(',')}
       </div>
     );
@@ -7958,5 +7988,268 @@ describe('PlayPage Phase 2 tiered search and next-episode prewarm integrations',
 
     expect(manifestHit.servedByPrewarm).toBe(true);
     expect(seg0Hit.servedByPrewarm).toBe(true);
+  });
+});
+
+describe('PlayPage episode watch status integration', () => {
+  const mockedGetPlayRecordsForContent =
+    getPlayRecordsForContent as jest.MockedFunction<
+      typeof getPlayRecordsForContent
+    >;
+  const mockedRequestPlayRecordsForContent = jest.requireMock('@/lib/db.client')
+    .requestPlayRecordsForContent as jest.Mock;
+  const mockedSavePlayRecordKeys = jest.requireMock('@/lib/db.client')
+    .savePlayRecordKeys as jest.Mock;
+  const originalFetch = global.fetch;
+
+  const sourceOne = createSource({
+    source: 'watchSrc1',
+    id: '101',
+    title: '三体',
+    year: '2023',
+    source_name: '主线路',
+    episodes: [
+      'https://cdn.example/santi/ep1.m3u8',
+      'https://cdn.example/santi/ep2.m3u8',
+      'https://cdn.example/santi/ep3.m3u8',
+      'https://cdn.example/santi/ep4.m3u8',
+      'https://cdn.example/santi/ep5.m3u8',
+    ],
+  });
+
+  const sourceTwo = createSource({
+    source: 'watchSrc2',
+    id: '202',
+    title: '三体',
+    year: '2023',
+    source_name: '备用线路',
+    episodes: [
+      'https://cdn.example/santi-alt/ep1.m3u8',
+      'https://cdn.example/santi-alt/ep2.m3u8',
+      'https://cdn.example/santi-alt/ep3.m3u8',
+      'https://cdn.example/santi-alt/ep4.m3u8',
+      'https://cdn.example/santi-alt/ep5.m3u8',
+    ],
+  });
+
+  const initialRecords = {
+    'wp:三体::2023#0': {
+      title: '三体',
+      source_name: '主线路',
+      cover: 'https://img.example/santi.jpg',
+      year: '2023',
+      index: 1,
+      total_episodes: 5,
+      play_time: 2400,
+      total_time: 2400,
+      save_time: 1000,
+    },
+    'wp:三体::2023#2': {
+      title: '三体',
+      source_name: '主线路',
+      cover: 'https://img.example/santi.jpg',
+      year: '2023',
+      index: 3,
+      total_episodes: 5,
+      play_time: 1080,
+      total_time: 2400,
+      save_time: 1100,
+    },
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('enableOptimization', 'false');
+    mockRenderRealEpisodeSelectorEpisodes = true;
+    mockEpisodeWatchStatusMap = undefined;
+    mockSourceChangeHandler = undefined;
+    mockEpisodeChangeHandler = undefined;
+    mockArtPlayerInstance = undefined;
+    mockArtPlayerEventHandlers.clear();
+    mockArtPlayerEventHandlerLists.clear();
+    mockManifestParsedHandlers.length = 0;
+    mockHlsErrorHandlers.length = 0;
+    mockUseRealArtPlayer = false;
+    mockUseRealMediaAdapter = false;
+    mockDefaultPlayerDuration = 2400;
+    mockedGetPlayRecordsForContent.mockReset();
+    mockedGetPlayRecordsForContent.mockResolvedValue(initialRecords);
+    mockedRequestPlayRecordsForContent.mockReset();
+    mockedRequestPlayRecordsForContent.mockResolvedValue(initialRecords);
+    mockedSavePlayRecordKeys.mockReset();
+    mockedSavePlayRecordKeys.mockResolvedValue(undefined);
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        if (url.includes('source=watchSrc2')) {
+          return { ok: true, json: async () => sourceTwo } as Response;
+        }
+        return { ok: true, json: async () => sourceOne } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [sourceOne, sourceTwo] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+  });
+
+  afterEach(() => {
+    mockRenderRealEpisodeSelectorEpisodes = false;
+    mockEpisodeWatchStatusMap = undefined;
+    global.fetch = originalFetch;
+    localStorage.clear();
+  });
+
+  it('renders initial watched/in-progress states, updates live after episode switch and video:ended, and preserves status across source switch', async () => {
+    mockSearchParams = new URLSearchParams(
+      'source=watchSrc1&id=101&title=%E4%B8%89%E4%BD%93&year=2023&episode=2'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+
+    // Initial watched (Ep 1) and in-progress (Ep 3, 45%) render immediately
+    expect(
+      screen.getByRole('button', { name: '第1集，已看完' })
+    ).toHaveAttribute('data-watch-state', 'watched');
+    expect(screen.getByRole('button', { name: '第2集' })).toHaveAttribute(
+      'aria-current',
+      'true'
+    );
+    expect(
+      screen.getByRole('button', { name: '第3集，已看45%' })
+    ).toHaveAttribute('data-watch-state', 'in-progress');
+    expect(screen.getByTestId('episode-progress-bar-3')).toHaveStyle({
+      width: '45%',
+    });
+    expect(screen.getByRole('button', { name: '第4集' })).toHaveAttribute(
+      'data-watch-state',
+      'unwatched'
+    );
+
+    const initialReadCalls = mockedGetPlayRecordsForContent.mock.calls.length;
+
+    // Make Ep 2 ready at 600s / 2400s (25%)
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await Promise.resolve();
+    });
+    if (!mockArtPlayerInstance) {
+      throw new Error('ArtPlayer instance not initialized');
+    }
+    mockArtPlayerInstance.currentTime = 600;
+    mockArtPlayerInstance.duration = 2400;
+    mockArtPlayerInstance.video.currentTime = 600;
+    mockArtPlayerInstance.video.duration = 2400;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await Promise.resolve();
+    });
+
+    // Click Ep 4 -> leaving Ep 2 saves locally and updates Ep 2 to 25% in-progress without extra network GET
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '第4集' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '第2集，已看25%' })
+      ).toHaveAttribute('data-watch-state', 'in-progress');
+    });
+    expect(screen.getByTestId('episode-progress-bar-2')).toHaveStyle({
+      width: '25%',
+    });
+    expect(mockedGetPlayRecordsForContent).toHaveBeenCalledTimes(
+      initialReadCalls
+    );
+
+    // Ep 4 becomes ready and finishes (video:ended) -> advances to Ep 5 and marks Ep 4 watched
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await Promise.resolve();
+    });
+    mockArtPlayerInstance.currentTime = 2400;
+    mockArtPlayerInstance.duration = 2400;
+    mockArtPlayerInstance.video.currentTime = 2400;
+    mockArtPlayerInstance.video.duration = 2400;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:ended')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '第4集，已看完' })
+      ).toHaveAttribute('data-watch-state', 'watched');
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '5'
+    );
+
+    // Switch source to alternate source (same contentKey) -> all watch states preserved
+    await act(async () => {
+      await mockSourceChangeHandler?.('watchSrc2', '202', '三体');
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'watchSrc2'
+    );
+    expect(
+      screen.getByRole('button', { name: '第1集，已看完' })
+    ).toHaveAttribute('data-watch-state', 'watched');
+    expect(
+      screen.getByRole('button', { name: '第2集，已看25%' })
+    ).toHaveAttribute('data-watch-state', 'in-progress');
+    expect(
+      screen.getByRole('button', { name: '第3集，已看45%' })
+    ).toHaveAttribute('data-watch-state', 'in-progress');
+    expect(
+      screen.getByRole('button', { name: '第4集，已看完' })
+    ).toHaveAttribute('data-watch-state', 'watched');
+    expect(mockEpisodeWatchStatusMap?.get(4)?.state).toBe('watched');
+  });
+
+  it('loads episode watch status once via getPlayRecordsForContent on search/Douban entry without initial source/id', async () => {
+    mockSearchParams = new URLSearchParams(
+      'title=%E4%B8%89%E4%BD%93&year=2023'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '第1集，已看完' })
+      ).toHaveAttribute('data-watch-state', 'watched');
+    });
+    expect(
+      screen.getByRole('button', { name: '第3集，已看45%' })
+    ).toHaveAttribute('data-watch-state', 'in-progress');
+    expect(mockedGetPlayRecordsForContent).toHaveBeenCalledTimes(1);
+    expect(mockedGetPlayRecordsForContent).toHaveBeenCalledWith(
+      {
+        contentKey: '三体::2023',
+        legacyRoute: { source: 'watchSrc1', id: '101' },
+      },
+      expect.any(AbortSignal)
+    );
   });
 });

@@ -16,6 +16,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -36,6 +37,7 @@ import {
   requestPlayRecordsForContent,
   savePlayRecordKeys,
 } from '@/lib/db.client';
+import { buildEpisodeWatchStatusMap } from '@/lib/episode-watch-status';
 import type { M3U8AdFilterDebugInfo } from '@/lib/hls-ad-filter';
 import {
   analyzeM3U8AdCandidates,
@@ -219,6 +221,7 @@ import {
 } from '@/lib/tv-interaction';
 import {
   PlaybackFeedbackInput,
+  PlayRecord,
   SearchResult,
   SOURCE_CORS_BLOCKED_REASON,
   SourcePlaybackMode,
@@ -245,6 +248,7 @@ import {
   buildWatchProgressContentKey,
   getWatchProgressAuthorityMode,
   isWatchProgressDualWriteEnabled,
+  mergeWatchProgressRecords,
   planEpisodeChangeSave,
   planLatestWatchProgressForContent,
   planWatchProgressRead,
@@ -1129,6 +1133,7 @@ function PlayEpisodeColumn({
         currentSource={session.startupPresentation ? '' : session.currentSource}
         currentId={session.startupPresentation ? '' : session.currentId}
         currentPlaybackVerified={session.currentPlaybackVerified}
+        episodeWatchStatusMap={session.episodeWatchStatusMap}
         videoTitle={session.searchTitle || session.videoTitle}
         availableSources={session.availableSources}
         sourceSearchLoading={session.sourceSearchLoading}
@@ -1202,6 +1207,29 @@ function PlayReadyView({
       </div>
     </PageLayout>
   );
+}
+
+const EMPTY_CONTENT_PLAY_RECORDS: Record<string, PlayRecord> = {};
+
+function mergeContentPlayRecordMaps(
+  existing: Record<string, PlayRecord>,
+  incoming: Record<string, PlayRecord>
+): Record<string, PlayRecord> {
+  let next: Record<string, PlayRecord> | null = null;
+  for (const [key, record] of Object.entries(incoming)) {
+    if (!record) continue;
+    const current = (next ?? existing)[key];
+    const winner = current
+      ? mergeWatchProgressRecords([current, record])
+      : record;
+    if (winner && winner !== current) {
+      if (!next) {
+        next = { ...existing };
+      }
+      next[key] = winner;
+    }
+  }
+  return next ?? existing;
 }
 
 function PlayPageClient() {
@@ -1292,6 +1320,132 @@ function usePlayPageSession() {
   useEffect(() => {
     searchTitleRef.current = searchTitle;
   }, [searchTitle]);
+
+  const [contentPlayRecordsState, setContentPlayRecordsState] = useState<{
+    contentKey: string;
+    records: Record<string, PlayRecord>;
+  }>({ contentKey: '', records: EMPTY_CONTENT_PLAY_RECORDS });
+  const loadedContentPlayRecordsKeyRef = useRef<string>('');
+
+  const currentContentKey = useMemo(
+    () =>
+      buildWatchProgressContentKey({
+        title: videoTitle || searchTitle || '',
+        year: videoYear || '',
+      }),
+    [videoTitle, searchTitle, videoYear]
+  );
+
+  const mergeContentPlayRecords = useCallback(
+    (targetContentKey: string, incoming: Record<string, PlayRecord>) => {
+      if (!targetContentKey) return;
+      setContentPlayRecordsState((prev) => {
+        if (prev.contentKey !== targetContentKey) {
+          return {
+            contentKey: targetContentKey,
+            records: { ...incoming },
+          };
+        }
+        const merged = mergeContentPlayRecordMaps(prev.records, incoming);
+        return merged === prev.records
+          ? prev
+          : { contentKey: targetContentKey, records: merged };
+      });
+    },
+    []
+  );
+
+  const updateContentPlayRecord = useCallback(
+    (targetContentKey: string, storageKey: string, record: PlayRecord) => {
+      if (!targetContentKey || !storageKey) return;
+      setContentPlayRecordsState((prev) => {
+        const base =
+          prev.contentKey === targetContentKey
+            ? prev.records
+            : EMPTY_CONTENT_PLAY_RECORDS;
+        const existing = base[storageKey];
+        if (existing && existing.save_time > record.save_time) {
+          return prev;
+        }
+        return {
+          contentKey: targetContentKey,
+          records: {
+            ...base,
+            [storageKey]: record,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  // Fallback load for entry paths without initial source/id (e.g. Douban/Hero
+  // search) or when resolved detail metadata refines the contentKey.
+  useEffect(() => {
+    if (!detail || !currentSource || !currentId || !currentContentKey) {
+      return;
+    }
+    if (loadedContentPlayRecordsKeyRef.current === currentContentKey) {
+      return;
+    }
+    const controller = new AbortController();
+    const targetContentKey = currentContentKey;
+    let settled = false;
+    loadedContentPlayRecordsKeyRef.current = targetContentKey;
+    void getPlayRecordsForContent(
+      {
+        contentKey: targetContentKey,
+        legacyRoute: { source: currentSource, id: currentId },
+      },
+      controller.signal
+    )
+      .then((records) => {
+        if (controller.signal.aborted) return;
+        settled = true;
+        const normalized =
+          records && typeof records === 'object'
+            ? records
+            : EMPTY_CONTENT_PLAY_RECORDS;
+        mergeContentPlayRecords(targetContentKey, normalized);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          settled = true;
+        }
+      });
+
+    return () => {
+      controller.abort();
+      if (
+        !settled &&
+        loadedContentPlayRecordsKeyRef.current === targetContentKey
+      ) {
+        loadedContentPlayRecordsKeyRef.current = '';
+      }
+    };
+  }, [
+    currentContentKey,
+    currentId,
+    currentSource,
+    detail,
+    mergeContentPlayRecords,
+  ]);
+
+  const episodeWatchStatusMap = useMemo(() => {
+    const records =
+      contentPlayRecordsState.contentKey === currentContentKey
+        ? contentPlayRecordsState.records
+        : EMPTY_CONTENT_PLAY_RECORDS;
+    return buildEpisodeWatchStatusMap({
+      records,
+      contentKey: currentContentKey,
+      legacyRoute:
+        currentSource && currentId
+          ? { source: currentSource, id: currentId }
+          : null,
+      authorityMode: getWatchProgressAuthorityMode(),
+    });
+  }, [contentPlayRecordsState, currentContentKey, currentSource, currentId]);
 
   // Eagerly warm artplayer chunk on /play mount while search/detail/history run.
   const artplayerModulePromiseRef = useRef<Promise<any> | null>(null);
@@ -4817,6 +4971,14 @@ function usePlayPageSession() {
         inFlightPlayRecordsReadRef.current = null;
       }
       if (
+        records &&
+        typeof records === 'object' &&
+        getPlaybackContentKey() === contentKey
+      ) {
+        loadedContentPlayRecordsKeyRef.current = contentKey;
+        mergeContentPlayRecords(contentKey, records);
+      }
+      if (
         userRewoundRef.current ||
         artPlayerRef.current !== player ||
         progressMediaEpochRef.current !== mediaEpoch ||
@@ -7393,6 +7555,17 @@ function usePlayPageSession() {
         videoYearRef.current = urlYear;
         needPreferRef.current = urlNeedPrefer;
         if (!options.retry) {
+          const entryContentKey = buildWatchProgressContentKey({
+            title: urlTitle || urlSearchTitle,
+            year: urlYear,
+          });
+          if (loadedContentPlayRecordsKeyRef.current !== entryContentKey) {
+            loadedContentPlayRecordsKeyRef.current = '';
+            setContentPlayRecordsState({
+              contentKey: '',
+              records: EMPTY_CONTENT_PLAY_RECORDS,
+            });
+          }
           abortNextEpisodePrewarm('title-change');
           lastActiveHlsSourceKeyRef.current = '';
           lastSameSourceHlsBwRef.current = null;
@@ -7493,6 +7666,12 @@ function usePlayPageSession() {
                 controller.signal
               );
               if (cancelled) return null;
+              const normalizedRecords =
+                records && typeof records === 'object'
+                  ? records
+                  : EMPTY_CONTENT_PLAY_RECORDS;
+              loadedContentPlayRecordsKeyRef.current = contentKey;
+              mergeContentPlayRecords(contentKey, normalizedRecords);
               const input = {
                 ...scope,
                 records,
@@ -9193,6 +9372,10 @@ function usePlayPageSession() {
           userRewound: rewindGeneration > 0,
         }
       );
+
+      if (getPlaybackContentKey() === contentKey) {
+        updateContentPlayRecord(contentKey, writePlan.primaryKey, record);
+      }
 
       // Leaving-episode records still persist, but their completion must not
       // publish into another media epoch/session. Request order, not progress
@@ -11778,6 +11961,7 @@ function usePlayPageSession() {
     inPlayerFailure,
     isEpisodeSelectorCollapsed,
     episodeSelectorTab,
+    episodeWatchStatusMap,
     setEpisodeSelectorTab,
     handleOpenRecoveryPanel,
     handleRetryPlayback,
