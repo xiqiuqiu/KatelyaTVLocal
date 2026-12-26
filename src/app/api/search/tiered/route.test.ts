@@ -435,6 +435,134 @@ describe('GET /api/search/tiered', () => {
     expect(recoveredBody.results).toHaveLength(2);
   });
 
+  it('tier=1 rotates the exploration slot hourly based on Date.now() without losing sites', async () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const baseHour = 480_000 * HOUR_MS; // 480_000 % 3 === 0
+
+    jest.mocked(getConfig).mockResolvedValue(createConfig(8));
+    jest.mocked(readSiteTierScores).mockResolvedValue(
+      new Map([
+        [
+          'site-1',
+          {
+            siteKey: 'site-1',
+            score: 95,
+            sampleCount: 5,
+            unavailableRate: 0,
+            updatedAt: 1000,
+          },
+        ],
+        [
+          'site-2',
+          {
+            siteKey: 'site-2',
+            score: 90,
+            sampleCount: 5,
+            unavailableRate: 0,
+            updatedAt: 1000,
+          },
+        ],
+        [
+          'site-3',
+          {
+            siteKey: 'site-3',
+            score: 85,
+            sampleCount: 5,
+            unavailableRate: 0,
+            updatedAt: 1000,
+          },
+        ],
+        [
+          'site-4',
+          {
+            siteKey: 'site-4',
+            score: 80,
+            sampleCount: 5,
+            unavailableRate: 0,
+            updatedAt: 1000,
+          },
+        ],
+        [
+          'site-5',
+          {
+            siteKey: 'site-5',
+            score: 75,
+            sampleCount: 4,
+            unavailableRate: 0,
+            updatedAt: 1000,
+          },
+        ],
+        [
+          'site-8',
+          {
+            siteKey: 'site-8',
+            score: 5,
+            sampleCount: 4,
+            unavailableRate: 100,
+            updatedAt: 1000,
+          },
+        ],
+      ])
+    );
+    jest
+      .mocked(searchFromApi)
+      .mockImplementation(async (site) => [makeResult(site.key, '1')]);
+
+    const nowSpy = jest.spyOn(Date, 'now');
+    const allConfiguredKeys = Array.from(
+      { length: 8 },
+      (_, idx) => `site-${idx + 1}`
+    );
+
+    try {
+      const expectedSlots = ['site-5', 'site-6', 'site-7', 'site-5'];
+      const observedSlots: string[] = [];
+
+      for (
+        let hourOffset = 0;
+        hourOffset < expectedSlots.length;
+        hourOffset++
+      ) {
+        nowSpy.mockReturnValue(baseHour + hourOffset * HOUR_MS + 1000);
+
+        const response = await GET(
+          new Request(
+            'https://example.com/api/search/tiered?q=%E4%B8%89%E4%BD%93&tier=1&limit=5'
+          ) as unknown as Request
+        );
+        expect(response.status).toBe(200);
+
+        const body = (await response.json()) as {
+          tier1SiteKeys: string[];
+          remainingSiteKeys: string[];
+          totalSites: number;
+        };
+
+        expect(body.tier1SiteKeys.length).toBeLessThanOrEqual(5);
+        expect(body.tier1SiteKeys).toEqual([
+          'site-1',
+          'site-2',
+          'site-3',
+          'site-4',
+          expectedSlots[hourOffset],
+        ]);
+        expect(body.tier1SiteKeys).not.toContain('site-8');
+        expect(body.totalSites).toBe(8);
+
+        const combined = [...body.tier1SiteKeys, ...body.remainingSiteKeys];
+        expect(combined).toHaveLength(8);
+        expect(new Set(combined).size).toBe(8);
+        expect([...combined].sort()).toEqual([...allConfiguredKeys].sort());
+
+        observedSlots.push(body.tier1SiteKeys[4]);
+      }
+
+      expect(observedSlots).toEqual(expectedSlots);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('tier=2 stream=1 clamps sites <= 18, emits NDJSON batches + done line with streaming headers', async () => {
     const requestedKeys = Array.from({ length: 22 }, (_, i) => `site-${i + 1}`);
     requestedKeys.push('unknown-site', 'site-1'); // duplicate & unknown

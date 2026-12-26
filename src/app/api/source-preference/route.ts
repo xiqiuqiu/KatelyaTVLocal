@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 
 import { addCorsHeaders, handleOptionsRequest } from '@/lib/cors';
 import { episodeMediaKey } from '@/lib/episode-media-key';
+import { getQualityTierRank } from '@/lib/playback-quality-upgrade';
 import {
   type SourceProbeOptions,
   probeSourcePlaybackWithCache,
@@ -38,7 +39,67 @@ const STARTUP_PROBE_DEADLINE_MS = 2800;
 const FRESH_PROBE_METRICS_LIMIT = 8;
 const FRESH_PROBE_METRICS_CONCURRENCY = 2;
 const FRESH_PROBE_SPEED_TTL_MS = 6 * 60 * 60 * 1000;
+const LOW_DECLARED_QUALITY_MAX_RANK = getQualityTierRank('480p');
 type RuntimeSource = Record<string, unknown>;
+
+function mergeQualityLabel(
+  liveLabel?: string | null,
+  rankedLabel?: string | null
+): string | null {
+  const normalizedLive = liveLabel?.trim() || null;
+  const normalizedRanked = rankedLabel?.trim() || null;
+
+  if (!normalizedLive) {
+    return normalizedRanked;
+  }
+  if (!normalizedRanked) {
+    return normalizedLive;
+  }
+
+  const liveRank = getQualityTierRank(normalizedLive);
+  const rankedRank = getQualityTierRank(normalizedRanked);
+  if (liveRank <= LOW_DECLARED_QUALITY_MAX_RANK && rankedRank > liveRank) {
+    return normalizedRanked;
+  }
+
+  return normalizedLive;
+}
+
+function mergeLiveWithRankedResult(
+  result: SourcePreferenceResult,
+  ranked: SourcePreferenceResult | undefined
+): SourcePreferenceResult {
+  if (!ranked) {
+    return result;
+  }
+
+  const hasLiveSpeed =
+    Boolean(result.speedLabel) || typeof result.speedKbps === 'number';
+  const speedLabel = result.speedLabel || ranked.speedLabel;
+
+  return {
+    ...result,
+    qualityLabel: mergeQualityLabel(result.qualityLabel, ranked.qualityLabel),
+    speedLabel,
+    speedSource: hasLiveSpeed
+      ? result.speedSource ?? ranked.speedSource
+      : ranked.speedSource ?? result.speedSource,
+    speedUpdatedAt: result.speedUpdatedAt ?? ranked.speedUpdatedAt,
+    speedPending: hasLiveSpeed
+      ? result.speedPending ?? ranked.speedPending
+      : ranked.speedPending ?? result.speedPending,
+    speedKbps: result.speedKbps ?? ranked.speedKbps,
+    latencyMs: result.latencyMs ?? ranked.latencyMs,
+    pingTimeMs: result.pingTimeMs ?? ranked.pingTimeMs,
+    effectiveBitrateKbps:
+      result.effectiveBitrateKbps ?? ranked.effectiveBitrateKbps,
+    headroomRatio: result.headroomRatio ?? ranked.headroomRatio,
+    stabilityScore: result.stabilityScore ?? ranked.stabilityScore,
+    updatedAt: result.updatedAt ?? ranked.updatedAt,
+    rankScore: ranked.rankScore,
+    rankScoreWithoutCron: ranked.rankScoreWithoutCron,
+  };
+}
 interface FreshProbeEnv {
   DB: {
     prepare: (query: string) => {
@@ -383,7 +444,14 @@ async function probeFreshMetricsForVisibleSources({
         );
 
         const existing = existingResults.get(source.sourceKey);
+        const ranked = rankedByKey.get(source.sourceKey);
         const speedLabel = formatSourceSpeedKbps(result.firstSegmentSpeedKbps);
+        const resolvedSpeedLabel =
+          speedLabel || existing?.speedLabel || ranked?.speedLabel || null;
+        const baselineQualityLabel = mergeQualityLabel(
+          existing?.qualityLabel,
+          ranked?.qualityLabel
+        );
 
         return {
           ...(existing || {}),
@@ -393,32 +461,58 @@ async function probeFreshMetricsForVisibleSources({
           domain: result.domain || existing?.domain || null,
           upstreamStatus: result.upstreamStatus,
           probeTimeMs: result.probeTimeMs ?? existing?.probeTimeMs,
-          qualityLabel:
-            result.resolutionLabel ?? existing?.qualityLabel ?? null,
-          speedLabel: speedLabel || existing?.speedLabel || null,
-          speedSource: speedLabel ? 'backend' : existing?.speedSource || 'none',
-          speedUpdatedAt: speedLabel ? measuredAt : existing?.speedUpdatedAt,
-          speedPending: !speedLabel,
+          qualityLabel: mergeQualityLabel(
+            result.resolutionLabel,
+            baselineQualityLabel
+          ),
+          speedLabel: resolvedSpeedLabel,
+          speedSource: speedLabel
+            ? 'backend'
+            : existing?.speedSource || ranked?.speedSource || 'none',
+          speedUpdatedAt: speedLabel
+            ? measuredAt
+            : existing?.speedUpdatedAt ?? ranked?.speedUpdatedAt,
+          speedPending: speedLabel
+            ? false
+            : existing?.speedPending ??
+              ranked?.speedPending ??
+              !resolvedSpeedLabel,
           pingTimeMs:
             result.firstSegmentLatencyMs ??
             existing?.pingTimeMs ??
+            ranked?.pingTimeMs ??
             result.probeTimeMs ??
             null,
           latencyMs:
-            result.firstSegmentLatencyMs ?? existing?.latencyMs ?? null,
+            result.firstSegmentLatencyMs ??
+            existing?.latencyMs ??
+            ranked?.latencyMs ??
+            null,
           speedKbps:
-            result.firstSegmentSpeedKbps ?? existing?.speedKbps ?? null,
+            result.firstSegmentSpeedKbps ??
+            existing?.speedKbps ??
+            ranked?.speedKbps ??
+            null,
           effectiveBitrateKbps:
             result.effectiveBitrateKbps ??
             existing?.effectiveBitrateKbps ??
+            ranked?.effectiveBitrateKbps ??
             null,
           headroomRatio:
-            result.headroomRatio ?? existing?.headroomRatio ?? undefined,
-          stabilityScore: existing?.stabilityScore,
-          updatedAt: Math.max(existing?.updatedAt || 0, measuredAt),
+            result.headroomRatio ??
+            existing?.headroomRatio ??
+            ranked?.headroomRatio ??
+            undefined,
+          stabilityScore: existing?.stabilityScore ?? ranked?.stabilityScore,
+          updatedAt: Math.max(
+            existing?.updatedAt || 0,
+            ranked?.updatedAt || 0,
+            measuredAt
+          ),
           rankingSource: existing?.rankingSource || 'd1',
-          rankScore: existing?.rankScore,
-          rankScoreWithoutCron: existing?.rankScoreWithoutCron,
+          rankScore: existing?.rankScore ?? ranked?.rankScore,
+          rankScoreWithoutCron:
+            existing?.rankScoreWithoutCron ?? ranked?.rankScoreWithoutCron,
         };
       } catch {
         return null;
@@ -623,12 +717,10 @@ async function buildSourcePreferenceResponse(
   });
   liveResults.forEach((result) => {
     if (result.sourceKey) {
-      const ranked = rankedByKey.get(result.sourceKey);
-      resultMap.set(result.sourceKey, {
-        ...result,
-        rankScore: ranked?.rankScore,
-        rankScoreWithoutCron: ranked?.rankScoreWithoutCron,
-      });
+      resultMap.set(
+        result.sourceKey,
+        mergeLiveWithRankedResult(result, rankedByKey.get(result.sourceKey))
+      );
     }
   });
 

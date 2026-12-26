@@ -974,4 +974,348 @@ describe('source preference route', () => {
       ]),
     });
   });
+
+  it('preserves D1 qualityLabel, stabilityScore, and speed/bitrate metrics when live probe reports a fake 480p header', async () => {
+    const speedUpdatedAt = 1710000123000;
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'ruyi-6573',
+        kind: 'direct',
+        reason: '7 天快照优先直连',
+        domain: 'old.ruyi.example',
+        rankScore: 86.5,
+        rankScoreWithoutCron: 64,
+        stabilityScore: 84,
+        qualityLabel: '720p',
+        speedLabel: '1.8 MB/s',
+        speedSource: 'feedback',
+        speedUpdatedAt,
+        speedPending: false,
+        speedKbps: 14745,
+        latencyMs: 185,
+        pingTimeMs: 160,
+        effectiveBitrateKbps: 2800,
+        headroomRatio: 2.1,
+        updatedAt: speedUpdatedAt,
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache.mockResolvedValue({
+      kind: 'direct',
+      reason: '播放列表和首个媒体片段可访问',
+      domain: 'live.ruyi.example',
+      upstreamStatus: 200,
+      probeTimeMs: 310,
+      cacheState: 'miss',
+      qualityLabel: '480p',
+    });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        body: JSON.stringify({
+          allowLiveProbeFallback: true,
+          sources: [
+            {
+              sourceKey: 'ruyi-6573',
+              episodeUrl: 'https://live.ruyi.example/6573/index.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    const payload = (await response.json()) as {
+      results: Array<Record<string, unknown>>;
+    };
+    expect(payload.results).toEqual([
+      expect.objectContaining({
+        sourceKey: 'ruyi-6573',
+        kind: 'direct',
+        reason: '播放列表和首个媒体片段可访问',
+        domain: 'live.ruyi.example',
+        upstreamStatus: 200,
+        probeTimeMs: 310,
+        cacheState: 'miss',
+        rankingSource: 'live',
+        rankScore: 86.5,
+        rankScoreWithoutCron: 64,
+        qualityLabel: '720p',
+        stabilityScore: 84,
+        speedLabel: '1.8 MB/s',
+        speedSource: 'feedback',
+        speedUpdatedAt,
+        speedPending: false,
+        speedKbps: 14745,
+        latencyMs: 185,
+        pingTimeMs: 160,
+        effectiveBitrateKbps: 2800,
+        headroomRatio: 2.1,
+      }),
+    ]);
+  });
+
+  it('preserves D1 1080p qualityLabel and stabilityScore when media_direct live probe returns null qualityLabel', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'direct-1080',
+        kind: 'direct',
+        reason: '历史直连',
+        domain: 'cdn.direct.example',
+        rankScore: 91,
+        stabilityScore: 92,
+        qualityLabel: '1080p',
+        speedLabel: '2.4 MB/s',
+        speedSource: 'backend',
+        speedUpdatedAt: 1710000200000,
+        speedPending: false,
+        speedKbps: 19660,
+        pingTimeMs: 140,
+        latencyMs: 150,
+        effectiveBitrateKbps: 4200,
+        headroomRatio: 2.4,
+        updatedAt: 1710000200000,
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache.mockResolvedValue({
+      kind: 'direct',
+      reason: '媒体地址可直接访问',
+      domain: 'cdn.direct.example',
+      upstreamStatus: 200,
+      probeTimeMs: 190,
+      cacheState: 'hit',
+      qualityLabel: null,
+    });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        body: JSON.stringify({
+          allowLiveProbeFallback: true,
+          sources: [
+            {
+              sourceKey: 'direct-1080',
+              episodeUrl: 'https://cdn.direct.example/ep1.mp4',
+            },
+          ],
+        }),
+      })
+    );
+
+    const payload = (await response.json()) as {
+      results: Array<Record<string, unknown>>;
+    };
+    expect(payload.results).toEqual([
+      expect.objectContaining({
+        sourceKey: 'direct-1080',
+        kind: 'direct',
+        reason: '媒体地址可直接访问',
+        domain: 'cdn.direct.example',
+        upstreamStatus: 200,
+        probeTimeMs: 190,
+        cacheState: 'hit',
+        qualityLabel: '1080p',
+        stabilityScore: 92,
+        speedLabel: '2.4 MB/s',
+        speedSource: 'backend',
+        speedPending: false,
+        pingTimeMs: 140,
+        latencyMs: 150,
+        effectiveBitrateKbps: 4200,
+        headroomRatio: 2.4,
+      }),
+    ]);
+  });
+
+  it('prefers live 4K qualityLabel over stale D1 2K or null while keeping D1 stabilityScore', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'mdzy-2k',
+        kind: 'direct',
+        rankScore: 94,
+        stabilityScore: 89,
+        qualityLabel: '2K',
+        speedLabel: '3.1 MB/s',
+        speedSource: 'backend',
+        speedPending: false,
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'mdzy-null',
+        kind: 'direct',
+        rankScore: 92,
+        stabilityScore: 81,
+        qualityLabel: null,
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache.mockResolvedValue({
+      kind: 'direct',
+      reason: '播放列表和首个媒体片段可访问',
+      domain: 'cdn.mdzy.example',
+      upstreamStatus: 200,
+      probeTimeMs: 240,
+      cacheState: 'miss',
+      qualityLabel: '4K',
+    });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        body: JSON.stringify({
+          allowLiveProbeFallback: true,
+          sources: [
+            {
+              sourceKey: 'mdzy-2k',
+              episodeUrl: 'https://cdn.mdzy.example/ep1/index.m3u8',
+            },
+            {
+              sourceKey: 'mdzy-null',
+              episodeUrl: 'https://cdn.mdzy.example/ep2/index.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    const payload = (await response.json()) as {
+      results: Array<Record<string, unknown>>;
+    };
+    expect(payload.results).toEqual([
+      expect.objectContaining({
+        sourceKey: 'mdzy-2k',
+        kind: 'direct',
+        qualityLabel: '4K',
+        stabilityScore: 89,
+        speedLabel: '3.1 MB/s',
+      }),
+      expect.objectContaining({
+        sourceKey: 'mdzy-null',
+        kind: 'direct',
+        qualityLabel: '4K',
+        stabilityScore: 81,
+      }),
+    ]);
+  });
+
+  it('does not downgrade D1 qualityLabel during fresh-metrics probing when resolutionLabel is <= 480p or null, but upgrades to 4K', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'ruyi-fresh',
+        kind: 'direct',
+        rankScore: 90,
+        stabilityScore: 85,
+        qualityLabel: '720p',
+        speedLabel: null,
+        speedKbps: null,
+        effectiveBitrateKbps: 2600,
+        headroomRatio: 1.9,
+        updatedAt: 1710000000000,
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'direct-fresh',
+        kind: 'direct',
+        rankScore: 88,
+        stabilityScore: 90,
+        qualityLabel: '1080p',
+        speedLabel: null,
+        speedKbps: null,
+        updatedAt: 1710000000000,
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'mdzy-fresh',
+        kind: 'direct',
+        rankScore: 86,
+        stabilityScore: 87,
+        qualityLabel: '2K',
+        speedLabel: null,
+        speedKbps: null,
+        updatedAt: 1710000000000,
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedProbePlaybackForRanking
+      .mockResolvedValueOnce({
+        kind: 'direct',
+        reason: '后端首段探测通过',
+        domain: 'ruyi.example',
+        probeTimeMs: 420,
+        resolutionLabel: '480p',
+        firstSegmentLatencyMs: 210,
+        firstSegmentSpeedKbps: 4096,
+      })
+      .mockResolvedValueOnce({
+        kind: 'direct',
+        reason: '媒体地址可直接访问',
+        domain: 'direct.example',
+        probeTimeMs: 180,
+        resolutionLabel: null,
+        firstSegmentLatencyMs: null,
+        firstSegmentSpeedKbps: null,
+      })
+      .mockResolvedValueOnce({
+        kind: 'direct',
+        reason: '后端首段探测通过',
+        domain: 'mdzy.example',
+        probeTimeMs: 390,
+        resolutionLabel: '4K',
+        firstSegmentLatencyMs: 190,
+        firstSegmentSpeedKbps: 8192,
+      });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        body: JSON.stringify({
+          allowLiveProbeFallback: false,
+          includeFreshProbeMetrics: true,
+          sources: [
+            {
+              sourceKey: 'ruyi-fresh',
+              episodeUrl: 'https://ruyi.example/1.m3u8',
+            },
+            {
+              sourceKey: 'direct-fresh',
+              episodeUrl: 'https://direct.example/1.mp4',
+            },
+            {
+              sourceKey: 'mdzy-fresh',
+              episodeUrl: 'https://mdzy.example/1.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    const payload = (await response.json()) as {
+      results: Array<Record<string, unknown>>;
+    };
+    expect(payload.results).toEqual([
+      expect.objectContaining({
+        sourceKey: 'ruyi-fresh',
+        qualityLabel: '720p',
+        stabilityScore: 85,
+        effectiveBitrateKbps: 2600,
+        headroomRatio: 1.9,
+        speedKbps: 4096,
+      }),
+      expect.objectContaining({
+        sourceKey: 'direct-fresh',
+        qualityLabel: '1080p',
+        stabilityScore: 90,
+      }),
+      expect.objectContaining({
+        sourceKey: 'mdzy-fresh',
+        qualityLabel: '4K',
+        stabilityScore: 87,
+        speedKbps: 8192,
+      }),
+    ]);
+  });
 });
