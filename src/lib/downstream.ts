@@ -70,33 +70,46 @@ function createLinkedTimeoutController(
   };
 }
 
-function parsePlayUrlGroups(value?: string | null): string[][] {
+interface ParsedPlayUrlEntry {
+  title: string;
+  url: string;
+}
+
+function parsePlayUrlGroups(value?: string | null): ParsedPlayUrlEntry[][] {
   if (typeof value !== 'string') return [];
   return value.split('$$$').map((group) =>
     group
       .split('#')
       .map((episode) => {
-        const candidate = episode.slice(episode.indexOf('$') + 1).trim();
+        const dollarIndex = episode.indexOf('$');
+        const rawTitle =
+          dollarIndex >= 0 ? episode.slice(0, dollarIndex).trim() : '';
+        const candidate =
+          dollarIndex >= 0
+            ? episode.slice(dollarIndex + 1).trim()
+            : episode.trim();
         const url = candidate.replace(/\s+\([^)]*\)\s*$/, '');
         try {
           const parsed = new URL(url);
           return /^https?:$/.test(parsed.protocol) && !/\s/.test(url)
-            ? url
-            : '';
+            ? { title: rawTitle, url }
+            : null;
         } catch {
-          return '';
+          return null;
         }
       })
-      .filter(Boolean)
+      .filter((entry): entry is ParsedPlayUrlEntry => entry !== null)
   );
 }
 
-function selectPlaylistGroup(groups: string[][]): string[] {
-  let selected: string[] = [];
+function selectPlaylistGroup(
+  groups: ParsedPlayUrlEntry[][]
+): ParsedPlayUrlEntry[] {
+  let selected: ParsedPlayUrlEntry[] = [];
   let playlistCount = 0;
   for (const group of groups) {
-    const playlists = group.filter((url) =>
-      /\.m3u8$/i.test(new URL(url).pathname)
+    const playlists = group.filter((entry) =>
+      /\.m3u8$/i.test(new URL(entry.url).pathname)
     );
     if (playlists.length > playlistCount) {
       selected = group;
@@ -104,6 +117,27 @@ function selectPlaylistGroup(groups: string[][]): string[] {
     }
   }
   return selected;
+}
+
+function extractEpisodesAndTitles(entries: ParsedPlayUrlEntry[]): {
+  episodes: string[];
+  episode_titles?: string[];
+} {
+  const seenUrls = new Set<string>();
+  const episodes: string[] = [];
+  const titles: string[] = [];
+
+  for (const entry of entries) {
+    if (seenUrls.has(entry.url)) {
+      continue;
+    }
+    seenUrls.add(entry.url);
+    episodes.push(entry.url);
+    titles.push(entry.title);
+  }
+
+  const hasAnyTitle = titles.some((title) => title.length > 0);
+  return hasAnyTitle ? { episodes, episode_titles: titles } : { episodes };
 }
 
 export function normalizeDoubanScore(
@@ -116,13 +150,15 @@ export function normalizeDoubanScore(
 }
 
 function toSearchResult(item: ApiSearchItem, apiSite: ApiSite): SearchResult {
+  const { episodes, episode_titles } = extractEpisodesAndTitles(
+    selectPlaylistGroup(parsePlayUrlGroups(item.vod_play_url))
+  );
   return {
     id: item.vod_id.toString(),
     title: item.vod_name.trim().replace(/\s+/g, ' '),
     poster: item.vod_pic,
-    episodes: Array.from(
-      new Set(selectPlaylistGroup(parsePlayUrlGroups(item.vod_play_url)))
-    ),
+    episodes,
+    ...(episode_titles ? { episode_titles } : {}),
     source: apiSite.key,
     source_name: apiSite.name,
     class: item.vod_class,
@@ -427,12 +463,14 @@ export async function getDetailFromApi(
   const videoDetail = data.list[0];
   const groups = parsePlayUrlGroups(videoDetail.vod_play_url);
   const playlists = selectPlaylistGroup(groups);
-  let episodes = playlists.length > 0 ? playlists : groups[0] || [];
+  const selectedEntries = playlists.length > 0 ? playlists : groups[0] || [];
+  let { episodes, episode_titles } = extractEpisodesAndTitles(selectedEntries);
 
   // 如果播放源为空，则尝试从内容中解析 m3u8
   if (episodes.length === 0 && videoDetail.vod_content) {
     const matches = videoDetail.vod_content.match(M3U8_PATTERN) || [];
     episodes = matches.map((link: string) => link.replace(/^\$/, ''));
+    episode_titles = undefined;
   }
 
   return {
@@ -440,6 +478,7 @@ export async function getDetailFromApi(
     title: videoDetail.vod_name,
     poster: videoDetail.vod_pic,
     episodes,
+    ...(episode_titles ? { episode_titles } : {}),
     source: apiSite.key,
     source_name: apiSite.name,
     class: videoDetail.vod_class,

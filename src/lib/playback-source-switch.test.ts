@@ -272,6 +272,69 @@ describe('getSourceSwitchTargetEpisodeIndex', () => {
       })
     ).toBe(0);
   });
+
+  it('aligns index-shifted episodes when currentEpisodeTitles and targetEpisodeTitles are provided', () => {
+    const zy360Titles = ['第1集', '第2集', '第2集', '第3集'];
+    const ruyiTitles = ['第1集', '第2集', '第3集'];
+    const ruyiUrls = [
+      'https://ruyi.test/1.m3u8',
+      'https://ruyi.test/2.m3u8',
+      'https://ruyi.test/3.m3u8',
+    ];
+
+    expect(
+      resolveSourceSwitchTargetEpisode({
+        currentEpisodeIndex: 3, // "第3集"
+        episodeCount: ruyiUrls.length,
+        episodes: ruyiUrls,
+        currentEpisodeTitles: zy360Titles,
+        targetEpisodeTitles: ruyiTitles,
+      })
+    ).toEqual({
+      targetEpisodeIndex: 2,
+      missingCurrentEpisode: false,
+      fallbackAvailable: false,
+    });
+  });
+
+  it('rejects switching a special episode onto a main episode at the same index', () => {
+    const mdzyTitles = ['第1集', '总集篇上', '第2集'];
+    const ruyiTitles = ['第1集', '第2集', '第3集'];
+    const ruyiUrls = [
+      'https://ruyi.test/1.m3u8',
+      'https://ruyi.test/2.m3u8',
+      'https://ruyi.test/3.m3u8',
+    ];
+
+    expect(
+      resolveSourceSwitchTargetEpisode({
+        currentEpisodeIndex: 1, // "总集篇上"
+        episodeCount: ruyiUrls.length,
+        episodes: ruyiUrls,
+        currentEpisodeTitles: mdzyTitles,
+        targetEpisodeTitles: ruyiTitles,
+      })
+    ).toEqual({
+      targetEpisodeIndex: null,
+      missingCurrentEpisode: true,
+      fallbackAvailable: true,
+    });
+
+    expect(
+      resolveSourceSwitchTargetEpisode({
+        currentEpisodeIndex: 1,
+        episodeCount: ruyiUrls.length,
+        episodes: ruyiUrls,
+        currentEpisodeTitles: mdzyTitles,
+        targetEpisodeTitles: ruyiTitles,
+        allowFallbackToFirstEpisode: true,
+      })
+    ).toEqual({
+      targetEpisodeIndex: 0,
+      missingCurrentEpisode: true,
+      fallbackAvailable: true,
+    });
+  });
 });
 
 describe('getAutoRecoveryResumeTime', () => {
@@ -535,5 +598,48 @@ describe('getNextRecoverySourceCandidate', () => {
         },
       })
     ).toEqual(candidates[4]);
+  });
+
+  it('preserves playback progress when switching across index-shifted sameLogicalEpisode', () => {
+    const plan = getSourceSwitchResumePlan({
+      currentEpisodeIndex: 223,
+      targetEpisodeIndex: 218,
+      sameLogicalEpisode: true,
+      currentPlayTime: 312.5,
+      existingResumeTime: null,
+      currentSourceKey: 'zy360-26134',
+      targetSourceKey: 'ruyi-20803',
+    });
+
+    expect(plan.resumeTime).toBeGreaterThan(300);
+    expect(plan.saveAfterCanPlay).toBe(true);
+  });
+
+  it('selects an index-shifted recovery candidate when episode_titles align', () => {
+    const shiftedCandidates = [
+      {
+        source: 'zy360',
+        id: '1',
+        episodes: ['u1', 'u2', 'u2-dup', 'u3'],
+        episode_titles: ['第1集', '第2集', '第2集', '第3集'],
+        statusKind: 'direct' as const,
+      },
+      {
+        source: 'ruyi',
+        id: '2',
+        episodes: ['r1', 'r2', 'r3'],
+        episode_titles: ['第1集', '第2集', '第3集'],
+        statusKind: 'direct' as const,
+      },
+    ];
+
+    expect(
+      getNextRecoverySourceCandidate({
+        candidates: shiftedCandidates,
+        currentSourceKey: 'zy360-1',
+        recoveredSourceKeys: new Set<string>(),
+        currentEpisodeIndex: 3, // "第3集"
+      })
+    ).toEqual(shiftedCandidates[1]);
   });
 });

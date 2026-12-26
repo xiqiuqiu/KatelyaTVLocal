@@ -980,3 +980,122 @@ describe('sessionFailedSourceKeys manualSwitch read model (Decision 5A)', () => 
     });
   });
 });
+
+describe('cross-source episode alignment in source availability (P3)', () => {
+  const zy360Titles = [
+    ...Array.from({ length: 109 }, (_, i) => `第${i + 1}话`),
+    '第110话',
+    '第110集',
+    '第111话',
+    '第111集',
+    '第112话',
+    '第112集',
+    ...Array.from({ length: 8 }, (_, i) => `第${i + 113}话`),
+    '第121话',
+    '第121集',
+    '第122话',
+    '第122话',
+    ...Array.from({ length: 97 }, (_, i) => `第${i + 123}集`),
+  ];
+  const mdzyTitles = [
+    ...Array.from({ length: 100 }, (_, i) => `第${i + 1}集`),
+    '总集篇上',
+    '总集篇下',
+    ...Array.from({ length: 119 }, (_, i) => `第${i + 101}集`),
+  ];
+  const ruyiTitles = Array.from({ length: 219 }, (_, i) => `第${i + 1}集`);
+
+  const zy360: SearchResult = {
+    ...createSource(
+      'zy360',
+      '1',
+      zy360Titles.map((_, i) => `https://zy360.example/ep-${i + 1}.m3u8`)
+    ),
+    episode_titles: zy360Titles,
+  };
+  const mdzy: SearchResult = {
+    ...createSource(
+      'mdzy',
+      '2',
+      mdzyTitles.map((_, i) => `https://mdzy.example/ep-${i + 1}.m3u8`)
+    ),
+    episode_titles: mdzyTitles,
+  };
+  const ruyi: SearchResult = {
+    ...createSource(
+      'ruyi',
+      '3',
+      ruyiTitles.map((_, i) => `https://ruyi.example/ep-${i + 1}.m3u8`)
+    ),
+    episode_titles: ruyiTitles,
+  };
+
+  it('recognizes index-shifted sources (zy360 224 vs mdzy 221 vs ruyi 219) on 第219集', () => {
+    const statuses = new Map<string, SourceStatus>([
+      ['mdzy-2', { kind: 'direct', reason: '推荐直连' }],
+      ['ruyi-3', { kind: 'direct', reason: '推荐直连' }],
+    ]);
+
+    const list = buildSourceAvailabilityList({
+      sources: [zy360, mdzy, ruyi],
+      currentSourceKey: 'zy360-1',
+      currentEpisodeIndex: 223, // zy360 "第219集"
+      statuses,
+    });
+
+    const mdzyItem = list.find((item) => item.sourceKey === 'mdzy-2');
+    expect(mdzyItem).toMatchObject({
+      availabilityKind: 'direct',
+      episode: {
+        exists: true,
+        url: 'https://mdzy.example/ep-221.m3u8',
+        episodeIndex: 220,
+      },
+      manualSwitch: { mode: 'switch-now' },
+      autoRecovery: { eligible: true },
+    });
+
+    const ruyiItem = list.find((item) => item.sourceKey === 'ruyi-3');
+    expect(ruyiItem).toMatchObject({
+      availabilityKind: 'direct',
+      episode: {
+        exists: true,
+        url: 'https://ruyi.example/ep-219.m3u8',
+        episodeIndex: 218,
+      },
+      manualSwitch: { mode: 'switch-now' },
+      autoRecovery: { eligible: true },
+    });
+
+    const recovery = selectRecoveryCandidate({
+      sources: [zy360, mdzy, ruyi],
+      currentSourceKey: 'zy360-1',
+      currentEpisodeIndex: 223,
+      statuses,
+    });
+    expect(recovery?.sourceKey).toBe('mdzy-2');
+    expect(recovery?.episode.episodeIndex).toBe(220);
+  });
+
+  it('supports explicit currentEpisodeTitles when the current source is not in the list and rejects unmatched specials', () => {
+    const statuses = new Map<string, SourceStatus>([
+      ['ruyi-3', { kind: 'direct', reason: '推荐直连' }],
+    ]);
+
+    // Watching mdzy[100]("总集篇上") — ruyi has 219 episodes but NO "总集篇上"
+    const list = buildSourceAvailabilityList({
+      sources: [ruyi],
+      currentSourceKey: 'mdzy-2',
+      currentEpisodeIndex: 100,
+      currentEpisodeTitles: mdzyTitles,
+      statuses,
+    });
+
+    expect(list[0]).toMatchObject({
+      availabilityKind: 'episode-missing',
+      episode: { exists: false, url: null },
+      manualSwitch: { mode: 'blocked', reason: '当前集不可用' },
+      autoRecovery: { eligible: false },
+    });
+  });
+});

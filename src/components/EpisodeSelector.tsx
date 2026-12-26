@@ -11,6 +11,7 @@ import React, {
   useState,
 } from 'react';
 
+import { resolveSourceSwitchTargetEpisode } from '@/lib/episode-alignment';
 import type { EpisodeWatchStatus } from '@/lib/episode-watch-status';
 import type { PlaybackProbeCoordinator } from '@/lib/playback-probe-coordinator';
 import { buildSourceAvailabilityList } from '@/lib/source-availability/index';
@@ -47,6 +48,41 @@ import EpisodeSelectorSources from '@/components/player/EpisodeSelectorSources';
 
 /** Stable default — inline `= []` would break memo/deps identity every render. */
 const EMPTY_SOURCES: SearchResult[] = [];
+
+function resolveSourceEpisodeTarget(
+  source: SearchResult,
+  currentEpisodeIndex: number,
+  currentEpisodeTitles: readonly string[] | null | undefined,
+  isCurrentSource: boolean
+): { episodeIndex: number; episodeUrl: string | null } {
+  const safeIndex = Math.max(0, currentEpisodeIndex);
+  if (isCurrentSource) {
+    const raw = source.episodes?.[safeIndex];
+    return {
+      episodeIndex: safeIndex,
+      episodeUrl: raw?.trim() ? raw : null,
+    };
+  }
+
+  const resolution = resolveSourceSwitchTargetEpisode({
+    currentEpisodeIndex: safeIndex,
+    episodeCount: source.episodes?.length ?? 0,
+    episodes: source.episodes,
+    currentEpisodeTitles,
+    targetEpisodeTitles: source.episode_titles,
+    requireCurrentEpisode: true,
+  });
+
+  if (resolution.targetEpisodeIndex === null) {
+    return { episodeIndex: safeIndex, episodeUrl: null };
+  }
+
+  const raw = source.episodes?.[resolution.targetEpisodeIndex];
+  return {
+    episodeIndex: resolution.targetEpisodeIndex,
+    episodeUrl: raw?.trim() ? raw : null,
+  };
+}
 
 function mergeVideoInfoMaps(
   precomputed: Map<string, SourceVideoInfo> | undefined,
@@ -151,6 +187,8 @@ interface EpisodeSelectorProps {
   tvMode?: boolean;
   /** 总集数 */
   totalEpisodes: number;
+  /** 每集原始标题（与集数 1:1 对应，用于选集展示与跨源对齐） */
+  episodeTitles?: string[];
   /** 每页显示多少集，默认 10 */
   episodesPerPage?: number;
   /** 当前选中的集数（1 开始） */
@@ -193,6 +231,7 @@ function useEpisodeSelectorState({
   onTabChange,
   tvMode = false,
   totalEpisodes,
+  episodeTitles,
   episodesPerPage = 10,
   value = 1,
   onChange,
@@ -244,13 +283,31 @@ function useEpisodeSelectorState({
   useEffect(() => {
     onProbeOutcomeRef.current = onProbeOutcome;
   }, [onProbeOutcome]);
+  const currentSourceKey =
+    currentSource && currentId
+      ? getSourceIdentityKey(currentSource, currentId)
+      : null;
+  const currentSourceEntry = currentSourceKey
+    ? availableSources.find(
+        (source) =>
+          getSourceIdentityKey(source.source, source.id) === currentSourceKey
+      )
+    : undefined;
+  const resolvedEpisodeTitles =
+    episodeTitles ?? currentSourceEntry?.episode_titles;
   const episodeGenerationRef = useRef(0);
+  const currentEpisodeIndex = Math.max(0, value - 1);
   const episodeScope = JSON.stringify(
-    availableSources.map(({ source, id, episodes }) => [
-      source,
-      id,
-      episodes?.[value - 1],
-    ])
+    availableSources.map((source) => {
+      const sourceKey = getSourceIdentityKey(source.source, source.id);
+      const { episodeUrl } = resolveSourceEpisodeTarget(
+        source,
+        currentEpisodeIndex,
+        resolvedEpisodeTitles,
+        sourceKey === currentSourceKey
+      );
+      return [source.source, source.id, episodeUrl];
+    })
   );
 
   useLayoutEffect(() => {
@@ -299,10 +356,6 @@ function useEpisodeSelectorState({
 
   // 是否倒序显示
   const [descending, setDescending] = useState<boolean>(false);
-  const currentSourceKey =
-    currentSource && currentId
-      ? getSourceIdentityKey(currentSource, currentId)
-      : null;
 
   const canReplaceSourceStatus = useCallback(
     (status: SourceStatus | null | undefined) =>
@@ -450,10 +503,17 @@ function useEpisodeSelectorState({
       const generation = episodeGenerationRef.current;
       const sourceKey = getSourceIdentityKey(source.source, source.id);
       const existingStatus = sourceStatusMapRef.current.get(sourceKey);
+      const { episodeIndex: probeEpisodeIndex, episodeUrl } =
+        resolveSourceEpisodeTarget(
+          source,
+          currentEpisodeIndex,
+          resolvedEpisodeTitles,
+          sourceKey === currentSourceKey
+        );
       const rememberedStatus = getRememberedSourceStatusForSource(
         sourceKey,
         source.episodes,
-        Math.max(0, value - 1)
+        probeEpisodeIndex
       );
 
       if (existingStatus?.kind === 'probing') {
@@ -470,7 +530,7 @@ function useEpisodeSelectorState({
       }
 
       // 使用当前选中的集数做探测，避免第 1 集可播但第 2 集异常时误判整个源
-      if (!source.episodes || source.episodes.length === 0) {
+      if (!source.episodes || source.episodes.length === 0 || !episodeUrl) {
         const missingEpisodeStatus = createSourceStatus('unavailable', {
           reason: '该播放源没有可用剧集',
           domain: rememberedStatus?.domain || null,
@@ -480,11 +540,6 @@ function useEpisodeSelectorState({
         );
         return missingEpisodeStatus;
       }
-      const probeEpisodeIndex = Math.max(
-        0,
-        Math.min(value - 1, source.episodes.length - 1)
-      );
-      const episodeUrl = source.episodes[probeEpisodeIndex];
       const knownStatus =
         existingStatus && existingStatus.kind !== 'idle'
           ? existingStatus
@@ -728,19 +783,25 @@ function useEpisodeSelectorState({
         return playableStatus;
       }
     },
-    [getBackendRescuedStatus, probeCoordinator, value]
+    [
+      currentEpisodeIndex,
+      currentSourceKey,
+      getBackendRescuedStatus,
+      probeCoordinator,
+      resolvedEpisodeTitles,
+    ]
   );
 
   const handleSourceCardClick = useCallback(
     async (source: SearchResult) => {
       const generation = episodeGenerationRef.current;
       const sourceKey = getSourceIdentityKey(source.source, source.id);
-      const currentEpisodeIndex = Math.max(0, value - 1);
       let status = sourceStatusMapRef.current.get(sourceKey);
       let availability = buildSourceAvailabilityList({
         sources: [source],
         currentSourceKey,
         currentEpisodeIndex,
+        currentEpisodeTitles: resolvedEpisodeTitles,
         statuses: sourceStatusMapRef.current,
         measured: videoInfoMapRef.current,
         sessionFailedSourceKeys,
@@ -753,6 +814,7 @@ function useEpisodeSelectorState({
           sources: [source],
           currentSourceKey,
           currentEpisodeIndex,
+          currentEpisodeTitles: resolvedEpisodeTitles,
           statuses: new Map(sourceStatusMapRef.current).set(sourceKey, status),
           measured: videoInfoMapRef.current,
           sessionFailedSourceKeys,
@@ -766,11 +828,12 @@ function useEpisodeSelectorState({
       onSourceChange?.(source.source, source.id, source.title);
     },
     [
+      currentEpisodeIndex,
       currentSourceKey,
       onSourceChange,
       probeSourceDirectPlayback,
+      resolvedEpisodeTitles,
       sessionFailedSourceKeys,
-      value,
     ]
   );
 
@@ -781,14 +844,21 @@ function useEpisodeSelectorState({
       availableSources.forEach((source) => {
         const sourceKey = getSourceIdentityKey(source.source, source.id);
         const previousStatus = prev.get(sourceKey);
-        const rememberedStatus = getRememberedSourceStatusForSource(
-          sourceKey,
-          source.episodes,
-          Math.max(0, value - 1)
-        );
         const isCurrentSource =
           source.source?.toString() === currentSource?.toString() &&
           source.id?.toString() === currentId?.toString();
+        const { episodeIndex: alignedEpisodeIndex } =
+          resolveSourceEpisodeTarget(
+            source,
+            currentEpisodeIndex,
+            resolvedEpisodeTitles,
+            isCurrentSource
+          );
+        const rememberedStatus = getRememberedSourceStatusForSource(
+          sourceKey,
+          source.episodes,
+          alignedEpisodeIndex
+        );
 
         if (previousStatus && previousStatus.kind !== 'idle') {
           next.set(sourceKey, previousStatus);
@@ -816,7 +886,13 @@ function useEpisodeSelectorState({
 
       return next;
     });
-  }, [availableSources, currentId, currentSource, value]);
+  }, [
+    availableSources,
+    currentEpisodeIndex,
+    currentId,
+    currentSource,
+    resolvedEpisodeTitles,
+  ]);
 
   useEffect(() => {
     if (activeTab !== 'sources' || availableSources.length === 0) {
@@ -839,9 +915,16 @@ function useEpisodeSelectorState({
     const toPreferenceRequestSource = (
       source: SearchResult
     ): SourcePreferenceRequest['sources'][number] => {
+      const sourceKey = getSourceIdentityKey(source.source, source.id);
+      const { episodeUrl } = resolveSourceEpisodeTarget(
+        source,
+        currentEpisodeIndex,
+        resolvedEpisodeTitles,
+        sourceKey === currentSourceKey
+      );
       return {
-        sourceKey: getSourceIdentityKey(source.source, source.id),
-        episodeUrl: source.episodes?.[value - 1] || null,
+        sourceKey,
+        episodeUrl,
         sourceName: source.source_name,
         titleSample: source.title,
       };
@@ -898,7 +981,12 @@ function useEpisodeSelectorState({
           continue;
         }
 
-        const episodeUrl = source.episodes?.[value - 1];
+        const { episodeUrl } = resolveSourceEpisodeTarget(
+          source,
+          currentEpisodeIndex,
+          resolvedEpisodeTitles,
+          sourceKey === currentSourceKey
+        );
 
         if (!episodeUrl) {
           const missingStatus = createSourceStatus('unavailable', {
@@ -1260,6 +1348,7 @@ function useEpisodeSelectorState({
     availableSources,
     canReplaceSourceStatus,
     canPreferenceResultRescueUnavailable,
+    currentEpisodeIndex,
     currentSourceKey,
     createRescuedSourceStatus,
     getKnownSourceStatus,
@@ -1267,6 +1356,7 @@ function useEpisodeSelectorState({
     precomputedSourceStatuses,
     precomputedVideoInfo,
     probeCoordinator,
+    resolvedEpisodeTitles,
     sourceSelectionScores,
     value,
   ]);
@@ -1298,11 +1388,11 @@ function useEpisodeSelectorState({
     [handleSourceCardClick]
   );
 
-  const currentEpisodeIndex = Math.max(0, value - 1);
   const sourceAvailabilityList = buildSourceAvailabilityList({
     sources: availableSources,
     currentSourceKey,
     currentEpisodeIndex,
+    currentEpisodeTitles: resolvedEpisodeTitles,
     statuses: displaySourceStatusMap,
     measured: displayVideoInfoMap,
     sourceSelectionScores,
@@ -1326,6 +1416,7 @@ function useEpisodeSelectorState({
     handleSourceClick,
     handleSourceTabClick,
     pageCount,
+    resolvedEpisodeTitles,
     setActiveTab,
     setDescending,
     sourceAvailabilityList,
@@ -1350,6 +1441,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
     handleSourceClick,
     handleSourceTabClick,
     pageCount,
+    resolvedEpisodeTitles,
     setActiveTab,
     setDescending,
     sourceAvailabilityList,
@@ -1414,6 +1506,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = (props) => {
           value={value}
           currentPage={currentPage}
           descending={descending}
+          episodeTitles={resolvedEpisodeTitles}
           episodeWatchStatusMap={props.episodeWatchStatusMap}
           onCategoryClick={handleCategoryClick}
           onToggleDescending={() => setDescending((prev) => !prev)}

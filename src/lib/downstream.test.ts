@@ -326,4 +326,74 @@ describe('searchFromApi config usage', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(results).toHaveLength(1);
   });
+
+  it.each(['search', 'detail'] as const)(
+    'preserves episode_titles aligned 1:1 with episodes and deduplicates URLs keeping the first title for %s',
+    async (kind) => {
+      const item = {
+        vod_id: '2026',
+        vod_name: '斗破苍穹年番',
+        vod_pic: '',
+        vod_content: '',
+        vod_year: '2022',
+        vod_play_url:
+          '第1集$https://video.example/player/1#总集篇上$https://video.example/player/2$$$第1集$https://video.example/1.m3u8#总集篇上$https://video.example/recap.m3u8#总集篇上重传$https://video.example/recap.m3u8#第2集$https://video.example/2.m3u8',
+      };
+      jest.mocked(global.fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ pagecount: 1, list: [item] }),
+      } as Response);
+
+      const result =
+        kind === 'search'
+          ? (
+              await searchFromApi(apiSite, '斗破苍穹年番', {
+                maxSearchPages: 1,
+              })
+            )[0]
+          : await getDetailFromApi(apiSite, '2026');
+
+      expect(result.episodes).toEqual([
+        'https://video.example/1.m3u8',
+        'https://video.example/recap.m3u8',
+        'https://video.example/2.m3u8',
+      ]);
+      expect(result.episode_titles).toEqual(['第1集', '总集篇上', '第2集']);
+      expect(result.episode_titles).toHaveLength(result.episodes.length);
+    }
+  );
+
+  it.each(['search', 'detail'] as const)(
+    'omits episode_titles when vod_play_url contains no non-empty titles for %s',
+    async (kind) => {
+      const item = {
+        vod_id: '2027',
+        vod_name: '无标题剧集',
+        vod_pic: '',
+        vod_content: '',
+        vod_year: '2026',
+        vod_play_url:
+          'https://video.example/1.m3u8#$https://video.example/2.m3u8',
+      };
+      jest.mocked(global.fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ pagecount: 1, list: [item] }),
+      } as Response);
+
+      const result =
+        kind === 'search'
+          ? (
+              await searchFromApi(apiSite, '无标题剧集', {
+                maxSearchPages: 1,
+              })
+            )[0]
+          : await getDetailFromApi(apiSite, '2027');
+
+      expect(result.episodes).toEqual([
+        'https://video.example/1.m3u8',
+        'https://video.example/2.m3u8',
+      ]);
+      expect(result.episode_titles).toBeUndefined();
+    }
+  );
 });

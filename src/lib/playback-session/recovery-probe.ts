@@ -2,6 +2,7 @@ import type { RecoveryProbe } from './types';
 
 export const RECOVERY_PROBE_SAMPLE_BYTES = 32 * 1024;
 export const RECOVERY_PROBE_DEFAULT_TIMEOUT_MS = 5500;
+export const RECOVERY_PROBE_MIN_THROUGHPUT_BYTES = 8 * 1024;
 
 const RESUME_POSITION_TOLERANCE_SECONDS = 0.5;
 const MAX_MASTER_PLAYLIST_HOPS = 2;
@@ -14,10 +15,14 @@ export interface RecoveryProbeCandidateOutcome {
   httpStatus?: number | null;
   reason?: string;
   elapsedMs: number;
+  /** Measured segment sample throughput in bits/sec when >= 8KB read. */
+  throughputBps?: number | null;
 }
 
 export interface RecoveryProbeDetailedResult {
   winner: string | null;
+  /** Winning candidate's measured segment throughput in bits/sec, if available. */
+  winnerThroughputBps?: number | null;
   deadSourceKeys: string[];
   timedOutSourceKeys: string[];
   outcomes: RecoveryProbeCandidateOutcome[];
@@ -41,6 +46,7 @@ interface CandidateAttemptOutcome {
   status: 'ok' | 'dead';
   httpStatus?: number | null;
   reason?: string;
+  throughputBps?: number | null;
 }
 
 function nowMs(): number {
@@ -429,6 +435,7 @@ async function probeSingleCandidate(
     }
 
     currentStage = 'segment';
+    const segmentFetchStartMs = nowMs();
     const segmentResponse = await invokeFetch(target.url, {
       method: 'GET',
       signal: candidateSignal,
@@ -453,6 +460,7 @@ async function probeSingleCandidate(
       sampleBytes,
       candidateSignal
     );
+    const segDownloadMs = nowMs() - segmentFetchStartMs;
     if (candidateSignal.aborted) return null;
 
     if (bytesRead <= 0) {
@@ -463,9 +471,21 @@ async function probeSingleCandidate(
       };
     }
 
+    const computedThroughputBps =
+      bytesRead >= RECOVERY_PROBE_MIN_THROUGHPUT_BYTES && segDownloadMs > 0
+        ? Math.round((bytesRead * 8 * 1000) / segDownloadMs)
+        : null;
+    const throughputBps =
+      computedThroughputBps != null &&
+      Number.isFinite(computedThroughputBps) &&
+      computedThroughputBps > 0
+        ? computedThroughputBps
+        : null;
+
     return {
       status: 'ok',
       httpStatus: getHttpStatus(segmentResponse) ?? 200,
+      throughputBps,
     };
   } catch (error) {
     if (candidateSignal.aborted || isAbortError(error)) {
@@ -557,7 +577,11 @@ export function probeRecoverySourcesDetailed(
       }
     };
 
-    const finish = (winner: string | null, winningEntry?: CandidateEntry) => {
+    const finish = (
+      winner: string | null,
+      winningEntry?: CandidateEntry,
+      winnerThroughputBps?: number | null
+    ) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -565,6 +589,9 @@ export function probeRecoverySourcesDetailed(
       abortAllRemaining(winningEntry);
       resolve({
         winner,
+        ...(winner !== null
+          ? { winnerThroughputBps: winnerThroughputBps ?? null }
+          : {}),
         deadSourceKeys: Array.from(deadKeys),
         timedOutSourceKeys: Array.from(timedOutKeys),
         outcomes: [...outcomes],
@@ -617,13 +644,15 @@ export function probeRecoverySourcesDetailed(
         const elapsedMs = Math.max(0, Math.round(nowMs() - entry.startedAtMs));
 
         if (result.status === 'ok') {
+          const throughputBps = result.throughputBps ?? null;
           outcomes.push({
             sourceKey: entry.sourceKey,
             status: 'ok',
             httpStatus: result.httpStatus ?? 200,
             elapsedMs,
+            throughputBps,
           });
-          finish(entry.sourceKey, entry);
+          finish(entry.sourceKey, entry, throughputBps);
           return;
         }
 
