@@ -108,4 +108,36 @@ describe('D1 admin config cache', () => {
     expect(getAdminConfig).toHaveBeenCalledTimes(2);
     expect(reloaded.SiteConfig.SearchDownstreamMaxPage).toBe(6);
   });
+
+  it('invalidates the local search cache when invalidateAdminConfigCache is called', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { invalidateAdminConfigCache } = require('./config');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const searchCache = require('./search-cache');
+    const { getOrFetchSearchCache, getSearchCacheStats } = searchCache;
+
+    const fetcher = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: '1', episodes: [] }])
+      .mockResolvedValueOnce([{ id: '2', episodes: [] }]);
+
+    await getOrFetchSearchCache({
+      cacheKey: 'config-bust-test',
+      fetcher,
+      cacheStorage: null,
+    });
+    expect(getSearchCacheStats().entryCount).toBe(1);
+
+    invalidateAdminConfigCache();
+    expect(getSearchCacheStats().entryCount).toBe(0);
+
+    const second = await getOrFetchSearchCache({
+      cacheKey: 'config-bust-test',
+      fetcher,
+      cacheStorage: null,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(second.cacheStatus).toBe('miss');
+    expect(second.value).toEqual([{ id: '2', episodes: [] }]);
+  });
 });

@@ -4,6 +4,7 @@ import { getStorage } from '@/lib/db';
 
 import { AdminConfig } from './admin.types';
 import runtimeConfig from './runtime';
+import { invalidateSearchCache } from './search-cache';
 
 export interface ApiSite {
   key: string;
@@ -52,6 +53,7 @@ function cloneAdminConfig(adminConfig: AdminConfig): AdminConfig {
 export function invalidateAdminConfigCache(): void {
   cachedConfig = undefined as unknown as AdminConfig;
   cachedConfigExpiresAt = 0;
+  invalidateSearchCache();
 }
 
 function getDefaultPlaybackDebugEnabled(): boolean {

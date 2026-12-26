@@ -19,10 +19,55 @@ interface ApiSearchItem {
   type_name?: string;
 }
 
-interface SearchFromApiOptions {
+export interface SearchFromApiOptions {
   debugContext?: AiFindDebugContext;
   maxSearchPages?: number;
   redirect?: RequestRedirect;
+  signal?: AbortSignal;
+}
+
+const DOWNSTREAM_SEARCH_PAGE_TIMEOUT_MS = 8000;
+
+function createLinkedTimeoutController(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  if (!controller.signal.aborted) {
+    timeoutId = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
 }
 
 function parsePlayUrlGroups(value?: string | null): string[][] {
@@ -99,7 +144,8 @@ function normalizeSearchFromApiOptions(
   if (
     'maxSearchPages' in options ||
     'debugContext' in options ||
-    'redirect' in options
+    'redirect' in options ||
+    'signal' in options
   ) {
     return options as SearchFromApiOptions;
   }
@@ -117,8 +163,12 @@ export async function searchFromApi(
   query = normalizeSourceQuery(query);
   if (!query) return [];
   const startedAt = Date.now();
-  const { debugContext, maxSearchPages, redirect } =
+  const { debugContext, maxSearchPages, redirect, signal } =
     normalizeSearchFromApiOptions(options);
+
+  if (signal?.aborted) {
+    return [];
+  }
 
   logAiFindDebug({
     context: debugContext,
@@ -136,35 +186,41 @@ export async function searchFromApi(
       apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
     const apiName = apiSite.name;
 
-    // 添加超时处理
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    // 添加超时处理（同时关联外部 AbortSignal，确保取消时无监听器或定时器泄漏）
+    const firstPageAbort = createLinkedTimeoutController(
+      DOWNSTREAM_SEARCH_PAGE_TIMEOUT_MS,
+      signal
+    );
 
-    const response = await fetch(apiUrl, {
-      redirect,
-      headers: API_CONFIG.search.headers,
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      logAiFindDebug({
-        context: debugContext,
-        event: 'downstream search non-ok response',
-        details: {
-          query: sanitizeAiFindDebugText(query),
-          sourceKey: apiSite.key,
-          sourceName: apiName,
-          status: response.status,
-          durationMs: Date.now() - startedAt,
-        },
+    let data: { pagecount?: number; list?: ApiSearchItem[] } | null = null;
+    try {
+      const response = await fetch(apiUrl, {
+        redirect,
+        headers: API_CONFIG.search.headers,
+        signal: firstPageAbort.signal,
       });
 
-      return [];
+      if (!response.ok) {
+        logAiFindDebug({
+          context: debugContext,
+          event: 'downstream search non-ok response',
+          details: {
+            query: sanitizeAiFindDebugText(query),
+            sourceKey: apiSite.key,
+            sourceName: apiName,
+            status: response.status,
+            durationMs: Date.now() - startedAt,
+          },
+        });
+
+        return [];
+      }
+
+      data = await response.json();
+    } finally {
+      firstPageAbort.cleanup();
     }
 
-    const data = await response.json();
     if (
       !data ||
       !data.list ||
@@ -197,8 +253,8 @@ export async function searchFromApi(
     // 确定需要获取的额外页数
     const pagesToFetch = Math.min(pageCount - 1, MAX_SEARCH_PAGES - 1);
 
-    // 如果有额外页数，获取更多页的结果
-    if (pagesToFetch > 0) {
+    // 如果有额外页数且未被外部取消，获取更多页的结果
+    if (pagesToFetch > 0 && !signal?.aborted) {
       const additionalPagePromises = [];
 
       for (let page = 2; page <= pagesToFetch + 1; page++) {
@@ -209,20 +265,19 @@ export async function searchFromApi(
             .replace('{page}', page.toString());
 
         const pagePromise = (async () => {
+          if (signal?.aborted) {
+            return [];
+          }
+          const pageAbort = createLinkedTimeoutController(
+            DOWNSTREAM_SEARCH_PAGE_TIMEOUT_MS,
+            signal
+          );
           try {
-            const pageController = new AbortController();
-            const pageTimeoutId = setTimeout(
-              () => pageController.abort(),
-              8000
-            );
-
             const pageResponse = await fetch(pageUrl, {
               redirect,
               headers: API_CONFIG.search.headers,
-              signal: pageController.signal,
+              signal: pageAbort.signal,
             });
-
-            clearTimeout(pageTimeoutId);
 
             if (!pageResponse.ok) {
               logAiFindDebug({
@@ -277,6 +332,8 @@ export async function searchFromApi(
             });
 
             return [];
+          } finally {
+            pageAbort.cleanup();
           }
         })();
 

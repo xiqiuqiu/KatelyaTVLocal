@@ -1,4 +1,5 @@
 import {
+  type ProbeCriticalWindowReason,
   createPlaybackProbeCoordinator,
   PlaybackProbeCoordinator,
 } from './playback-probe-coordinator';
@@ -321,5 +322,99 @@ describe('PlaybackProbeCoordinator', () => {
     await expect(urgent).rejects.toMatchObject({ name: 'AbortError' });
     expect(snapshots.length).toBeGreaterThan(0);
     unsubscribe();
+  });
+
+  it('supports buffering critical window to preempt pre-R0 background tasks without auto-requeue', async () => {
+    const coordinator = createPlaybackProbeCoordinator();
+    const reason: ProbeCriticalWindowReason = 'buffering';
+    let attempts = 0;
+    const observed: { signal: AbortSignal | null } = { signal: null };
+
+    const prewarmTask = coordinator.scheduleBackground(
+      ({ signal }) => {
+        attempts += 1;
+        observed.signal = signal;
+        return new Promise<string>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              // Silent prewarm tasks swallow aborts cleanly instead of throwing.
+              resolve('aborted-silently');
+            },
+            { once: true }
+          );
+        });
+      },
+      { id: 'next-episode-prewarm', requeueOnPreempt: false }
+    );
+
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    expect(observed.signal?.aborted).toBe(false);
+
+    const releaseBuffering = coordinator.enterCriticalWindow(reason);
+    expect(observed.signal?.aborted).toBe(true);
+    expect(coordinator.isCriticalWindowActive('buffering')).toBe(true);
+    expect(coordinator.getSnapshot()).toMatchObject({
+      criticalWindowActive: true,
+      activeCriticalReasons: ['buffering'],
+      queuedBackgroundCount: 0,
+    });
+
+    await expect(prewarmTask).resolves.toBe('aborted-silently');
+
+    // Closing buffering window must NOT auto-requeue or re-run the preempted task.
+    releaseBuffering();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(coordinator.isCriticalWindowActive('buffering')).toBe(false);
+    expect(attempts).toBe(1);
+    expect(coordinator.getSnapshot()).toMatchObject({
+      criticalWindowActive: false,
+      runningBackgroundCount: 0,
+      queuedBackgroundCount: 0,
+    });
+  });
+
+  it('keeps background probes gated across buffering-to-recovery escalation while allowing urgent probes', async () => {
+    const coordinator = createPlaybackProbeCoordinator({ resumeSettleMs: 100 });
+    jest.useFakeTimers();
+
+    const events: string[] = [];
+    const releaseBuffering = coordinator.enterCriticalWindow('buffering');
+
+    const queuedBg = coordinator.scheduleBackground(
+      async () => {
+        events.push('bg-ran');
+        return 'bg-done';
+      },
+      { id: 'queued-bg', requeueOnPreempt: false }
+    );
+
+    // Pre-R0 buffering escalates into R0/R1 recovery.
+    const releaseRecovery = coordinator.enterCriticalWindow('recovery');
+    const urgent = coordinator.scheduleUrgent(async () => {
+      events.push('urgent-ran');
+      return 'urgent-done';
+    });
+
+    await expect(urgent).resolves.toBe('urgent-done');
+    expect(events).toEqual(['urgent-ran']);
+
+    // Buffering clears first, but recovery is still active -> background stays blocked.
+    releaseBuffering();
+    jest.advanceTimersByTime(500);
+    await Promise.resolve();
+    expect(events).toEqual(['urgent-ran']);
+
+    // Recovery clears -> background runs only after settle delay.
+    releaseRecovery();
+    jest.advanceTimersByTime(99);
+    expect(events).toEqual(['urgent-ran']);
+
+    jest.advanceTimersByTime(1);
+    await expect(queuedBg).resolves.toBe('bg-done');
+    expect(events).toEqual(['urgent-ran', 'bg-ran']);
   });
 });
