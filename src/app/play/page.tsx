@@ -74,6 +74,16 @@ import {
 } from '@/lib/hls-recovery';
 import { createHlsResumeFragmentLoader } from '@/lib/hls-resume-fragment-loader';
 import { takeBannerClick } from '@/lib/home-banner.client';
+import {
+  type SeriesIntroOutroConfig,
+  clearSeriesIntroOutroConfig,
+  computeEffectiveOutroStartSec,
+  evaluateOutroSkipState,
+  isSeekBackIntoSuppressedZone,
+  readSeriesIntroOutroConfig,
+  shouldAutoSkipIntro,
+  writeSeriesIntroOutroConfig,
+} from '@/lib/intro-outro-skip';
 import { stopVideoElementLoading } from '@/lib/media-cleanup';
 import {
   type NetworkInformationLike,
@@ -118,6 +128,7 @@ import {
   type PlaybackHistoryRecord,
   resolvePlaybackHistoryRecovery,
 } from '@/lib/playback-history-recovery';
+import { consumePrefetchedLaunchResponse } from '@/lib/playback-launch-prefetch';
 import {
   type PlaybackProbeCoordinator,
   createPlaybackProbeCoordinator,
@@ -138,6 +149,7 @@ import {
   parseSpeedLabelToBps,
   resolveVideoQualityLabel,
 } from '@/lib/playback-quality-upgrade';
+import { shouldUseDirectInitialHlsResume } from '@/lib/playback-resume-policy';
 import { classifySeekingEvent } from '@/lib/playback-seek-intent';
 import {
   type PlaybackSessionEffect,
@@ -235,8 +247,13 @@ import {
   SourceVideoInfo,
 } from '@/lib/types';
 import {
+  ALLOWED_PLAYBACK_RATES,
   playbackPreferences,
   readBooleanPreference,
+  readPlaybackRatePreference,
+  readPlaybackVolumePreference,
+  writePlaybackRatePreference,
+  writePlaybackVolumePreference,
 } from '@/lib/ui/preferences';
 import {
   createPlayableSourceStatus,
@@ -262,6 +279,7 @@ import {
 } from '@/lib/watch-progress';
 
 import EpisodeSelector from '@/components/EpisodeSelector';
+import IntroOutroSkipPopover from '@/components/IntroOutroSkipPopover';
 import PageLayout from '@/components/PageLayout';
 import { usePlaybackPreparation } from '@/components/playback-preparation/PlaybackPreparationProvider';
 import PlayDetailSection from '@/components/PlayDetailSection';
@@ -844,6 +862,21 @@ function PlayPageHeading({
       subtitleItems={subtitleItems}
       actions={
         <>
+          {session.totalEpisodes > 1 && !session.isTvMode && (
+            <IntroOutroSkipPopover
+              config={session.introOutroConfig}
+              duration={session.videoDuration}
+              getCurrentTime={() =>
+                Number(
+                  session.artPlayerRef.current?.currentTime ??
+                    session.currentPlayTimeRef.current ??
+                    0
+                )
+              }
+              onChange={session.handleChangeIntroOutroConfig}
+              onClear={session.handleClearIntroOutroConfig}
+            />
+          )}
           <PlayFavoriteButton
             favorited={session.favorited}
             onToggle={session.handleToggleFavorite}
@@ -904,6 +937,50 @@ function PlayVideoSurface({
               role='status'
             >
               {session.adSkipMarkFeedback}
+            </div>
+          </div>
+        )}
+
+        {session.outroCountdownToast && (
+          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-45 flex justify-center px-3 md:bottom-16'>
+            <div
+              role='status'
+              aria-live='polite'
+              data-outro-countdown-toast='true'
+              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/88 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
+            >
+              <span>
+                即将跳过片尾进入第{' '}
+                {session.outroCountdownToast.nextEpisodeNumber} 集 (
+                {session.outroCountdownToast.remainingSeconds}s)
+              </span>
+              <button
+                type='button'
+                onClick={session.handleCancelOutroSkip}
+                className='rounded-full border border-white/30 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white transition hover:bg-white/25'
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!session.outroCountdownToast && session.introSkipUndoToast && (
+          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-45 flex justify-center px-3 md:bottom-16'>
+            <div
+              role='status'
+              aria-live='polite'
+              data-intro-skip-undo-toast='true'
+              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/88 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
+            >
+              <span>已跳过片头</span>
+              <button
+                type='button'
+                onClick={session.handleUndoIntroSkip}
+                className='rounded-full border border-white/30 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white transition hover:bg-white/25'
+              >
+                撤销
+              </button>
             </div>
           </div>
         )}
@@ -2353,8 +2430,33 @@ function usePlayPageSession() {
       userManualSourcePinRef.current = false;
     }
   };
-  // 上次使用的音量，默认 0.7
-  const lastVolumeRef = useRef<number>(0.7);
+  // 上次使用的音量与倍速（跨集、换源、刷新持久化，不保存静音状态）
+  const lastVolumeRef = useRef<number>(readPlaybackVolumePreference());
+  const lastPlaybackRateRef = useRef<number>(readPlaybackRatePreference());
+  const applyingPersistedPlaybackRateRef = useRef<boolean>(false);
+
+  // 按剧片头/片尾跳过配置与当前集运行态（仅多集剧集生效）
+  const [introOutroConfig, setIntroOutroConfig] =
+    useState<SeriesIntroOutroConfig | null>(null);
+  const introOutroConfigRef = useRef<SeriesIntroOutroConfig | null>(null);
+  const introSkipHandledEpisodeRef = useRef<number | null>(null);
+  const introSkipSuppressedEpisodeRef = useRef<number | null>(null);
+  const introSkipInitialResumeTimeRef = useRef<number | null>(null);
+  const outroSkipCancelledEpisodeRef = useRef<number | null>(null);
+  const outroCountdownStartedAtRef = useRef<number | null>(null);
+  const introSkipUndoDismissTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const [introSkipUndoToast, setIntroSkipUndoToast] = useState<{
+    fromTime: number;
+    toTime: number;
+    episodeIndex: number;
+  } | null>(null);
+  const [outroCountdownToast, setOutroCountdownToast] = useState<{
+    remainingSeconds: number;
+    nextEpisodeNumber: number;
+    episodeIndex: number;
+  } | null>(null);
 
   // 换源相关状态
   const [availableSources, setAvailableSources] = useState<SearchResult[]>([]);
@@ -5326,6 +5428,39 @@ function usePlayPageSession() {
     playbackQoeRef.current.suspend();
     setBufferingCriticalWindow(false);
     abortNextEpisodePrewarm('user-seek');
+    if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
+      const seekDuration = Number(
+        video?.duration ||
+          artPlayerRef.current?.duration ||
+          videoDurationRef.current ||
+          0
+      );
+      const activeConfig = introOutroConfigRef.current;
+      const effectiveOutroStart = computeEffectiveOutroStartSec(
+        seekDuration,
+        activeConfig
+      );
+      const suppression = isSeekBackIntoSuppressedZone({
+        targetTime: currentTime,
+        previousTime: lastObserved,
+        introSec: activeConfig?.enabled ? activeConfig.introSec : 0,
+        outroStartSec: effectiveOutroStart,
+        wasOutroCountdownActive: outroCountdownStartedAtRef.current !== null,
+      });
+      if (suppression.suppressIntro) {
+        introSkipSuppressedEpisodeRef.current = currentEpisodeIndexRef.current;
+        if (introSkipUndoDismissTimerRef.current) {
+          clearTimeout(introSkipUndoDismissTimerRef.current);
+          introSkipUndoDismissTimerRef.current = null;
+        }
+        setIntroSkipUndoToast(null);
+      }
+      if (suppression.suppressOutro) {
+        outroSkipCancelledEpisodeRef.current = currentEpisodeIndexRef.current;
+        outroCountdownStartedAtRef.current = null;
+        setOutroCountdownToast(null);
+      }
+    }
     activeMediaAttemptHandlersRef.current?.onUserSeek();
     dispatchPlaybackSessionEvent({
       type: 'user.seekStarted',
@@ -6861,13 +6996,18 @@ function usePlayPageSession() {
       hlsRecoveryStateRef.current.isSeeking ||
       playbackStarvationRef.current.runwayStarvingSinceMs !== null;
 
+    const effectiveOutroStartSec =
+      d.episodes.length > 1
+        ? computeEffectiveOutroStartSec(duration, introOutroConfigRef.current)
+        : undefined;
+
     if (
       !shouldStartNextEpisodePrewarm({
         currentTime,
         duration,
         forwardBufferSeconds,
         adSkipWindows: playbackSessionStateRef.current.adSkipWindows,
-        outroStartSec: undefined,
+        outroStartSec: effectiveOutroStartSec,
         isPaused,
         isCriticalWindowActive,
         hasNextEpisode,
@@ -7766,10 +7906,11 @@ function usePlayPageSession() {
         id: string
       ): Promise<SearchResult[]> => {
         try {
-          const detailResponse = await fetch(
-            `/api/detail?source=${source}&id=${id}&v=${SOURCE_DATA_VERSION}`,
-            { signal: controller.signal }
-          );
+          const detailUrl = `/api/detail?source=${source}&id=${id}&v=${SOURCE_DATA_VERSION}`;
+          const detailResponse = await (consumePrefetchedLaunchResponse(
+            detailUrl,
+            controller.signal
+          ) ?? fetch(detailUrl, { signal: controller.signal }));
           if (!detailResponse.ok) {
             throw new Error('获取视频详情失败');
           }
@@ -7988,9 +8129,17 @@ function usePlayPageSession() {
             const firstBatchPromise = (async (): Promise<SearchResult[]> => {
               let tier1UnsupportedStatus: number | null = null;
               const trackedFetch: typeof fetch = async (input, init) => {
-                const response = await fetch(input, init);
                 const urlStr =
                   typeof input === 'string' ? input : input.toString();
+                const prefetched =
+                  urlStr.includes('/api/search/tiered') &&
+                  urlStr.includes('tier=1')
+                    ? consumePrefetchedLaunchResponse(
+                        urlStr,
+                        init?.signal ?? controller.signal
+                      )
+                    : null;
+                const response = await (prefetched ?? fetch(input, init));
                 if (
                   urlStr.includes('/api/search/tiered') &&
                   urlStr.includes('tier=1') &&
@@ -8544,33 +8693,29 @@ function usePlayPageSession() {
             }
             resumeTimeRef.current =
               restoredResumeTime ?? escape.resumeTime ?? 0;
+            introSkipInitialResumeTimeRef.current =
+              resumeTimeRef.current > 0 ? resumeTimeRef.current : null;
             resumeEpisodeIndexRef.current = restoredEpisodeIndex;
             const duration = historyRecord?.total_time ?? 0;
             const url = detailData.episodes[restoredEpisodeIndex];
             if (
-              (process.env.NEXT_PUBLIC_HLS_RESUME_START_ENABLED ?? 'true') ===
-                'true' &&
-              directEntry &&
-              !options.retry &&
-              !options.selectedSource &&
-              !fellBackFromHistory &&
-              getPlaybackProbePlatform() === 'desktop-hlsjs' &&
-              historyRecord?.index === restoredEpisodeIndex + 1 &&
-              restoredResumeTime != null &&
-              restoredResumeTime > 0 &&
-              Number.isFinite(duration) &&
-              restoredResumeTime < duration &&
-              clampSourceSwitchResumeTime({
-                resumeTime: restoredResumeTime,
+              shouldUseDirectInitialHlsResume({
+                platform: getPlaybackProbePlatform(),
+                retry: Boolean(options.retry),
+                selectedSource: Boolean(options.selectedSource),
+                fellBackFromHistory,
+                historyEpisodeNumber: historyRecord?.index ?? null,
+                restoredEpisodeIndex,
+                restoredResumeTime,
                 duration,
-              }) === restoredResumeTime &&
-              url
+                url,
+              })
             ) {
               initialHlsResumeRef.current = {
                 url,
                 sourceKey: historySourceKey,
                 episodeIndex: restoredEpisodeIndex,
-                position: restoredResumeTime,
+                position: restoredResumeTime as number,
               };
             }
           } else if (currentEpisodeIndex >= detailData.episodes.length) {
@@ -9447,6 +9592,17 @@ function usePlayPageSession() {
     resumeEpisodeIndexRef.current = null;
     sourceSwitchSavePendingRef.current = false;
     sourceDurationBeforeSwitchRef.current = null;
+    introSkipHandledEpisodeRef.current = null;
+    introSkipSuppressedEpisodeRef.current = null;
+    introSkipInitialResumeTimeRef.current = null;
+    outroSkipCancelledEpisodeRef.current = null;
+    outroCountdownStartedAtRef.current = null;
+    if (introSkipUndoDismissTimerRef.current) {
+      clearTimeout(introSkipUndoDismissTimerRef.current);
+      introSkipUndoDismissTimerRef.current = null;
+    }
+    setIntroSkipUndoToast(null);
+    setOutroCountdownToast(null);
   };
 
   const switchToEpisodeIndex = (episodeIndex: number) => {
@@ -10181,6 +10337,9 @@ function usePlayPageSession() {
             }
           }
           if (clearQueuedResume) {
+            if (resumeTimeRef.current != null && resumeTimeRef.current > 0) {
+              introSkipInitialResumeTimeRef.current = resumeTimeRef.current;
+            }
             resumeTimeRef.current = null;
             resumeEpisodeIndexRef.current = null;
             sourceDurationBeforeSwitchRef.current = null;
@@ -10229,6 +10388,7 @@ function usePlayPageSession() {
             if (Math.abs(player.volume - lastVolumeRef.current) > 0.01) {
               player.volume = lastVolumeRef.current;
             }
+            applyPersistedPlaybackRate(player);
             if (player.notice && !completedAutoUpgrade) {
               player.notice.show = '';
             }
@@ -11551,7 +11711,7 @@ function usePlayPageSession() {
           container: artRef.current,
           url: videoUrl,
           poster: videoCover,
-          volume: 0.7,
+          volume: lastVolumeRef.current,
           isLive: false,
           muted: false,
           autoplay: true,
@@ -11911,6 +12071,7 @@ function usePlayPageSession() {
           // 更新视频时长
           const duration = artPlayerRef.current.duration || 0;
           setVideoDuration(duration);
+          applyPersistedPlaybackRate(artPlayerRef.current);
           syncAdSkipPlayerChrome();
           syncTvPlayerControls();
           scheduleTvPlayInitialFocus();
@@ -11921,7 +12082,50 @@ function usePlayPageSession() {
         });
 
         artPlayerRef.current.on('video:volumechange', () => {
-          lastVolumeRef.current = artPlayerRef.current.volume;
+          const player = artPlayerRef.current;
+          if (!player) return;
+          const volume = player.volume;
+          const muted = Boolean(player.muted || player.video?.muted);
+          if (
+            !muted &&
+            typeof volume === 'number' &&
+            Number.isFinite(volume) &&
+            volume > 0
+          ) {
+            lastVolumeRef.current = volume;
+            writePlaybackVolumePreference(volume, { muted });
+          }
+        });
+
+        artPlayerRef.current.on('video:ratechange', () => {
+          if (
+            applyingPersistedPlaybackRateRef.current ||
+            episodeMetadataPendingRef.current ||
+            sourceChangeMediaAttemptRef.current !== null
+          ) {
+            return;
+          }
+          const player = artPlayerRef.current;
+          if (!player) return;
+          const rawRate = Number(
+            player.video?.playbackRate ?? player.playbackRate
+          );
+          if (
+            Number.isFinite(rawRate) &&
+            ALLOWED_PLAYBACK_RATES.some(
+              (allowed) => Math.abs(allowed - rawRate) < 1e-6
+            )
+          ) {
+            lastPlaybackRateRef.current = rawRate;
+            if (player.video) {
+              try {
+                player.video.defaultPlaybackRate = rawRate;
+              } catch {
+                // Ignore read-only defaultPlaybackRate in test doubles
+              }
+            }
+            writePlaybackRatePreference(rawRate);
+          }
         });
 
         artPlayerRef.current.on('video:waiting', () => {
@@ -11960,6 +12164,8 @@ function usePlayPageSession() {
             return;
           }
           markHlsUserPause(video?.currentTime || 0);
+          outroCountdownStartedAtRef.current = null;
+          setOutroCountdownToast(null);
           syncTvPlayerControls();
         });
 
@@ -11991,6 +12197,108 @@ function usePlayPageSession() {
           const duration = player.duration || 0;
           if (duration > 0 && videoDurationRef.current !== duration) {
             setVideoDuration(duration);
+          }
+
+          // 按剧片头跳过 + 片尾 5 秒倒计时自动切集（仅多集剧集生效）
+          const currentDetail = detailRef.current;
+          const epIdx = currentEpisodeIndexRef.current;
+          const totalEpCount = currentDetail?.episodes?.length ?? 0;
+          const introOutroActiveConfig = introOutroConfigRef.current;
+          if (
+            totalEpCount > 1 &&
+            introOutroActiveConfig?.enabled &&
+            progressMediaEpochRef.current.ready &&
+            progressMediaEpochRef.current.episodeIndex === epIdx &&
+            sourceChangeMediaAttemptRef.current === null &&
+            resumeTimeRef.current == null &&
+            duration > 0
+          ) {
+            const isPausedNow =
+              Boolean(progressVideo?.paused) ||
+              playbackSessionStateRef.current.playbackIntent === 'user-paused';
+            const isSeekingNow =
+              Boolean(progressVideo?.seeking) ||
+              hlsRecoveryStateRef.current.isSeeking;
+
+            const introDecision = shouldAutoSkipIntro({
+              isMultiEpisode: totalEpCount > 1,
+              config: introOutroActiveConfig,
+              currentTime,
+              duration,
+              initialResumeTime: introSkipInitialResumeTimeRef.current,
+              alreadyHandledForEpisode:
+                introSkipHandledEpisodeRef.current === epIdx,
+              userSuppressedForEpisode:
+                introSkipSuppressedEpisodeRef.current === epIdx,
+              isPaused: isPausedNow,
+              isSeeking: isSeekingNow,
+            });
+            if (introDecision.shouldSkip && introDecision.targetTime != null) {
+              introSkipHandledEpisodeRef.current = epIdx;
+              const fromTime = currentTime;
+              const targetTime = introDecision.targetTime;
+              armSystemSeekInFlight();
+              player.currentTime = targetTime;
+              if (introSkipUndoDismissTimerRef.current) {
+                clearTimeout(introSkipUndoDismissTimerRef.current);
+              }
+              setIntroSkipUndoToast({
+                fromTime,
+                toTime: targetTime,
+                episodeIndex: epIdx,
+              });
+              introSkipUndoDismissTimerRef.current = setTimeout(() => {
+                introSkipUndoDismissTimerRef.current = null;
+                setIntroSkipUndoToast(null);
+              }, 6000);
+            } else {
+              const effectiveOutroStart = computeEffectiveOutroStartSec(
+                duration,
+                introOutroActiveConfig
+              );
+              const outroDecision = evaluateOutroSkipState({
+                hasNextEpisode: epIdx + 1 < totalEpCount,
+                outroStartSec: effectiveOutroStart,
+                currentTime,
+                duration,
+                isPaused: isPausedNow,
+                isSeeking: isSeekingNow,
+                userCancelledForEpisode:
+                  outroSkipCancelledEpisodeRef.current === epIdx,
+                countdownStartedAtMs: outroCountdownStartedAtRef.current,
+                nowMs: Date.now(),
+              });
+              if (outroDecision.status === 'advance') {
+                outroCountdownStartedAtRef.current = null;
+                outroSkipCancelledEpisodeRef.current = epIdx;
+                setOutroCountdownToast(null);
+                handleNextEpisode();
+                return;
+              }
+              if (outroDecision.status === 'counting') {
+                outroCountdownStartedAtRef.current =
+                  outroDecision.countdownStartedAtMs;
+                setOutroCountdownToast((prev) =>
+                  prev &&
+                  prev.episodeIndex === epIdx &&
+                  prev.remainingSeconds === outroDecision.remainingSeconds
+                    ? prev
+                    : {
+                        remainingSeconds: outroDecision.remainingSeconds,
+                        nextEpisodeNumber: epIdx + 2,
+                        episodeIndex: epIdx,
+                      }
+                );
+              } else {
+                if (outroCountdownStartedAtRef.current !== null) {
+                  outroCountdownStartedAtRef.current = null;
+                }
+                setOutroCountdownToast((prev) => (prev ? null : prev));
+              }
+            }
+          } else if (outroCountdownStartedAtRef.current !== null) {
+            outroCountdownStartedAtRef.current = null;
+            setOutroCountdownToast(null);
           }
           syncTvPlayerControls();
 
@@ -12027,6 +12335,7 @@ function usePlayPageSession() {
             hlsRecoveryStateRef.current.lastPlaybackTime = 0;
           }
           episodeMetadataPendingRef.current = false;
+          applyPersistedPlaybackRate(metadataPlayer);
         });
         artPlayerRef.current.on('video:canplay', () => {
           if (finalizeSourceChangeMediaReady('canplay')) {
@@ -12321,6 +12630,116 @@ function usePlayPageSession() {
     setMissingEpisodePrompt(null);
   };
 
+  const applyPersistedPlaybackRate = (player: any) => {
+    if (!player) return;
+    const targetRate = lastPlaybackRateRef.current;
+    if (!Number.isFinite(targetRate) || targetRate <= 0) return;
+    applyingPersistedPlaybackRateRef.current = true;
+    try {
+      if (player.video) {
+        try {
+          player.video.defaultPlaybackRate = targetRate;
+        } catch {
+          // Ignore read-only defaultPlaybackRate in test doubles
+        }
+        if (Math.abs((player.video.playbackRate || 1) - targetRate) > 0.001) {
+          player.video.playbackRate = targetRate;
+        }
+      }
+      if (
+        typeof player.playbackRate === 'number' &&
+        Math.abs(player.playbackRate - targetRate) > 0.001
+      ) {
+        player.playbackRate = targetRate;
+      }
+    } catch {
+      // Ignore player mock setter errors
+    } finally {
+      applyingPersistedPlaybackRateRef.current = false;
+    }
+  };
+
+  const seriesContentKey = buildWatchProgressContentKey({
+    title: searchTitle || videoTitle || detail?.title || '',
+    year: detail?.year || videoYear || '',
+  });
+
+  useEffect(() => {
+    const loaded = seriesContentKey
+      ? readSeriesIntroOutroConfig(seriesContentKey)
+      : null;
+    introOutroConfigRef.current = loaded;
+    setIntroOutroConfig(loaded);
+    introSkipHandledEpisodeRef.current = null;
+    introSkipSuppressedEpisodeRef.current = null;
+    outroSkipCancelledEpisodeRef.current = null;
+    outroCountdownStartedAtRef.current = null;
+    setIntroSkipUndoToast(null);
+    setOutroCountdownToast(null);
+  }, [seriesContentKey]);
+
+  useEffect(
+    () => () => {
+      if (introSkipUndoDismissTimerRef.current) {
+        clearTimeout(introSkipUndoDismissTimerRef.current);
+        introSkipUndoDismissTimerRef.current = null;
+      }
+    },
+    []
+  );
+
+  const handleChangeIntroOutroConfig = (
+    next: Omit<SeriesIntroOutroConfig, 'updatedAt'>
+  ) => {
+    if (!seriesContentKey) return;
+    const saved = writeSeriesIntroOutroConfig(seriesContentKey, next);
+    introOutroConfigRef.current = saved;
+    setIntroOutroConfig(saved);
+    introSkipSuppressedEpisodeRef.current = null;
+    outroSkipCancelledEpisodeRef.current = null;
+    if (!saved?.enabled || saved.outroSec <= 0) {
+      outroCountdownStartedAtRef.current = null;
+      setOutroCountdownToast(null);
+    }
+  };
+
+  const handleClearIntroOutroConfig = () => {
+    if (seriesContentKey) {
+      clearSeriesIntroOutroConfig(seriesContentKey);
+    }
+    introOutroConfigRef.current = null;
+    setIntroOutroConfig(null);
+    outroCountdownStartedAtRef.current = null;
+    if (introSkipUndoDismissTimerRef.current) {
+      clearTimeout(introSkipUndoDismissTimerRef.current);
+      introSkipUndoDismissTimerRef.current = null;
+    }
+    setIntroSkipUndoToast(null);
+    setOutroCountdownToast(null);
+  };
+
+  const handleUndoIntroSkip = () => {
+    const toast = introSkipUndoToast;
+    if (introSkipUndoDismissTimerRef.current) {
+      clearTimeout(introSkipUndoDismissTimerRef.current);
+      introSkipUndoDismissTimerRef.current = null;
+    }
+    setIntroSkipUndoToast(null);
+    if (!toast) return;
+    introSkipSuppressedEpisodeRef.current = toast.episodeIndex;
+    const player = artPlayerRef.current;
+    if (player && currentEpisodeIndexRef.current === toast.episodeIndex) {
+      armSystemSeekInFlight();
+      player.currentTime = Math.max(0, toast.fromTime);
+    }
+  };
+
+  const handleCancelOutroSkip = () => {
+    outroSkipCancelledEpisodeRef.current = currentEpisodeIndexRef.current;
+    outroCountdownStartedAtRef.current = null;
+    setOutroCountdownToast(null);
+  };
+
   const handleMissingEpisodeSwitchAlternate = () => {
     const prompt = missingEpisodePrompt;
     setMissingEpisodePrompt(null);
@@ -12455,6 +12874,10 @@ function usePlayPageSession() {
     dismissMissingEpisodePrompt,
     favorited,
     handleEpisodeChange,
+    handleChangeIntroOutroConfig,
+    handleClearIntroOutroConfig,
+    handleUndoIntroSkip,
+    handleCancelOutroSkip,
     handleMissingEpisodePlayFirst,
     handleMissingEpisodeReselect,
     handleMissingEpisodeSwitchAlternate,
@@ -12462,6 +12885,9 @@ function usePlayPageSession() {
     handleSourceChange,
     handleToggleFavorite,
     inPlayerFailure,
+    introOutroConfig,
+    introSkipUndoToast,
+    outroCountdownToast,
     isEpisodeSelectorCollapsed,
     episodeSelectorTab,
     episodeWatchStatusMap,

@@ -12,6 +12,14 @@ import type { ReactNode } from 'react';
 
 import { getPlayRecordsForContent } from '@/lib/db.client';
 import {
+  INTRO_OUTRO_STORAGE_KEY,
+  writeSeriesIntroOutroConfig,
+} from '@/lib/intro-outro-skip';
+import {
+  prefetchPlaybackLaunch,
+  resetPlaybackLaunchPrefetchForTests,
+} from '@/lib/playback-launch-prefetch';
+import {
   type PlaybackQualityRecord,
   playbackQualityPayloadSchema,
 } from '@/lib/playback-quality';
@@ -22,6 +30,10 @@ import {
   SERIES_UPDATE_BASELINES_STORAGE_KEY,
 } from '@/lib/series-updates';
 import type { SearchResult, SourceStatus } from '@/lib/types';
+import {
+  PLAYBACK_RATE_STORAGE_KEY,
+  PLAYBACK_VOLUME_STORAGE_KEY,
+} from '@/lib/ui/preferences';
 import { rememberSourcePlaybackQuality } from '@/lib/utils';
 
 import PlayPage from '@/app/play/page';
@@ -55,6 +67,9 @@ let mockArtPlayerInstance:
       duration: number;
       fullscreen: boolean;
       fullscreenWeb: boolean;
+      volume?: number;
+      muted?: boolean;
+      playbackRate?: number;
       emit?: (event: string) => void;
       pause: jest.Mock;
       controls: {
@@ -74,6 +89,7 @@ let mockArtPlayerInstance:
         ended?: boolean;
         seeking?: boolean;
         playbackRate?: number;
+        defaultPlaybackRate?: number;
         videoWidth?: number;
         videoHeight?: number;
         addEventListener?: jest.Mock;
@@ -405,6 +421,9 @@ jest.mock('artplayer', () => ({
       currentTime: 0,
       duration: mockDefaultPlayerDuration,
       paused: false,
+      playbackRate: 1,
+      defaultPlaybackRate: 1,
+      muted: Boolean(options.muted),
       getElementsByTagName: jest.fn(() => []),
       hasAttribute: jest.fn(() => false),
       load: jest.fn(),
@@ -422,7 +441,9 @@ jest.mock('artplayer', () => ({
       duration: mockDefaultPlayerDuration,
       fullscreen: false,
       fullscreenWeb: false,
-      volume: 0.7,
+      volume: typeof options.volume === 'number' ? options.volume : 0.7,
+      muted: Boolean(options.muted),
+      playbackRate: 1,
       controls: { isHover: false, show: true },
       template: { $player: playerElement },
       notice: { show: '' },
@@ -9231,5 +9252,496 @@ describe('PlayPage automatic quality upgrade & widescreen feedback integrations'
       'data-source',
       'src6'
     );
+  });
+});
+
+describe('PlayPage Track #3 launch prefetch, direct resume, persisted prefs, and intro/outro skip', () => {
+  const mockedGetPlayRecordsForContent =
+    getPlayRecordsForContent as jest.MockedFunction<
+      typeof getPlayRecordsForContent
+    >;
+  const originalFetch = global.fetch;
+
+  const flushMicrotasks = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  beforeEach(() => {
+    resetPlaybackLaunchPrefetchForTests();
+    localStorage.clear();
+    localStorage.setItem('enableOptimization', 'false');
+    mockRenderRealEpisodeSelectorEpisodes = false;
+    mockSourceChangeHandler = undefined;
+    mockEpisodeChangeHandler = undefined;
+    mockArtPlayerInstance = undefined;
+    mockArtPlayerEventHandlers.clear();
+    mockArtPlayerEventHandlerLists.clear();
+    mockManifestParsedHandlers.length = 0;
+    mockHlsErrorHandlers.length = 0;
+    mockCreatedHlsInstances.length = 0;
+    mockHlsSupported = true;
+    mockAutoFireManifestParsed = false;
+    mockUseRealArtPlayer = false;
+    mockUseRealMediaAdapter = false;
+    mockDefaultPlayerDuration = 1200;
+    mockedGetPlayRecordsForContent.mockReset();
+    mockedGetPlayRecordsForContent.mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    resetPlaybackLaunchPrefetchForTests();
+    global.fetch = originalFetch;
+    localStorage.clear();
+    jest.useRealTimers();
+  });
+
+  it('reuses card-click prefetched /api/detail and /api/search/tiered?tier=1 without duplicate network calls', async () => {
+    const seriesSource = createSource({
+      source: 'prefSrc',
+      id: '501',
+      title: '预取测试剧',
+      year: '2026',
+      source_name: '预取主线',
+      episodes: [
+        'https://cdn.example/pref/ep1.m3u8',
+        'https://cdn.example/pref/ep2.m3u8',
+      ],
+    });
+
+    const requestedUrls: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      requestedUrls.push(url);
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => seriesSource,
+        } as Response;
+      }
+      if (url.startsWith('/api/search/tiered') && url.includes('tier=1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [seriesSource],
+            tier1SiteKeys: ['prefSrc'],
+            completedSiteKeys: ['prefSrc'],
+            totalSites: 1,
+          }),
+        } as Response;
+      }
+      if (url.startsWith('/api/search/tiered') && url.includes('tier=2')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '',
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as Response;
+    });
+
+    const href =
+      '/play?source=prefSrc&id=501&title=%E9%A2%84%E5%8F%96%E6%B5%8B%E8%AF%95%E5%89%A7&year=2026';
+    prefetchPlaybackLaunch(href, { storageType: 'localstorage' });
+
+    mockSearchParams = new URLSearchParams(href.split('?')[1]);
+    window.history.replaceState({}, '', href);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await act(async () => {
+      await flushMicrotasks(12);
+    });
+
+    const detailCalls = requestedUrls.filter((u) =>
+      u.startsWith('/api/detail?')
+    );
+    const tier1Calls = requestedUrls.filter(
+      (u) => u.startsWith('/api/search/tiered?') && u.includes('tier=1')
+    );
+    expect(detailCalls).toHaveLength(1);
+    expect(tier1Calls).toHaveLength(1);
+  });
+
+  it('restores global playbackRate & volume on mount and across episodes, while ignoring mute and 3x long-press', async () => {
+    localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, '1.5');
+    localStorage.setItem(PLAYBACK_VOLUME_STORAGE_KEY, '0.45');
+
+    const seriesSource = createSource({
+      source: 'prefRate',
+      id: '502',
+      title: '倍速音量测试剧',
+      year: '2026',
+      source_name: '测试线',
+      episodes: [
+        'https://cdn.example/rate/ep1.m3u8',
+        'https://cdn.example/rate/ep2.m3u8',
+      ],
+    });
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => seriesSource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [seriesSource] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=prefRate&id=502&title=%E5%80%8D%E9%80%9F%E9%9F%B3%E9%87%8F%E6%B5%8B%E8%AF%95%E5%89%A7&year=2026'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await waitFor(() => {
+      expect(mockArtPlayerInstance).toBeDefined();
+    });
+
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('ready')?.();
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks(8);
+    });
+
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    expect(mockArtPlayerInstance.volume).toBe(0.45);
+    expect(mockArtPlayerInstance.playbackRate).toBe(1.5);
+    expect(mockArtPlayerInstance.video.playbackRate).toBe(1.5);
+
+    // User changes rate to 1.25x and volume to 0.6 -> persisted.
+    mockArtPlayerInstance.video.playbackRate = 1.25;
+    mockArtPlayerInstance.playbackRate = 1.25;
+    mockArtPlayerInstance.volume = 0.6;
+    mockArtPlayerInstance.muted = false;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:ratechange')?.();
+      mockArtPlayerEventHandlers.get('video:volumechange')?.();
+      await flushMicrotasks(4);
+    });
+    expect(localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY)).toBe('1.25');
+    expect(localStorage.getItem(PLAYBACK_VOLUME_STORAGE_KEY)).toBe('0.6');
+
+    // Temporary 3x long-press and mute must NOT overwrite persisted values.
+    mockArtPlayerInstance.video.playbackRate = 3;
+    mockArtPlayerInstance.playbackRate = 3;
+    mockArtPlayerInstance.muted = true;
+    mockArtPlayerInstance.volume = 0;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:ratechange')?.();
+      mockArtPlayerEventHandlers.get('video:volumechange')?.();
+      await flushMicrotasks(4);
+    });
+    expect(localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY)).toBe('1.25');
+    expect(localStorage.getItem(PLAYBACK_VOLUME_STORAGE_KEY)).toBe('0.6');
+
+    // Switch to episode 2 -> native reset to 1x during load must be overridden back to 1.25x.
+    mockArtPlayerInstance.video.playbackRate = 1;
+    mockArtPlayerInstance.playbackRate = 1;
+    await act(async () => {
+      mockEpisodeChangeHandler?.(2);
+      await flushMicrotasks(8);
+    });
+    expect(mockArtPlayerInstance.playbackRate).toBe(1.25);
+    expect(mockArtPlayerInstance.video.playbackRate).toBe(1.25);
+  });
+
+  it('auto-skips intro once with ADR 0009 undo suppression, feeds outroStartSec into L2a prewarm, and runs dismissible 5s outro countdown', async () => {
+    const mediaPlaylistText = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-TARGETDURATION:6',
+      '#EXTINF:6.000,',
+      'seg0.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+    const seg0Bytes = new Uint8Array([0x47, 0x40, 0x00, 0x10]);
+
+    writeSeriesIntroOutroConfig('片头片尾剧::2026', {
+      enabled: true,
+      introSec: 90,
+      outroSec: 120,
+    });
+    expect(localStorage.getItem(INTRO_OUTRO_STORAGE_KEY)).toBeTruthy();
+
+    const seriesSource = createSource({
+      source: 'skipSrc',
+      id: '503',
+      title: '片头片尾剧',
+      year: '2026',
+      source_name: '主线',
+      episodes: [
+        'https://cdn.example/skip/ep1.m3u8',
+        'https://cdn.example/skip/ep2.m3u8',
+      ],
+    });
+    const ep2Fetched: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => seriesSource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [seriesSource] }),
+        } as Response;
+      }
+      if (url === 'https://cdn.example/skip/ep2.m3u8') {
+        ep2Fetched.push(url);
+        return {
+          ok: true,
+          status: 200,
+          url,
+          headers: new Headers({
+            'content-type': 'application/vnd.apple.mpegurl',
+          }),
+          text: async () => mediaPlaylistText,
+        } as unknown as Response;
+      }
+      if (url === 'https://cdn.example/skip/seg0.ts') {
+        ep2Fetched.push(url);
+        return {
+          ok: true,
+          status: 200,
+          url,
+          headers: new Headers({
+            'content-length': String(seg0Bytes.byteLength),
+          }),
+          arrayBuffer: async () => seg0Bytes.buffer.slice(0),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=skipSrc&id=503&title=%E7%89%87%E5%A4%B4%E7%89%87%E5%B0%BE%E5%89%A7&year=2026'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+
+    // Multi-episode series exposes the IntroOutroSkipPopover button in PlayerHeader.
+    expect(
+      screen.getByRole('button', { name: /片头|跳过片头尾/ })
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await flushMicrotasks(8);
+    });
+
+    if (!mockArtPlayerInstance) throw new Error('ArtPlayer not mounted');
+    const player = mockArtPlayerInstance;
+    player.duration = 1200;
+    player.video.duration = 1200;
+    player.currentTime = 2;
+    player.video.currentTime = 2;
+    player.video.paused = false;
+
+    // 1) Auto-skip intro at t=2 -> jumps to t=90 and shows undo toast.
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(4);
+    });
+    expect(player.currentTime).toBe(90);
+    expect(screen.getByText('已跳过片头')).toBeInTheDocument();
+
+    // Clicking "撤销" jumps back to t=2 and suppresses re-skip on subsequent timeupdate!
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+      await flushMicrotasks(4);
+    });
+    expect(player.currentTime).toBe(2);
+    player.video.currentTime = 2;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(4);
+    });
+    expect(player.currentTime).toBe(2);
+
+    // 2) outroStartSec = 1200 - 120 = 1080 -> at t=1060 (20s before outro, 140s before EOF),
+    //    next-episode L2a prewarm triggers early!
+    Object.defineProperty(player.video, 'buffered', {
+      configurable: true,
+      value: {
+        length: 1,
+        start: () => 0,
+        end: () => 1120,
+      },
+    });
+    player.currentTime = 1060;
+    player.video.currentTime = 1060;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(12);
+    });
+    expect(ep2Fetched).toEqual([
+      'https://cdn.example/skip/ep2.m3u8',
+      'https://cdn.example/skip/seg0.ts',
+    ]);
+
+    // 3) Reaching outroStartSec (t=1081) starts 5s countdown toast; clicking 取消 stops it.
+    player.currentTime = 1081;
+    player.video.currentTime = 1081;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(4);
+    });
+    expect(screen.getByText(/即将跳过片尾进入第 2 集/)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+      await flushMicrotasks(4);
+    });
+    expect(
+      screen.queryByText(/即将跳过片尾进入第 2 集/)
+    ).not.toBeInTheDocument();
+    // Stays on episode 1 even after further timeupdates.
+    player.currentTime = 1090;
+    player.video.currentTime = 1090;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      await flushMicrotasks(4);
+    });
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-episode',
+      '1'
+    );
+  });
+
+  it('passes startPosition directly to Hls on Android card-click resume (non-directEntry), while excluding apple-hlsjs', async () => {
+    const originalUserAgent = navigator.userAgent;
+    const setUserAgent = (ua: string) => {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: ua,
+      });
+    };
+    const seriesSource = createSource({
+      source: 'resumeSrc',
+      id: '504',
+      title: '续播直起剧',
+      year: '2026',
+      source_name: '直起线',
+      episodes: [
+        'https://cdn.example/resume/ep1.m3u8',
+        'https://cdn.example/resume/ep2.m3u8',
+      ],
+    });
+    mockedGetPlayRecordsForContent.mockResolvedValue({
+      'wp:续播直起剧::2026#1': {
+        title: '续播直起剧',
+        source_name: '直起线',
+        cover: 'https://img.example/resume.jpg',
+        year: '2026',
+        index: 2,
+        total_episodes: 2,
+        play_time: 320,
+        total_time: 1200,
+        save_time: Date.now(),
+      },
+    });
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => seriesSource } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [seriesSource] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    try {
+      // Android Chrome + card-click entry with prefer=true (directEntry === false)
+      setUserAgent(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36'
+      );
+      mockSearchParams = new URLSearchParams(
+        'source=resumeSrc&id=504&title=%E7%BB%AD%E6%92%AD%E7%9B%B4%E8%B5%B7%E5%89%A7&year=2026&prefer=true'
+      );
+      window.history.replaceState(
+        {},
+        '',
+        `/play?${mockSearchParams.toString()}`
+      );
+
+      const { unmount } = render(<PlayPage />);
+      await screen.findByTestId('episode-selector-sources');
+      await act(async () => {
+        await flushMicrotasks(12);
+      });
+
+      const androidHls = mockCreatedHlsInstances.at(-1);
+      // 320s minus the 1.5s resume back-roll margin = 318.5s direct startPosition (not -1)
+      expect(androidHls?.config.startPosition).toBe(318.5);
+      unmount();
+
+      // Apple iOS (apple-hlsjs + MMS) stays conservatively excluded from direct startPosition (ADR 0006)
+      mockCreatedHlsInstances.length = 0;
+      const originalManagedMediaSource = (
+        window as unknown as { ManagedMediaSource?: unknown }
+      ).ManagedMediaSource;
+      (
+        window as unknown as { ManagedMediaSource?: unknown }
+      ).ManagedMediaSource = { isTypeSupported: () => true };
+      try {
+        setUserAgent(
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+        );
+        const { unmount: unmountIos } = render(<PlayPage />);
+        await screen.findByTestId('episode-selector-sources');
+        await waitFor(() => {
+          expect(mockCreatedHlsInstances.length).toBeGreaterThan(0);
+        });
+        const iosHls = mockCreatedHlsInstances.at(-1);
+        expect(iosHls).toBeDefined();
+        expect(
+          iosHls?.config.startPosition === undefined ||
+            iosHls?.config.startPosition === -1
+        ).toBe(true);
+        unmountIos();
+      } finally {
+        if (originalManagedMediaSource === undefined) {
+          delete (window as unknown as { ManagedMediaSource?: unknown })
+            .ManagedMediaSource;
+        } else {
+          (
+            window as unknown as { ManagedMediaSource?: unknown }
+          ).ManagedMediaSource = originalManagedMediaSource;
+        }
+      }
+    } finally {
+      setUserAgent(originalUserAgent);
+    }
   });
 });

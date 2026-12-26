@@ -1,5 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
+import {
+  consumePrefetchedLaunchResponse,
+  parsePlayHrefPrefetchTargets,
+  resetPlaybackLaunchPrefetchForTests,
+} from '@/lib/playback-launch-prefetch';
+
 import PlaybackPreparationProvider, {
   usePlaybackPreparation,
 } from './PlaybackPreparationProvider';
@@ -56,8 +62,11 @@ function Harness({
 }
 
 describe('PlaybackPreparationProvider', () => {
+  const originalFetch = globalThis.fetch;
+
   beforeEach(() => {
     jest.useFakeTimers();
+    resetPlaybackLaunchPrefetchForTests();
     pathname = '/';
     push.mockReset();
     back.mockReset();
@@ -71,6 +80,12 @@ describe('PlaybackPreparationProvider', () => {
   });
 
   afterEach(() => {
+    resetPlaybackLaunchPrefetchForTests();
+    if (originalFetch === undefined) {
+      delete (globalThis as { fetch?: typeof fetch }).fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
     jest.useRealTimers();
   });
 
@@ -495,5 +510,87 @@ describe('PlaybackPreparationProvider', () => {
     const releasedWheel = new Event('wheel', { cancelable: true });
     dialog.dispatchEvent(releasedWheel);
     expect(releasedWheel.defaultPrevented).toBe(false);
+  });
+
+  it('starts launch prefetch before router.push and lets /play consume the in-flight responses', async () => {
+    const callOrder: string[] = [];
+    const responseByUrl = new Map<string, Response>();
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      callOrder.push(`fetch:${url}`);
+      const res = { ok: true, status: 200 } as Response;
+      responseByUrl.set(url, res);
+      return Promise.resolve(res);
+    }) as unknown as typeof fetch;
+    push.mockImplementation((href: string) => {
+      callOrder.push(`push:${href}`);
+    });
+
+    const href = '/play?source=dytt&id=42&title=%E5%BA%86%E4%BD%99%E5%B9%B4';
+    const targets = parsePlayHrefPrefetchTargets(href, {
+      storageType: 'localstorage',
+    });
+    const detailUrl = targets.detailUrl ?? '';
+    const tieredTier1Url = targets.tieredTier1Url ?? '';
+    expect(detailUrl).toBeTruthy();
+    expect(tieredTier1Url).toBeTruthy();
+
+    render(
+      <PlaybackPreparationProvider>
+        <Harness href={href} />
+      </PlaybackPreparationProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '播放' }));
+
+    expect(callOrder).toEqual([
+      `fetch:${detailUrl}`,
+      `fetch:${tieredTier1Url}`,
+      `push:${href}`,
+    ]);
+
+    const detailPromise = consumePrefetchedLaunchResponse(detailUrl);
+    const tieredPromise = consumePrefetchedLaunchResponse(tieredTier1Url);
+    expect(detailPromise).not.toBeNull();
+    expect(tieredPromise).not.toBeNull();
+    await expect(detailPromise).resolves.toBe(responseByUrl.get(detailUrl));
+    await expect(tieredPromise).resolves.toBe(
+      responseByUrl.get(tieredTier1Url)
+    );
+  });
+
+  it('aborts unconsumed launch prefetch requests when cancelled during preparation, without aborting handed-off ones', () => {
+    const signalsByUrl = new Map<string, AbortSignal>();
+    globalThis.fetch = jest.fn(
+      (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.signal) signalsByUrl.set(String(input), init.signal);
+        return new Promise<Response>(() => undefined);
+      }
+    ) as unknown as typeof fetch;
+
+    const href = '/play?source=dytt&id=88&title=%E5%BA%86%E4%BD%99%E5%B9%B4';
+    const targets = parsePlayHrefPrefetchTargets(href, {
+      storageType: 'localstorage',
+    });
+    const detailUrl = targets.detailUrl ?? '';
+    const tieredTier1Url = targets.tieredTier1Url ?? '';
+    expect(detailUrl).toBeTruthy();
+    expect(tieredTier1Url).toBeTruthy();
+
+    render(
+      <PlaybackPreparationProvider>
+        <Harness href={href} />
+      </PlaybackPreparationProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '播放' }));
+    // Hand off detailUrl before cancel; leave tieredTier1Url unconsumed.
+    expect(consumePrefetchedLaunchResponse(detailUrl)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+
+    expect(signalsByUrl.get(detailUrl)?.aborted).toBe(false);
+    expect(signalsByUrl.get(tieredTier1Url)?.aborted).toBe(true);
+    expect(consumePrefetchedLaunchResponse(tieredTier1Url)).toBeNull();
   });
 });

@@ -14,6 +14,10 @@ import {
 } from 'react';
 
 import {
+  cancelPlaybackLaunchPrefetch,
+  prefetchPlaybackLaunch,
+} from '@/lib/playback-launch-prefetch';
+import {
   type PlaybackPreparationIntent,
   type PlaybackPreparationRect,
   createPlaybackPreparationState,
@@ -392,6 +396,7 @@ export default function PlaybackPreparationProvider({
       };
       setOverlayDismissed(false);
       dispatch({ type: 'start', generation, intent });
+      prefetchPlaybackLaunch(input.href);
       router.push(input.href);
     },
     [clearFinishTimer, router]
@@ -447,6 +452,7 @@ export default function PlaybackPreparationProvider({
 
   const cancel = useCallback(() => {
     launchTimingRef.current = null;
+    cancelPlaybackLaunchPrefetch();
     const current = stateRef.current;
     if (!current.intent || current.phase === 'idle') return;
     if (cancellingGenerationRef.current === current.generation) return;
