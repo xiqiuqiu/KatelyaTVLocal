@@ -513,6 +513,7 @@ describe('VideoCard favorites store integration', () => {
 
     const badge = screen.getByText('新 +2 集');
     expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(badge).toHaveAttribute('data-series-update-badge', 'true');
     expect(badge).toHaveAttribute('aria-label', '有 2 集未看，更新至第 14 集');
     expect(badge).toHaveAttribute('title', '有 2 集未看，更新至第 14 集');
     expect(screen.getByText('第 12 集')).toBeInTheDocument();
@@ -539,8 +540,115 @@ describe('VideoCard favorites store integration', () => {
 
     const badge = screen.getByText('更新至 16 集');
     expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(badge).toHaveAttribute('data-series-update-badge', 'true');
     expect(
       screen.getByRole('button', { name: '切换收藏' })
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    { from: 'playrecord' as const, expectedFrom: 'playrecord' },
+    { from: 'favorite' as const, expectedFrom: null },
+  ])(
+    'appends linkParams episode=13 on from=$from without overwriting required params',
+    ({ from, expectedFrom }) => {
+      render(
+        <VideoCard
+          id='show-1'
+          source='source-a'
+          title='追更剧集'
+          year='2026'
+          poster='https://example.com/poster.jpg'
+          from={from}
+          linkParams={{ episode: '13' }}
+        />
+      );
+
+      fireEvent.click(
+        screen.getByRole('button', { name: '打开 追更剧集 海报' })
+      );
+
+      expect(mockPlaybackPreparationStart).toHaveBeenCalledTimes(1);
+      const href = mockPlaybackPreparationStart.mock.calls[0][0].href as string;
+      const params = new URL(href, 'http://localhost').searchParams;
+      expect(params.get('source')).toBe('source-a');
+      expect(params.get('id')).toBe('show-1');
+      expect(params.get('title')).toBe('追更剧集');
+      expect(params.get('year')).toBe('2026');
+      expect(params.get('episode')).toBe('13');
+      expect(params.get('from')).toBe(expectedFrom);
+    }
+  );
+
+  it('renders landscape desktop/mobile update badge top-right on poster without colliding with top-left actions', () => {
+    const { container } = render(
+      <VideoCard
+        layout='landscape'
+        id='1'
+        source='source-a'
+        title='续看追更'
+        poster='https://example.com/poster.jpg'
+        from='playrecord'
+        currentEpisode={12}
+        episodes={13}
+        progress={95}
+        playedSeconds={2650}
+        totalSeconds={2700}
+        updateBadgeText='新 +1 集'
+        updateBadgeLabel='新增 1 集，更新至第 13 集'
+      />
+    );
+
+    const badge = screen.getByText('新 +1 集');
+    expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(badge).toHaveAttribute('data-series-update-badge', 'true');
+    expect(badge).toHaveAttribute('aria-label', '新增 1 集，更新至第 13 集');
+    expect(badge).toHaveClass(
+      'ui-video-update-badge',
+      'absolute',
+      'right-2',
+      'top-2',
+      'z-20',
+      'max-w-[calc(100%-82px)]'
+    );
+
+    const posterFrame = container.querySelector('.ui-video-frame');
+    const footerMeta = container.querySelector('.ui-video-footer-meta');
+    expect(posterFrame).toContainElement(badge);
+    expect(footerMeta).not.toContainElement(badge);
+    expect(screen.getByText('第 12 集')).toBeInTheDocument();
+    expect(screen.getByText('共 13 集')).toBeInTheDocument();
+  });
+
+  it('renders landscape TV mode update badge inline inside footer meta instead of on the narrow poster', () => {
+    const { container } = render(
+      <VideoCard
+        layout='landscape'
+        tvMode={true}
+        id='1'
+        source='source-a'
+        title='TV 续看追更'
+        poster='https://example.com/poster.jpg'
+        from='playrecord'
+        currentEpisode={12}
+        episodes={13}
+        progress={95}
+        updateBadgeText='新 +1 集'
+        updateBadgeLabel='新增 1 集，更新至第 13 集'
+      />
+    );
+
+    const badge = screen.getByText('新 +1 集');
+    expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(badge).toHaveAttribute('data-series-update-badge', 'true');
+    expect(badge).toHaveAttribute('aria-label', '新增 1 集，更新至第 13 集');
+    expect(badge).toHaveClass('ui-video-update-badge-inline');
+
+    const posterFrame = container.querySelector('.ui-video-frame');
+    const footerMeta = container.querySelector('.ui-video-footer-meta');
+    expect(posterFrame).not.toContainElement(badge);
+    expect(footerMeta).toContainElement(badge);
+    expect(footerMeta).toContainElement(screen.getByText('第 12 集'));
+    expect(footerMeta).toContainElement(screen.getByText('共 13 集'));
   });
 });

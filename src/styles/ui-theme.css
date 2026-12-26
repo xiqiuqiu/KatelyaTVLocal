@@ -3357,6 +3357,50 @@
   color: rgb(255 255 255 / 0.85);
 }
 
+/* 继续观看卡：封面右上紧凑更新胶囊（避开左上 74px 操作组与左下剩余时长） */
+.ui-resume-card .ui-video-update-badge {
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
+}
+
+/* TV 续看卡行内更新胶囊（替代 88px 窄封面叠层，与集数元数据同行展示） */
+.ui-video-update-badge-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: rgb(var(--ui-accent));
+  color: rgb(var(--ui-on-accent));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-resume-card
+  .ui-video-footer-meta
+  > .ui-video-update-badge-inline:not(:first-child) {
+  margin-inline-start: 6px;
+}
+
+[data-tv-mode='true'] .ui-video-update-badge-inline,
+[data-tv-browse='true'] .ui-video-update-badge-inline {
+  padding: 2px 8px;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
 /* TV：恢复整行 64px 按钮，遥控焦点落在按钮上 */
 [data-tv-mode='true'] .ui-resume-card .ui-video-continue,
 [data-tv-browse='true'] .ui-resume-card .ui-video-continue {
