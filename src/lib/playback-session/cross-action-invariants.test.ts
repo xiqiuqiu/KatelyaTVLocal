@@ -12,6 +12,10 @@ import {
   RECOVERY_R2_MAX_ATTEMPTS,
   STALL_EPISODE_MAX_FORWARD_ESCAPES,
 } from '@/lib/playback-session/recovery';
+import {
+  MAX_RECOVERY_PROBE_BATCHES,
+  MAX_UNVERIFIED_RECOVERY_ATTEMPTS,
+} from '@/lib/playback-session/reducer';
 import type {
   PlaybackSessionEffect,
   PlaybackSessionEvent,
@@ -427,17 +431,17 @@ function checkStepInvariants(
     });
   }
 
-  if (next.unverifiedRecoveryAttempts > 2) {
+  if (next.unverifiedRecoveryAttempts > MAX_UNVERIFIED_RECOVERY_ATTEMPTS) {
     violations.push({
       invariant: '4-no-runaway',
-      message: `unverifiedRecoveryAttempts (${next.unverifiedRecoveryAttempts}) exceeded cap 2`,
+      message: `unverifiedRecoveryAttempts (${next.unverifiedRecoveryAttempts}) exceeded cap ${MAX_UNVERIFIED_RECOVERY_ATTEMPTS}`,
     });
   }
 
-  if (next.recoveryProbeBatches > 3) {
+  if (next.recoveryProbeBatches > MAX_RECOVERY_PROBE_BATCHES) {
     violations.push({
       invariant: '4-no-runaway',
-      message: `recoveryProbeBatches (${next.recoveryProbeBatches}) exceeded cap 3`,
+      message: `recoveryProbeBatches (${next.recoveryProbeBatches}) exceeded cap ${MAX_RECOVERY_PROBE_BATCHES}`,
     });
   }
 

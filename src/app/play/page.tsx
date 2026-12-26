@@ -58,6 +58,8 @@ import {
   detectAppleDevice,
   detectPlaybackProbePlatform,
   getInitialHlsBandwidthEstimate,
+  isTerminalDeadHttpStatus,
+  isTransientTimeoutErrorDetails,
   resolveHlsPlaybackPolicy,
 } from '@/lib/hls-playback-policy';
 import {
@@ -170,7 +172,10 @@ import {
   resolveAutomaticEffectGate,
   STARTUP_BUDGET_MS,
 } from '@/lib/playback-session';
-import { probeRecoverySources } from '@/lib/playback-session/recovery-probe';
+import {
+  probeRecoverySourcesDetailed,
+  RECOVERY_PROBE_DEFAULT_TIMEOUT_MS,
+} from '@/lib/playback-session/recovery-probe';
 import {
   clampSourceSwitchResumeTime,
   getSourceSwitchResumePlan,
@@ -201,6 +206,11 @@ import {
   runTieredColdStartSearch,
 } from '@/lib/search-early-return-client';
 import { markSeriesUpdateSeen } from '@/lib/series-updates';
+import {
+  clearSessionDeadDomain,
+  getActiveSessionDeadDomains,
+  recordSessionDeadDomain,
+} from '@/lib/session-domain-health';
 import {
   clearAttemptedLedgersOnEpisodeChange,
   clearAttemptedLedgersOnTitleChange,
@@ -303,7 +313,7 @@ const SOURCE_PREFERENCE_FAST_BUDGET_MS = 500;
 const SOURCE_PREFERENCE_MAX_BUDGET_MS = 1500;
 const PROGRESSIVE_SOURCE_PROBE_SOFT_TIMEOUT_MS = 3500;
 const PROGRESSIVE_SOURCE_PROBE_MAX_TIMEOUT_MS = 6500;
-const RECOVERY_SOURCE_PROBE_TIMEOUT_MS = 4000;
+const RECOVERY_SOURCE_PROBE_TIMEOUT_MS = RECOVERY_PROBE_DEFAULT_TIMEOUT_MS;
 const PROGRESSIVE_SOURCE_PROBE_BUFFER_SECONDS = 5;
 const RECOVERY_SEEK_SETTLE_TIMEOUT_MS = 3500;
 const KEY_SEEK_DEBOUNCE_MS = 120;
@@ -4790,6 +4800,7 @@ function usePlayPageSession() {
       sourceScores: sourceSelectionScoresRef.current,
       measuredVideoInfo: precomputedVideoInfoRef.current,
       recoveredSourceKeys: autoRecoveredSourceKeysRef.current,
+      demotedDomains: getActiveSessionDeadDomains(),
     });
   };
 
@@ -7253,17 +7264,43 @@ function usePlayPageSession() {
       position: probe.position,
       timeoutMs: RECOVERY_SOURCE_PROBE_TIMEOUT_MS,
     });
-    const winner = await probeCoordinatorRef.current
+    const probeResult = await probeCoordinatorRef.current
       .scheduleUrgent(
         ({ signal }) =>
-          probeRecoverySources(probe, signal, RECOVERY_SOURCE_PROBE_TIMEOUT_MS),
+          probeRecoverySourcesDetailed(
+            probe,
+            signal,
+            RECOVERY_SOURCE_PROBE_TIMEOUT_MS
+          ),
         {
           id: `recovery-probe-${started}`,
           signal: controller.signal,
         }
       )
-      .catch(() => null);
+      .catch(() => ({
+        winner: null,
+        deadSourceKeys: [] as string[],
+        timedOutSourceKeys: [] as string[],
+        outcomes: [],
+      }));
     if (controller.signal.aborted) return;
+    if (probeResult.deadSourceKeys.length > 0) {
+      const candidateUrlByKey = new Map(
+        probe.candidates.map((item) => [item.sourceKey, item.url])
+      );
+      const outcomeByKey = new Map(
+        probeResult.outcomes.map((item) => [item.sourceKey, item])
+      );
+      for (const deadKey of probeResult.deadSourceKeys) {
+        const deadUrl = candidateUrlByKey.get(deadKey);
+        if (!deadUrl) continue;
+        const outcome = outcomeByKey.get(deadKey);
+        recordSessionDeadDomain(deadUrl, {
+          status: outcome?.httpStatus ?? null,
+          reason: outcome?.reason || 'recovery-probe-dead',
+        });
+      }
+    }
     syncPlaybackSessionSources();
     if (
       controller.signal.aborted ||
@@ -7271,13 +7308,17 @@ function usePlayPageSession() {
     )
       return;
     emitPlaybackDebugLog('recovery-probe-finish', '续播分片验证结束', {
-      winner,
+      winner: probeResult.winner,
+      deadCount: probeResult.deadSourceKeys.length,
+      timedOutCount: probeResult.timedOutSourceKeys.length,
       elapsedMs: Math.round(performance.now() - started),
     });
     const result = dispatchPlaybackSessionEvent({
       type: 'recovery.probeFinished',
       probe,
-      winner,
+      winner: probeResult.winner,
+      deadSourceKeys: probeResult.deadSourceKeys,
+      timedOutSourceKeys: probeResult.timedOutSourceKeys,
       nowMs: Date.now(),
     });
     const next = result.effects.find(
@@ -10940,6 +10981,8 @@ function usePlayPageSession() {
             options?: {
               singleSegmentFault?: boolean;
               faultFragmentEndSeconds?: number | null;
+              transientTimeout?: boolean;
+              terminalHttpDead?: boolean;
             }
           ) => {
             if (!isCurrentMedia()) return;
@@ -11090,6 +11133,8 @@ function usePlayPageSession() {
                   hardFailure: fatal,
                   errorClass,
                   singleSegmentFault,
+                  transientTimeout: Boolean(options?.transientTimeout),
+                  terminalHttpDead: Boolean(options?.terminalHttpDead),
                   faultFragmentEndSeconds:
                     typeof options?.faultFragmentEndSeconds === 'number' &&
                     Number.isFinite(options.faultFragmentEndSeconds)
@@ -11586,6 +11631,37 @@ function usePlayPageSession() {
               authFailedSourceKeysRef.current.add(observedSource);
             }
 
+            const isManifestOrLevelError =
+              errorDetails === 'manifestLoadError' ||
+              errorDetails === 'levelLoadError';
+            const terminalHttpDead =
+              isTerminalDeadHttpStatus(httpStatus) ||
+              (fatal && isManifestOrLevelError && httpStatus === 0);
+            const transientTimeout =
+              isTransientTimeoutErrorDetails(errorDetails) && !terminalHttpDead;
+            if (terminalHttpDead) {
+              recordSessionDeadDomain(
+                url || video.currentSrc || videoUrlRef.current,
+                {
+                  status: typeof httpStatus === 'number' ? httpStatus : null,
+                  reason: errorDetails,
+                }
+              );
+            }
+
+            // Fail-fast on deterministic 403/404/410/444/451 dead playlists so
+            // hls.js does not waste retries on a confirmed dead CDN line.
+            if (!fatal && terminalHttpDead && isManifestOrLevelError) {
+              triggerRecovery(
+                'HLS 死链快速失败',
+                errorType,
+                errorDetails,
+                true,
+                { terminalHttpDead: true }
+              );
+              return;
+            }
+
             // Exp 1A/1B: Filter benign non-fatal self-healing/background events
             // so they NEVER feed stallCandidate: true into R0-R1.
             if (!fatal) {
@@ -11692,9 +11768,13 @@ function usePlayPageSession() {
               errorType,
               errorDetails,
               fatal,
-              directFaultFragEnd !== null
-                ? { faultFragmentEndSeconds: directFaultFragEnd }
-                : undefined
+              {
+                ...(directFaultFragEnd !== null
+                  ? { faultFragmentEndSeconds: directFaultFragEnd }
+                  : {}),
+                ...(transientTimeout ? { transientTimeout: true } : {}),
+                ...(terminalHttpDead ? { terminalHttpDead: true } : {}),
+              }
             );
           });
         };
@@ -12358,6 +12438,9 @@ function usePlayPageSession() {
           }
           scheduleProgressiveSourceProbe();
           finalizeSourceChangeMediaReady('playing');
+          if (videoUrlRef.current) {
+            clearSessionDeadDomain(videoUrlRef.current);
+          }
           if (playbackStableStartAtRef.current <= 0) {
             playbackStableStartAtRef.current = Date.now();
           }

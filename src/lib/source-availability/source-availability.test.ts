@@ -798,7 +798,127 @@ describe('selectRecoveryProbeCandidates blind-spot fixes', () => {
     expect(probes.map((p) => p.sourceKey)).toEqual([
       'unknown-a-4',
       'unknown-b-5',
+      'probing-3',
     ]);
+  });
+
+  it('demotes known dead domains behind healthy domains in automatic selection and probing while keeping them manually selectable', () => {
+    const deadA = createSource('dead-a', '1', ['https://dead.cdn/1.m3u8']);
+    const deadB = createSource('dead-b', '2', ['https://dead.cdn/2.m3u8']);
+    const healthy = createSource('healthy', '3', ['https://good.cdn/3.m3u8']);
+    const current = createSource('current', '0', ['https://cur.cdn/0.m3u8']);
+    const sources = [current, deadA, deadB, healthy];
+    const scores = new Map([
+      ['dead-a-1', createSelectionScore(deadA, 100, 1)],
+      ['dead-b-2', createSelectionScore(deadB, 90, 2)],
+      ['healthy-3', createSelectionScore(healthy, 10, 3)],
+    ]);
+    const demotedDomains = new Set(['dead.cdn']);
+
+    // Verified auto-recovery picks healthy domain over higher-scored demoted domains
+    expect(
+      selectRecoveryCandidate({
+        sources,
+        currentSourceKey: 'current-0',
+        currentEpisodeIndex: 0,
+        statuses: new Map<string, SourceStatus>([
+          ['dead-a-1', { kind: 'direct' }],
+          ['healthy-3', { kind: 'direct' }],
+        ]),
+        sourceSelectionScores: scores,
+        demotedDomains,
+      })?.sourceKey
+    ).toBe('healthy-3');
+
+    // Unverified fallback also sorts healthy domain strictly ahead of demoted domains
+    expect(
+      selectRecoveryCandidate({
+        sources,
+        currentSourceKey: 'current-0',
+        currentEpisodeIndex: 0,
+        sourceSelectionScores: scores,
+        allowUnverifiedFallback: true,
+        demotedDomains,
+      })?.sourceKey
+    ).toBe('healthy-3');
+
+    // Initial selection also demotes dead domains behind healthy domains
+    expect(
+      selectInitialSourceCandidate({
+        sources: [deadA, healthy],
+        currentEpisodeIndex: 0,
+        sourceSelectionScores: scores,
+        demotedDomains,
+      })?.sourceKey
+    ).toBe('healthy-3');
+
+    // Recovery probe places healthy domain first and still includes demoted domains as fallback slots
+    expect(
+      selectRecoveryProbeCandidates({
+        sources,
+        currentSourceKey: 'current-0',
+        currentEpisodeIndex: 0,
+        sourceSelectionScores: scores,
+        demotedDomains,
+      }).map((c) => c.sourceKey)
+    ).toEqual(['healthy-3', 'dead-a-1', 'dead-b-2']);
+
+    // Manual selection NEVER hides or blocks demoted domains
+    const list = buildSourceAvailabilityList({
+      sources,
+      currentSourceKey: 'current-0',
+      currentEpisodeIndex: 0,
+      statuses: new Map<string, SourceStatus>([
+        ['dead-a-1', { kind: 'direct' }],
+        ['dead-b-2', { kind: 'idle' }],
+      ]),
+      demotedDomains,
+    });
+    expect(
+      list.find((i) => i.sourceKey === 'dead-a-1')?.manualSwitch.mode
+    ).toBe('switch-now');
+    expect(
+      list.find((i) => i.sourceKey === 'dead-b-2')?.manualSwitch.mode
+    ).toBe('probe-first');
+  });
+
+  it('sorts timedOutSourceKeys behind fresh unprobed candidates and prefers up to 3 distinct hosts', () => {
+    const sources = [
+      createSource('current', '0', ['https://cur.cdn/0.m3u8']),
+      createSource('timedout', '1', ['https://slow.cdn/1.m3u8']),
+      createSource('fresh-a1', '2', ['https://a.cdn/1.m3u8']),
+      createSource('fresh-a2', '3', ['https://a.cdn/2.m3u8']),
+      createSource('fresh-b', '4', ['https://b.cdn/1.m3u8']),
+      createSource('fresh-c', '5', ['https://c.cdn/1.m3u8']),
+    ];
+
+    // Picks 3 fresh candidates across distinct hosts, skipping same-host sibling & timed-out line
+    const firstBatch = selectRecoveryProbeCandidates({
+      sources,
+      currentSourceKey: 'current-0',
+      currentEpisodeIndex: 0,
+      timedOutSourceKeys: new Set(['timedout-1']),
+    });
+    expect(firstBatch.map((c) => c.sourceKey)).toEqual([
+      'fresh-a1-2',
+      'fresh-b-4',
+      'fresh-c-5',
+    ]);
+
+    // Once fresh lines are attempted, timed-out line is still retried
+    const retryBatch = selectRecoveryProbeCandidates({
+      sources,
+      currentSourceKey: 'current-0',
+      currentEpisodeIndex: 0,
+      attemptedSourceKeys: new Set([
+        'fresh-a1-2',
+        'fresh-a2-3',
+        'fresh-b-4',
+        'fresh-c-5',
+      ]),
+      timedOutSourceKeys: new Set(['timedout-1']),
+    });
+    expect(retryBatch.map((c) => c.sourceKey)).toEqual(['timedout-1']);
   });
 });
 

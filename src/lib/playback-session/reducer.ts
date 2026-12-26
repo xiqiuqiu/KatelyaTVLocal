@@ -23,7 +23,9 @@ import { allowsAutomaticEffect, getAutomaticEffectGate } from './intent';
 import {
   advanceRecoveryLadder,
   applyHealthyProgress,
+  applyRecoveryBudgetDecay,
   breakHealthyProgressContinuity,
+  breakRecoveryBudgetHealthyContinuity,
   cancelRecoveryEpisode,
   clearStallEpisode,
   endStallEpisodePreservingBudget,
@@ -33,6 +35,7 @@ import {
   isStarvationSwitch,
   loadBadPointsForScope,
   persistBadPointsForScope,
+  RECOVERY_BUDGET_RESET_HEALTHY_SECONDS,
   resetEscapeBudget,
   shouldEvaluateR3AfterLadder,
 } from './recovery';
@@ -66,8 +69,9 @@ const DEFAULT_SOURCE_SWITCH_SETTLE_MS = 2000;
 const AD_SKIP_UNDO_DISMISS_MS = 5000;
 /** R3 disclosure bar — heavier / longer-lived than Ad Skip undo (ADR 0007). */
 const AUTO_SOURCE_SWITCH_UNDO_DISMISS_MS = 12_000;
-const MAX_UNVERIFIED_RECOVERY_ATTEMPTS = 2;
-const MAX_RECOVERY_PROBE_BATCHES = 3;
+export const MAX_UNVERIFIED_RECOVERY_ATTEMPTS = 4;
+export const MAX_RECOVERY_PROBE_BATCHES = 4;
+export const RECOVERY_PROBE_BATCH_SIZE = 3;
 const STARTUP_MEDIA_EVENTS = new Set<PlaybackSessionEvent['type']>([
   'sourceChange.started',
   'sourceChange.completed',
@@ -106,6 +110,8 @@ export function createInitialPlaybackSessionState(
     unverifiedRecoveryAttempts: 0,
     recoveryProbeBatches: 0,
     probedRecoverySourceKeys: new Set(),
+    timedOutRecoverySourceKeys: new Set(),
+    demotedDomains: new Set(),
     badPoints: [],
     badPointsByScope: new Map(),
     adSkipWindows: [],
@@ -122,6 +128,8 @@ export function createInitialPlaybackSessionState(
     recoveryInFlight: null,
     healthyProgressAnchorMs: null,
     healthyProgressAnchorTime: null,
+    recoveryBudgetHealthyAnchorMs: null,
+    recoveryBudgetHealthyAnchorTime: null,
     escapeForwardSpanSeconds: 0,
     escapeCount: 0,
     playbackIntent: 'playing',
@@ -223,6 +231,7 @@ function recoverySelection(state: PlaybackSessionState) {
     statuses: state.sourceStatuses,
     measured: state.measuredVideoInfo,
     sourceSelectionScores: toSelectionScores(state.sources, state.sourceScores),
+    demotedDomains: state.demotedDomains,
     attemptedSourceKeys:
       state.startup?.status === 'active'
         ? new Set(
@@ -238,8 +247,8 @@ function planRecoveryProbe(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot
 ): RecoveryProbe | null {
-  // Decoupled from `unverifiedRecoveryAttempts >= 2`: when verified candidates
-  // are exhausted on soft-stall R3 (where blind switching is disallowed), still
+  // Decoupled from `unverifiedRecoveryAttempts`: when verified candidates are
+  // exhausted on soft-stall R3 (where blind switching is disallowed), still
   // probe unknown lines instead of prematurely exhausting.
   if (state.recoveryProbeBatches >= MAX_RECOVERY_PROBE_BATCHES) return null;
   const selection = recoverySelection(state);
@@ -248,6 +257,8 @@ function planRecoveryProbe(
   const candidates = selectRecoveryProbeCandidates({
     ...selection,
     attemptedSourceKeys,
+    timedOutSourceKeys: state.timedOutRecoverySourceKeys,
+    maxCandidates: RECOVERY_PROBE_BATCH_SIZE,
   });
   return candidates.length
     ? { candidates, position: recoveryPosition(state, snapshot) ?? 0 }
@@ -805,6 +816,9 @@ function switchEpisodeScope(
     unverifiedRecoveryAttempts: 0,
     recoveryProbeBatches: 0,
     probedRecoverySourceKeys: new Set(),
+    timedOutRecoverySourceKeys: new Set(),
+    recoveryBudgetHealthyAnchorMs: null,
+    recoveryBudgetHealthyAnchorTime: null,
     recoveryResumeTime: null,
     pendingResumeTime: null,
   };
@@ -826,6 +840,9 @@ function switchTitleScope(
     unverifiedRecoveryAttempts: 0,
     recoveryProbeBatches: 0,
     probedRecoverySourceKeys: new Set(),
+    timedOutRecoverySourceKeys: new Set(),
+    recoveryBudgetHealthyAnchorMs: null,
+    recoveryBudgetHealthyAnchorTime: null,
     recoveryResumeTime: null,
     pendingResumeTime: null,
   };
@@ -911,6 +928,9 @@ export function reducePlaybackSession(
               unverifiedRecoveryAttempts: 0,
               recoveryProbeBatches: 0,
               probedRecoverySourceKeys: new Set(),
+              timedOutRecoverySourceKeys: new Set(),
+              recoveryBudgetHealthyAnchorMs: null,
+              recoveryBudgetHealthyAnchorTime: null,
             }
           : {}),
       };
@@ -978,14 +998,34 @@ export function reducePlaybackSession(
       // throughput measurement and must not update persistent source ranking.
       const statuses = new Map(state.sourceStatuses);
       const probedRecoverySourceKeys = new Set(state.probedRecoverySourceKeys);
+      const timedOutRecoverySourceKeys = new Set(
+        state.timedOutRecoverySourceKeys
+      );
       if (validWinner) {
         statuses.set(validWinner.sourceKey, {
           kind: 'direct',
           reason: '续播位置分片已缓冲',
         });
+        timedOutRecoverySourceKeys.delete(validWinner.sourceKey);
+      } else if (
+        event.deadSourceKeys !== undefined ||
+        event.timedOutSourceKeys !== undefined
+      ) {
+        // Split dead vs timed-out outcomes: dead lines are excluded for the
+        // rest of the episode, while timed-out lines are demoted to the lowest
+        // retry tier instead of permanently blacklisted.
+        event.deadSourceKeys?.forEach((sourceKey) => {
+          probedRecoverySourceKeys.add(sourceKey);
+          timedOutRecoverySourceKeys.delete(sourceKey);
+        });
+        event.timedOutSourceKeys?.forEach((sourceKey) => {
+          if (!probedRecoverySourceKeys.has(sourceKey)) {
+            timedOutRecoverySourceKeys.add(sourceKey);
+          }
+        });
       } else {
-        // Every candidate in a failed batch missed the deadline or failed;
-        // exclude them and their aliases from later batches in this episode.
+        // Legacy callers/tests without split arrays: exclude all failed batch
+        // candidates for the rest of this episode.
         event.probe.candidates.forEach((candidate) =>
           probedRecoverySourceKeys.add(candidate.sourceKey)
         );
@@ -999,6 +1039,7 @@ export function reducePlaybackSession(
             ? state.recoveryProbeBatches
             : state.recoveryProbeBatches + 1,
           probedRecoverySourceKeys,
+          timedOutRecoverySourceKeys,
           sourceStatuses: statuses,
         },
         pending.snapshot,
@@ -1099,7 +1140,9 @@ export function reducePlaybackSession(
       const sourceChanged = event.currentSourceKey !== state.currentSourceKey;
       const rebased =
         sourceChanged && !titleChanged && !episodeChanged
-          ? clearAdSkipWindows(resetEscapeBudget(scoped))
+          ? breakRecoveryBudgetHealthyContinuity(
+              clearAdSkipWindows(resetEscapeBudget(scoped))
+            )
           : scoped;
 
       return {
@@ -1117,6 +1160,10 @@ export function reducePlaybackSession(
           measuredVideoInfo: event.measuredVideoInfo || new Map(),
           recoveredSourceKeys:
             event.recoveredSourceKeys || rebased.recoveredSourceKeys,
+          demotedDomains:
+            event.demotedDomains !== undefined
+              ? new Set(event.demotedDomains)
+              : rebased.demotedDomains,
         },
         effects: [],
       };
@@ -1143,7 +1190,7 @@ export function reducePlaybackSession(
       return withIntentTransition(
         state,
         {
-          ...state,
+          ...breakRecoveryBudgetHealthyContinuity(state),
           playbackIntent: 'user-paused',
           resumeIntentAfterSeek: null,
           seekSettledAtMs: null,
@@ -1205,7 +1252,7 @@ export function reducePlaybackSession(
       return withIntentTransition(
         state,
         {
-          ...resetEscapeBudget(state),
+          ...breakRecoveryBudgetHealthyContinuity(resetEscapeBudget(state)),
           lastAdSkipWindowKey: null,
           playbackIntent: 'seeking',
           resumeIntentAfterSeek:
@@ -1287,6 +1334,9 @@ export function reducePlaybackSession(
           lastUnverifiedSwitchSourceKey: null,
           recoveryProbeBatches: 0,
           probedRecoverySourceKeys: new Set(),
+          timedOutRecoverySourceKeys: new Set(),
+          recoveryBudgetHealthyAnchorMs: null,
+          recoveryBudgetHealthyAnchorTime: null,
           playbackIntent: 'playing',
           resumeIntentAfterSeek: null,
           currentSourceKey: event.sourceKey,
@@ -1547,6 +1597,9 @@ export function reducePlaybackSession(
                 recoveredSourceKeys: new Set<string>(),
                 unverifiedRecoveryAttempts: 0,
                 lastUnverifiedSwitchSourceKey: null,
+                timedOutRecoverySourceKeys: new Set<string>(),
+                recoveryBudgetHealthyAnchorMs: null,
+                recoveryBudgetHealthyAnchorTime: null,
               }
             : {}),
         },
@@ -1561,6 +1614,9 @@ export function reducePlaybackSession(
           recoveredSourceKeys: new Set<string>(),
           unverifiedRecoveryAttempts: 0,
           lastUnverifiedSwitchSourceKey: null,
+          timedOutRecoverySourceKeys: new Set<string>(),
+          recoveryBudgetHealthyAnchorMs: null,
+          recoveryBudgetHealthyAnchorTime: null,
         },
         effects: [],
       };
@@ -1825,31 +1881,46 @@ export function reducePlaybackSession(
         return { state, effects: [] };
       }
 
-      return {
-        state: {
-          ...state,
-          startup:
-            state.startup?.status === 'active'
-              ? { ...state.startup, sourceClockRunning: false }
-              : state.startup,
-          deferredSourceRecovery: null,
-          sourceChangeInFlight: false,
-          sourceChangeSourceKey: null,
-          recoveryInFlight:
-            state.recoveryInFlight === 'R3' ? 'resume' : state.recoveryInFlight,
-          sourceSwitchSettledUntilMs: event.automatic
-            ? event.nowMs + DEFAULT_SOURCE_SWITCH_SETTLE_MS
-            : state.sourceSwitchSettledUntilMs,
-        },
-        effects: [
-          {
-            type: 'emitDebugEvent',
-            eventType: 'sourceChange.completed',
-            message: 'Source change completed',
-            details: { attemptId: event.attemptId },
+      {
+        // Race fix (prod 8aba892a): a late sourceChange.completed for the SAME
+        // stalling source must NOT wipe an in-flight recovery probe (nor arm a
+        // settle window that would immediately suppress the probe result).
+        const preserveInFlightProbe = Boolean(
+          state.deferredSourceRecovery?.probe &&
+            state.deferredSourceRecovery.sourceKey === event.sourceKey
+        );
+        return {
+          state: {
+            ...state,
+            startup:
+              state.startup?.status === 'active'
+                ? { ...state.startup, sourceClockRunning: false }
+                : state.startup,
+            deferredSourceRecovery: preserveInFlightProbe
+              ? state.deferredSourceRecovery
+              : null,
+            sourceChangeInFlight: false,
+            sourceChangeSourceKey: null,
+            recoveryInFlight:
+              state.recoveryInFlight === 'R3'
+                ? 'resume'
+                : state.recoveryInFlight,
+            sourceSwitchSettledUntilMs: preserveInFlightProbe
+              ? state.sourceSwitchSettledUntilMs
+              : event.automatic
+              ? event.nowMs + DEFAULT_SOURCE_SWITCH_SETTLE_MS
+              : state.sourceSwitchSettledUntilMs,
           },
-        ],
-      };
+          effects: [
+            {
+              type: 'emitDebugEvent',
+              eventType: 'sourceChange.completed',
+              message: 'Source change completed',
+              details: { attemptId: event.attemptId },
+            },
+          ],
+        };
+      }
 
     case 'recovery.switchFailed': {
       // Keep the failed sourceKey on recoveredSourceKeys (never delete it) so
@@ -1929,6 +2000,29 @@ export function reducePlaybackSession(
     case 'recovery.progressHealthy': {
       if (state.deferredSourceRecovery)
         state = { ...state, deferredSourceRecovery: null };
+
+      // Independently track 60s continuous healthy playback to decay episode
+      // recovery budgets even when no Stall Episode or escape budget is active.
+      const budgetDecay = applyRecoveryBudgetDecay(
+        state,
+        event.snapshot.currentTime,
+        event.nowMs
+      );
+      state = budgetDecay.state;
+      const decayEffects: PlaybackSessionEffect[] = budgetDecay.decayed
+        ? [
+            {
+              type: 'emitDebugEvent',
+              eventType: 'recovery.budget.decayed',
+              message:
+                'Sustained healthy playback reset episode recovery budget',
+              details: {
+                healthySeconds: RECOVERY_BUDGET_RESET_HEALTHY_SECONDS,
+              },
+            },
+          ]
+        : [];
+
       // Keep folding healthy ticks while a Stall Episode is active OR while an
       // escape budget is still charged — the latter lets a genuinely long
       // healthy run clear the carried budget after the episode already ended.
@@ -1938,7 +2032,7 @@ export function reducePlaybackSession(
         state.escapeCount === 0 &&
         state.escapeForwardSpanSeconds === 0
       ) {
-        return { state, effects: [] };
+        return { state, effects: decayEffects };
       }
 
       // A Stall Episode ends only on *sustained* healthy progress. A brief
@@ -1952,13 +2046,13 @@ export function reducePlaybackSession(
       );
 
       if (!healthy.episodeEnded) {
-        return { state: healthy.state, effects: [] };
+        return { state: healthy.state, effects: decayEffects };
       }
 
       // Episode was already idle (only kept alive to decay the escape budget):
       // just return the budget-adjusted state, no episode-ended effect.
       if (!state.stallEpisodeActive && state.recoveryStage === 'idle') {
-        return { state: healthy.state, effects: [] };
+        return { state: healthy.state, effects: decayEffects };
       }
 
       // A short healthy beat ends the episode but PRESERVES the escape budget
@@ -1980,6 +2074,7 @@ export function reducePlaybackSession(
           )
         ),
         effects: [
+          ...decayEffects,
           {
             type: 'emitDebugEvent',
             eventType: 'recovery.stall-episode.ended',

@@ -291,7 +291,7 @@ describe('startup hang auto-switch feedback loop', () => {
   it('caps blind startup switches on a cold title', () => {
     const sources = [
       current,
-      ...['a', 'b', 'c', 'd'].map((s) => createSource(s, '9')),
+      ...['a', 'b', 'c', 'd', 'e', 'f'].map((s) => createSource(s, '9')),
     ];
     let state = reducePlaybackSession(playingState(), {
       type: 'sources.loaded',
@@ -301,7 +301,7 @@ describe('startup hang auto-switch feedback loop', () => {
     }).state;
     const tried: string[] = [];
 
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
       const result = reducePlaybackSession(state, {
         ...startupHardFailure,
         nowMs: 10_000 + attempt * 30_000,
@@ -313,13 +313,13 @@ describe('startup hang auto-switch feedback loop', () => {
         const probe = result.state.deferredSourceRecovery?.probe;
         if (!probe)
           throw new Error(
-            'Expected validation instead of a third blind switch'
+            'Expected validation instead of a fifth blind switch'
           );
         const failed = reducePlaybackSession(result.state, {
           type: 'recovery.probeFinished',
           probe,
           winner: null,
-          nowMs: 71000,
+          nowMs: 161_000,
         });
         expect(failed.state.recoveryStage).toBe('exhausted');
         break;
@@ -334,7 +334,7 @@ describe('startup hang auto-switch feedback loop', () => {
       }).state;
     }
 
-    expect(tried).toEqual(['a-9', 'b-9']);
+    expect(tried).toEqual(['a-9', 'b-9', 'c-9', 'd-9']);
   });
 
   it('mid-playback hard failure tries one unverified source before exhausting', () => {

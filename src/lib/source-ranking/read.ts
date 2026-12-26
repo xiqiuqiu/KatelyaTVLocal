@@ -1,3 +1,5 @@
+import { TERMINAL_DEAD_HTTP_STATUSES } from '@/lib/hls-playback-policy';
+import { extractNormalizedPlaybackHost } from '@/lib/session-domain-health';
 import { formatSourceSpeedKbps } from '@/lib/source-preference-video-info';
 import {
   SOURCE_CORS_BLOCKED_REASON,
@@ -66,6 +68,17 @@ interface PlaybackQoeRow extends StabilityQoeSample {
   sourceKey: string;
 }
 
+interface DomainDeadLinkAggregationRow {
+  playbackDomain: string | null;
+  sampleCount: number | string | null;
+  deadCount: number | string | null;
+}
+
+export interface DomainDeadLinkStats {
+  sampleCount: number;
+  deadCount: number;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SNAPSHOT_LOOKBACK_MS = 7 * DAY_MS;
 const FEEDBACK_ONLY_BASE_RANK_SCORE = 50;
@@ -74,6 +87,10 @@ const MIN_FEEDBACK_RANK_ADJUSTMENT = -40;
 const MAX_FEEDBACK_RANK_ADJUSTMENT = 20;
 const MIN_STABILITY_RANK_ADJUSTMENT = -20;
 const MAX_STABILITY_RANK_ADJUSTMENT = 8;
+
+export const DOMAIN_DEAD_LINK_MIN_SAMPLES = 3;
+export const DOMAIN_DEAD_LINK_MIN_RATE = 0.75;
+export const DOMAIN_DEAD_LINK_RANK_PENALTY = 45;
 
 const FEEDBACK_QUALITY_BONUS: Record<string, number> = {
   '4K': 8,
@@ -179,6 +196,89 @@ function getFreshnessRankAdjustment(updatedAt: number, now: number): number {
   }
 
   return -Number(Math.min(8, (ageDays - 1) * 1.5).toFixed(2));
+}
+
+export function getDomainDeadLinkPenalty(
+  stats: DomainDeadLinkStats | null | undefined
+): number {
+  if (
+    !stats ||
+    !Number.isFinite(stats.sampleCount) ||
+    !Number.isFinite(stats.deadCount) ||
+    stats.sampleCount < DOMAIN_DEAD_LINK_MIN_SAMPLES
+  ) {
+    return 0;
+  }
+
+  return stats.deadCount / stats.sampleCount >= DOMAIN_DEAD_LINK_MIN_RATE
+    ? -DOMAIN_DEAD_LINK_RANK_PENALTY
+    : 0;
+}
+
+async function queryRecentDomainDeadLinkStats(
+  db: D1DatabaseLike,
+  domains: string[],
+  cutoffTime: number
+): Promise<Map<string, DomainDeadLinkStats>> {
+  if (domains.length === 0) {
+    return new Map();
+  }
+
+  try {
+    const domainPlaceholders = buildPlaceholders(domains.length);
+    const deadStatusesSql = TERMINAL_DEAD_HTTP_STATUSES.join(', ');
+    const queryResult = await db
+      .prepare(
+        `SELECT
+           LOWER(TRIM(playback_domain)) AS playbackDomain,
+           COUNT(*) AS sampleCount,
+           SUM(
+             CASE
+               WHEN upstream_status IN (${deadStatusesSql})
+                 OR (probe_kind = 'unavailable' AND upstream_status IS NOT NULL)
+               THEN 1
+               ELSE 0
+             END
+           ) AS deadCount
+         FROM source_probe_results
+         WHERE measured_at >= ?
+           AND playback_domain IS NOT NULL
+           AND LOWER(TRIM(playback_domain)) IN (${domainPlaceholders})
+         GROUP BY LOWER(TRIM(playback_domain))`
+      )
+      .bind(cutoffTime, ...domains)
+      .all<DomainDeadLinkAggregationRow>();
+
+    const statsByDomain = new Map<string, DomainDeadLinkStats>();
+    for (const row of queryResult?.results || []) {
+      const normalizedDomain = extractNormalizedPlaybackHost(
+        row.playbackDomain
+      );
+      const sampleCount = Number(row.sampleCount);
+      const deadCount = Number(row.deadCount);
+      if (
+        !normalizedDomain ||
+        !Number.isFinite(sampleCount) ||
+        !Number.isFinite(deadCount) ||
+        sampleCount <= 0
+      ) {
+        continue;
+      }
+
+      const existing = statsByDomain.get(normalizedDomain);
+      if (existing) {
+        existing.sampleCount += sampleCount;
+        existing.deadCount += deadCount;
+      } else {
+        statsByDomain.set(normalizedDomain, { sampleCount, deadCount });
+      }
+    }
+
+    return statsByDomain;
+  } catch {
+    // Gracefully tolerate unmigrated schemas or minimal test D1 mocks.
+    return new Map();
+  }
 }
 
 function inferKindFromSnapshot(
@@ -556,5 +656,49 @@ export async function readLatestSourceRanks(
     })
     .filter((result): result is SourcePreferenceResult => result !== null);
 
-  return [...snapshotResults, ...feedbackOnlyResults];
+  const allResults = [...snapshotResults, ...feedbackOnlyResults];
+  const candidateDomains = Array.from(
+    new Set(
+      allResults
+        .map((result) => extractNormalizedPlaybackHost(result.domain))
+        .filter((domain): domain is string => Boolean(domain))
+    )
+  );
+  const domainDeadLinkStats = await queryRecentDomainDeadLinkStats(
+    db,
+    candidateDomains,
+    cutoffTime
+  );
+
+  if (domainDeadLinkStats.size === 0) {
+    return allResults;
+  }
+
+  return allResults.map((result) => {
+    const normalizedDomain = extractNormalizedPlaybackHost(result.domain);
+    if (!normalizedDomain) {
+      return result;
+    }
+
+    const domainPenalty = getDomainDeadLinkPenalty(
+      domainDeadLinkStats.get(normalizedDomain)
+    );
+    if (domainPenalty === 0) {
+      return result;
+    }
+
+    return {
+      ...result,
+      ...(typeof result.rankScore === 'number'
+        ? { rankScore: Number((result.rankScore + domainPenalty).toFixed(2)) }
+        : {}),
+      ...(typeof result.rankScoreWithoutCron === 'number'
+        ? {
+            rankScoreWithoutCron: Number(
+              (result.rankScoreWithoutCron + domainPenalty).toFixed(2)
+            ),
+          }
+        : {}),
+    };
+  });
 }

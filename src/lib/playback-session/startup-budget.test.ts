@@ -486,13 +486,15 @@ describe('startup budget authority', () => {
     }
   });
 
-  it('leaves budget headroom for probeRecoverySources after 2 blind startup switches inside 30s', () => {
+  it('leaves budget headroom for probeRecoverySources after 4 blind startup switches inside 30s', () => {
     const coldSources: SearchResult[] = [
       'first',
       'second',
       'third',
       'fourth',
       'fifth',
+      'sixth',
+      'seventh',
     ].map((key) => ({
       source: key,
       id: '1',
@@ -567,13 +569,69 @@ describe('startup budget authority', () => {
       sourceKey: 'third-1',
     }).state;
 
-    // 3rd timeout at 24s (< 30s!) -> emits probeRecoverySources with 6s left!
+    // 3rd timeout at 24s (< 30s!) -> blind switch #3 to fourth-1
     const t3 = tick(state, STARTUP_SOURCE_TIMEOUT_MS * 3);
     expect(t3.state.startup?.status).toBe('active');
     expect(t3.effects).toEqual([
       { type: 'startupSourceTimeout', attemptId: 3, sourceKey: 'third-1' },
     ]);
-    const probed = sourceTimeout(t3.state, 3, 'third-1');
+    const sw3 = sourceTimeout(t3.state, 3, 'third-1');
+    expect(sw3.effects).toContainEqual(
+      expect.objectContaining({ type: 'switchSource', sourceKey: 'fourth-1' })
+    );
+    state = reducePlaybackSession(sw3.state, {
+      type: 'sources.loaded',
+      sources: coldSources,
+      currentSourceKey: 'fourth-1',
+      currentEpisodeIndex: 0,
+      contentKey: '测试::2026',
+      sourceStatuses: new Map(),
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 4,
+      sourceKey: 'fourth-1',
+    }).state;
+
+    // Fast fatal failure at 25s -> blind switch #4 to fifth-1
+    const sw4 = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: STARTUP_SOURCE_TIMEOUT_MS * 3 + 1_000,
+      snapshot: { currentTime: 0 },
+      evidence: {
+        platform: 'hlsjs',
+        hardFailure: true,
+        terminalHttpDead: true,
+      },
+    });
+    expect(sw4.effects).toContainEqual(
+      expect.objectContaining({ type: 'switchSource', sourceKey: 'fifth-1' })
+    );
+    state = reducePlaybackSession(sw4.state, {
+      type: 'sources.loaded',
+      sources: coldSources,
+      currentSourceKey: 'fifth-1',
+      currentEpisodeIndex: 0,
+      contentKey: '测试::2026',
+      sourceStatuses: new Map(),
+    }).state;
+    state = reducePlaybackSession(state, {
+      type: 'sourceChange.started',
+      attemptId: 5,
+      sourceKey: 'fifth-1',
+    }).state;
+
+    // 5th failure at 26s (< 30s!) -> emits probeRecoverySources with 4s left!
+    const probed = reducePlaybackSession(state, {
+      type: 'recovery.runtimeEvidence',
+      nowMs: STARTUP_SOURCE_TIMEOUT_MS * 3 + 2_000,
+      snapshot: { currentTime: 0 },
+      evidence: {
+        platform: 'hlsjs',
+        hardFailure: true,
+        terminalHttpDead: true,
+      },
+    });
     expect(probed.effects).toContainEqual(
       expect.objectContaining({ type: 'probeRecoverySources' })
     );
