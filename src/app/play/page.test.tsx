@@ -17,6 +17,10 @@ import {
 } from '@/lib/playback-quality';
 import { reducePlaybackSession } from '@/lib/playback-session';
 import { getSourceSwitchResumePlan } from '@/lib/playback-source-switch';
+import {
+  computeSeriesUpdateBadge,
+  SERIES_UPDATE_BASELINES_STORAGE_KEY,
+} from '@/lib/series-updates';
 import type { SearchResult, SourceStatus } from '@/lib/types';
 import { rememberSourcePlaybackQuality } from '@/lib/utils';
 
@@ -8251,5 +8255,219 @@ describe('PlayPage episode watch status integration', () => {
       },
       expect.any(AbortSignal)
     );
+  });
+});
+
+describe('PlayPage series-updates baseline seeding and 2B next-episode entry', () => {
+  const mockedGetPlayRecordsForContent =
+    getPlayRecordsForContent as jest.MockedFunction<
+      typeof getPlayRecordsForContent
+    >;
+  const mockedRequestPlayRecordsForContent = jest.requireMock('@/lib/db.client')
+    .requestPlayRecordsForContent as jest.Mock;
+  const mockedSavePlayRecordKeys = jest.requireMock('@/lib/db.client')
+    .savePlayRecordKeys as jest.Mock;
+  const originalFetch = global.fetch;
+
+  const buildOngoingSource = (episodeCount: number) =>
+    createSource({
+      source: 'seriesSrc',
+      id: '901',
+      title: '热播连载',
+      year: '2026',
+      source_name: '主线路',
+      episodes: Array.from(
+        { length: episodeCount },
+        (_, i) => `https://cdn.example/ongoing/ep${i + 1}.m3u8`
+      ),
+    });
+
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('enableOptimization', 'false');
+    mockRenderRealEpisodeSelectorEpisodes = false;
+    mockEpisodeWatchStatusMap = undefined;
+    mockSourceChangeHandler = undefined;
+    mockEpisodeChangeHandler = undefined;
+    mockArtPlayerInstance = undefined;
+    mockArtPlayerEventHandlers.clear();
+    mockArtPlayerEventHandlerLists.clear();
+    mockManifestParsedHandlers.length = 0;
+    mockHlsErrorHandlers.length = 0;
+    mockHlsSupported = true;
+    mockAutoFireManifestParsed = false;
+    mockUseRealArtPlayer = false;
+    mockUseRealMediaAdapter = false;
+    mockDefaultPlayerDuration = 2700;
+    mockedGetPlayRecordsForContent.mockReset();
+    mockedGetPlayRecordsForContent.mockResolvedValue({});
+    mockedRequestPlayRecordsForContent.mockReset();
+    mockedRequestPlayRecordsForContent.mockResolvedValue({});
+    mockedSavePlayRecordKeys.mockReset();
+    mockedSavePlayRecordKeys.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    localStorage.clear();
+  });
+
+  it('seeds canonical series-updates baseline on detail load and progress save so cron-updated ep 13 triggers 新 +1 集 with targetEpisode 13', async () => {
+    const source12 = buildOngoingSource(12);
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => source12 } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [source12] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=seriesSrc&id=901&title=%E7%83%AD%E6%92%AD%E8%BF%9E%E8%BD%BD&year=2026&episode=12'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+
+    // 1) Detail resolution seeds canonical baseline = 12 in localStorage.
+    const baselinesAfterLoad = JSON.parse(
+      localStorage.getItem(SERIES_UPDATE_BASELINES_STORAGE_KEY) || '{}'
+    ) as Record<string, number>;
+    expect(baselinesAfterLoad['ck:热播连载::2026']).toBe(12);
+
+    // 2) Even if baseline storage were cleared before save, a successful
+    //    savePlayRecordKeys re-seeds baseline = 12.
+    localStorage.removeItem(SERIES_UPDATE_BASELINES_STORAGE_KEY);
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await Promise.resolve();
+    });
+    if (!mockArtPlayerInstance) {
+      throw new Error('ArtPlayer instance not initialized');
+    }
+    mockArtPlayerInstance.currentTime = 2680;
+    mockArtPlayerInstance.duration = 2700;
+    mockArtPlayerInstance.video.currentTime = 2680;
+    mockArtPlayerInstance.video.duration = 2700;
+    await act(async () => {
+      mockArtPlayerEventHandlers.get('video:timeupdate')?.();
+      mockArtPlayerEventHandlers.get('video:pause')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(mockedSavePlayRecordKeys).toHaveBeenCalled();
+    });
+    const baselinesAfterSave = JSON.parse(
+      localStorage.getItem(SERIES_UPDATE_BASELINES_STORAGE_KEY) || '{}'
+    ) as Record<string, number>;
+    expect(baselinesAfterSave['ck:热播连载::2026']).toBe(12);
+
+    // 3) Overnight cron overwrites D1 total_episodes to 13 -> computeSeriesUpdateBadge
+    //    still detects 新 +1 集 and sets 2B targetEpisode: 13.
+    const badge = computeSeriesUpdateBadge({
+      routeKey: 'seriesSrc+901',
+      title: '热播连载',
+      year: '2026',
+      storedTotalEpisodes: 13,
+      fetchedEpisodes: 13,
+      maxWatchedEpisode: 12,
+      latestRecord: { index: 12, play_time: 2680, total_time: 2700 },
+    });
+    expect(badge).toEqual({
+      kind: 'updated',
+      newCount: 1,
+      latestEpisodes: 13,
+      badgeText: '新 +1 集',
+      ariaLabel: '新增 1 集，更新至第 13 集',
+      targetEpisode: 13,
+    });
+  });
+
+  it('starts episode 13 from 0:00 via ?from=playrecord&episode=13 when ep 12/12 is already watched without pulling ep 12 timestamp', async () => {
+    const source13 = buildOngoingSource(13);
+    const ep12Record = {
+      title: '热播连载',
+      source_name: '主线路',
+      cover: 'https://img.example/ongoing.jpg',
+      year: '2026',
+      index: 12,
+      total_episodes: 12,
+      play_time: 2680,
+      total_time: 2700,
+      save_time: 1000,
+      search_title: '热播连载',
+      route_source: 'seriesSrc',
+      route_id: '901',
+    };
+    const records = {
+      'seriesSrc+901': ep12Record,
+      'wp:热播连载::2026#11': ep12Record,
+    };
+    mockedGetPlayRecordsForContent.mockResolvedValue(records);
+    mockedRequestPlayRecordsForContent.mockResolvedValue(records);
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => source13 } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [source13] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=seriesSrc&id=901&title=%E7%83%AD%E6%92%AD%E8%BF%9E%E8%BD%BD&year=2026&from=playrecord&episode=13'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    const selector = await screen.findByTestId('episode-selector-sources');
+    expect(selector).toHaveAttribute('data-episode', '13');
+
+    await act(async () => {
+      mockManifestParsedHandlers.at(-1)?.();
+      mockArtPlayerEventHandlers.get('video:loadedmetadata')?.();
+      mockArtPlayerEventHandlers.get('video:canplay')?.();
+      mockArtPlayerEventHandlers.get('video:playing')?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    if (!mockArtPlayerInstance) {
+      throw new Error('ArtPlayer instance not initialized');
+    }
+    expect(mockArtPlayerInstance.currentTime).toBe(0);
+    expect(mockArtPlayerInstance.video.currentTime).toBe(0);
+    expect(mockArtPlayerInstance.video.hls).toBeDefined();
+    expect(
+      (mockArtPlayerInstance.video.hls as { loadSource: jest.Mock }).loadSource
+    ).toHaveBeenCalledWith('https://cdn.example/ongoing/ep13.m3u8');
+
+    const baselines = JSON.parse(
+      localStorage.getItem(SERIES_UPDATE_BASELINES_STORAGE_KEY) || '{}'
+    ) as Record<string, number>;
+    expect(baselines['ck:热播连载::2026']).toBe(13);
   });
 });
