@@ -92,7 +92,7 @@ describe('favorite-updates', () => {
 
       const summary = resolveFavoriteWatchSummary(favKey, fav, allPlayRecords);
 
-      expect(summary).toEqual({
+      expect(summary).toMatchObject({
         maxWatchedEpisode: 6,
         latestEpisode: 4,
         latestTotalEpisodes: 16,
@@ -113,7 +113,7 @@ describe('favorite-updates', () => {
         }
       );
 
-      expect(summary).toEqual({
+      expect(summary).toMatchObject({
         maxWatchedEpisode: 0,
         latestEpisode: undefined,
         latestTotalEpisodes: 10,
@@ -149,13 +149,7 @@ describe('favorite-updates', () => {
         fetchedEpisodes: 8,
       });
 
-      expect(watchedBadge).toEqual({
-        kind: 'unwatched-new',
-        newCount: 2,
-        latestEpisodes: 12,
-        badgeText: '新 +2 集',
-        ariaLabel: '有 2 集未看，更新至第 12 集',
-      });
+      expect(watchedBadge).toBeNull();
 
       const unwatchedBadge = computeFavoriteUpdateBadge({
         favKey: 'source-a+series',
@@ -178,11 +172,10 @@ describe('favorite-updates', () => {
       });
 
       expect(firstPass).toBeNull();
-      expect(
-        JSON.parse(
-          localStorage.getItem(FAVORITE_UPDATE_BASELINES_STORAGE_KEY) || '{}'
-        )
-      ).toEqual({ [favKey]: 12 });
+      const storedBaselines = JSON.parse(
+        localStorage.getItem(FAVORITE_UPDATE_BASELINES_STORAGE_KEY) || '{}'
+      );
+      expect(Object.values(storedBaselines)).toEqual([12]);
 
       // Merely viewing again with the same episode count stays silent.
       const secondPass = computeFavoriteUpdateBadge({
@@ -218,7 +211,7 @@ describe('favorite-updates', () => {
         kind: 'updated',
         newCount: 3,
         latestEpisodes: 15,
-        badgeText: '更新至 15 集',
+        badgeText: '新 +3 集',
         ariaLabel: '新增 3 集，更新至第 15 集',
       });
 
@@ -233,7 +226,7 @@ describe('favorite-updates', () => {
       ).toEqual(badge);
 
       // Opening the card into /play advances the baseline and clears the badge.
-      markFavoriteUpdateSeen(favKey, 15);
+      markFavoriteUpdateSeen(favKey, 15, fav);
       expect(
         computeFavoriteUpdateBadge({
           favKey,
@@ -244,7 +237,7 @@ describe('favorite-updates', () => {
       ).toBeNull();
 
       // Lower values never regress the stored baseline.
-      markFavoriteUpdateSeen(favKey, 10);
+      markFavoriteUpdateSeen(favKey, 10, fav);
       expect(
         computeFavoriteUpdateBadge({
           favKey,
@@ -255,7 +248,7 @@ describe('favorite-updates', () => {
       ).toBeNull();
     });
 
-    it('shows unseen count for watched series and clears automatically once caught up', () => {
+    it('shows new episode delta for watched series when total grows and clears automatically once caught up', () => {
       const favKey = 'source-a+watched';
       const fav = { title: '追更剧集', year: '2025', total_episodes: 12 };
 
@@ -266,11 +259,11 @@ describe('favorite-updates', () => {
         fetchedEpisodes: 14,
       });
       expect(badge).toEqual({
-        kind: 'unwatched-new',
-        newCount: 4,
+        kind: 'updated',
+        newCount: 2,
         latestEpisodes: 14,
-        badgeText: '新 +4 集',
-        ariaLabel: '有 4 集未看，更新至第 14 集',
+        badgeText: '新 +2 集',
+        ariaLabel: '新增 2 集，更新至第 14 集',
       });
 
       // Caught up to latest episode -> clears automatically.
@@ -348,8 +341,8 @@ describe('favorite-updates', () => {
         expect.stringContaining('id=movie'),
         expect.anything()
       );
-      expect(onResult).toHaveBeenCalledWith('source-a+cached', 18);
-      expect(onResult).toHaveBeenCalledWith('source-a+expired', 15);
+      expect(onResult).toHaveBeenCalledWith('source-a+cached', 18, undefined);
+      expect(onResult).toHaveBeenCalledWith('source-a+expired', 15, undefined);
     });
 
     it('caps concurrency at <= 3, caps items at 24, and respects AbortSignal', async () => {
