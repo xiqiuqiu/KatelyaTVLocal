@@ -79,6 +79,11 @@ export interface BuildSourceAvailabilityListInput {
    * automatic recovery.
    */
   sessionFailedSourceKeys?: Set<string>;
+  /**
+   * Session-level known-dead CDN hostnames demoted behind healthy domains in
+   * automatic selection and recovery probing while remaining manually selectable.
+   */
+  demotedDomains?: Set<string>;
 }
 
 export type SelectRecoveryCandidateInput = BuildSourceAvailabilityListInput & {
@@ -95,6 +100,16 @@ export type SelectRecoveryCandidateInput = BuildSourceAvailabilityListInput & {
    * timeout so playback is not stuck waiting for evidence that never arrives.
    */
   allowUnverifiedFallback?: boolean;
+  /**
+   * Candidates whose recovery probe previously timed out (slow CDN rather than
+   * dead). Sorted behind fresh unprobed lines so fresh lines are tried first
+   * while allowing retries if no fresh line succeeds.
+   */
+  timedOutSourceKeys?: Set<string>;
+  /**
+   * Maximum number of recovery probe candidates to return (defaults to 3).
+   */
+  maxCandidates?: number;
 };
 
 const SESSION_FAILED_RETRY_REASON = '本会话播放失败，可点击重试';
@@ -450,6 +465,14 @@ export function selectInitialSourceCandidates(
     candidates.push(item);
   }
 
+  if (input.demotedDomains && input.demotedDomains.size > 0) {
+    return candidates.sort(
+      (left, right) =>
+        demotedDomainTier(left, input.demotedDomains) -
+        demotedDomainTier(right, input.demotedDomains)
+    );
+  }
+
   return candidates;
 }
 
@@ -492,6 +515,15 @@ function failedHostTier(
 ): number {
   const host = getEpisodeHost(item);
   return host && failedHosts.has(host) ? 1 : 0;
+}
+
+function demotedDomainTier(
+  item: SourceAvailabilityItem,
+  demotedDomains?: Set<string>
+): number {
+  if (!demotedDomains || demotedDomains.size === 0) return 0;
+  const host = getEpisodeHost(item);
+  return host && demotedDomains.has(host) ? 1 : 0;
 }
 
 function buildAttemptedMediaTracker(
@@ -546,7 +578,8 @@ function buildAttemptedMediaTracker(
 
 function pickAutoRecoveryCandidate(
   items: SourceAvailabilityItem[],
-  attempted: Set<string>
+  attempted: Set<string>,
+  demotedDomains?: Set<string>
 ): SourceAvailabilityItem | null {
   const failedHosts = getFailedHosts(items, attempted);
   return (
@@ -559,6 +592,8 @@ function pickAutoRecoveryCandidate(
       )
       .sort(
         (left, right) =>
+          demotedDomainTier(left, demotedDomains) -
+            demotedDomainTier(right, demotedDomains) ||
           failedHostTier(left, failedHosts) -
             failedHostTier(right, failedHosts) ||
           left.autoRecovery.rank - right.autoRecovery.rank
@@ -568,12 +603,15 @@ function pickAutoRecoveryCandidate(
 
 function pickUnverifiedStartupFallbackCandidate(
   items: SourceAvailabilityItem[],
-  attempted: Set<string>
+  attempted: Set<string>,
+  demotedDomains?: Set<string>
 ): SourceAvailabilityItem | null {
   // Untested lines first; a line whose background probe already failed is
-  // only worth a blind try once nothing untested is left.
+  // only worth a blind try once nothing untested is left. Known-dead domains
+  // (`demotedDomains`) always sort strictly behind healthy domains.
   const failedHosts = getFailedHosts(items, attempted);
   const fallbackTier = (item: SourceAvailabilityItem) =>
+    demotedDomainTier(item, demotedDomains) * 4 +
     (item.availabilityKind === 'unavailable' ? 2 : 0) +
     failedHostTier(item, failedHosts);
   return (
@@ -597,18 +635,23 @@ function pickUnverifiedStartupFallbackCandidate(
 }
 
 /**
- * Pick up to two recovery probe candidates.
+ * Pick up to `maxCandidates` (default 3) recovery probe candidates.
+ * - Sorts healthy domains strictly ahead of `demotedDomains`.
+ * - Sorts fresh unprobed lines ahead of previously `timedOutSourceKeys`.
  * - Includes `unknown`, `probing` (background panel probes can be preempted by
  *   urgent recovery), and `localConfidence: 'low'` soft-unavailable sources as
  *   a lower-priority fallback tier so neither panel probing nor a soft local
  *   background failure silently creates a recovery blind spot.
  * - Deduplicates failed/active media keys while allowing fresh-token retries
  *   for sources in `authFailedSourceKeys`.
- * - Spends the second slot on a different host when possible.
+ * - Prefers distinct hosts across the batch within each priority tier.
  */
 export function selectRecoveryProbeCandidates(
   input: SelectRecoveryCandidateInput
 ) {
+  const maxCandidates = input.maxCandidates ?? 3;
+  if (maxCandidates <= 0) return [];
+
   const items = buildSourceAvailabilityList(input);
   const attempted = input.attemptedSourceKeys ?? new Set<string>();
   const failedHosts = getFailedHosts(items, attempted);
@@ -618,10 +661,16 @@ export function selectRecoveryProbeCandidates(
     input.authFailedSourceKeys
   );
 
+  const timedOutTier = (item: SourceAvailabilityItem) =>
+    input.timedOutSourceKeys?.has(item.sourceKey) ? 1 : 0;
   const softTier = (item: SourceAvailabilityItem) =>
     item.availabilityKind === 'unavailable' ? 1 : 0;
   const probingTieBreak = (item: SourceAvailabilityItem) =>
     item.availabilityKind === 'unknown' ? 0 : 1;
+  const tierKey = (item: SourceAvailabilityItem) =>
+    `${demotedDomainTier(item, input.demotedDomains)}:${timedOutTier(
+      item
+    )}:${softTier(item)}:${failedHostTier(item, failedHosts)}`;
 
   const eligible = items
     .filter((item) => {
@@ -644,6 +693,9 @@ export function selectRecoveryProbeCandidates(
     })
     .sort(
       (a, b) =>
+        demotedDomainTier(a, input.demotedDomains) -
+          demotedDomainTier(b, input.demotedDomains) ||
+        timedOutTier(a) - timedOutTier(b) ||
         softTier(a) - softTier(b) ||
         failedHostTier(a, failedHosts) - failedHostTier(b, failedHosts) ||
         probingTieBreak(a) - probingTieBreak(b) ||
@@ -660,19 +712,50 @@ export function selectRecoveryProbeCandidates(
     candidates.push(item);
   }
 
-  const first = candidates[0];
-  if (!first) return [];
-  const second =
-    candidates.find(
-      (item) =>
-        item !== first &&
-        softTier(item) === softTier(first) &&
-        failedHostTier(item, failedHosts) ===
-          failedHostTier(first, failedHosts) &&
-        getEpisodeHost(item) !== getEpisodeHost(first)
-    ) ?? candidates[1];
+  if (candidates.length === 0) return [];
 
-  return (second ? [first, second] : [first]).map((item) => ({
+  // Group sorted candidates by priority tier so we prefer distinct hosts within
+  // each tier without promoting lower-tier (e.g. demoted or timed-out) lines
+  // ahead of higher-tier candidates.
+  const tiers: SourceAvailabilityItem[][] = [];
+  let currentTierKey: string | null = null;
+  for (const item of candidates) {
+    const key = tierKey(item);
+    if (key !== currentTierKey) {
+      tiers.push([item]);
+      currentTierKey = key;
+    } else {
+      tiers[tiers.length - 1].push(item);
+    }
+  }
+
+  const selected: SourceAvailabilityItem[] = [];
+  const selectedKeys = new Set<string>();
+  const selectedHosts = new Set<string>();
+
+  for (const tier of tiers) {
+    if (selected.length >= maxCandidates) break;
+
+    // Pass 1: distinct hosts within this tier.
+    for (const item of tier) {
+      if (selected.length >= maxCandidates) break;
+      const host = getEpisodeHost(item);
+      if (host && selectedHosts.has(host)) continue;
+      selected.push(item);
+      selectedKeys.add(item.sourceKey);
+      if (host) selectedHosts.add(host);
+    }
+
+    // Pass 2: fill remaining batch slots from same-host siblings in this tier.
+    for (const item of tier) {
+      if (selected.length >= maxCandidates) break;
+      if (selectedKeys.has(item.sourceKey)) continue;
+      selected.push(item);
+      selectedKeys.add(item.sourceKey);
+    }
+  }
+
+  return selected.map((item) => ({
     sourceKey: item.sourceKey,
     url: item.episode.url as string,
   }));
@@ -695,7 +778,11 @@ export function selectRecoveryCandidate(
       attempted.has(item.sourceKey) ||
       (item.episode.url && !mediaTracker.isBlocked(item.episode.url))
   );
-  const verified = pickAutoRecoveryCandidate(distinct, attempted);
+  const verified = pickAutoRecoveryCandidate(
+    distinct,
+    attempted,
+    input.demotedDomains
+  );
   if (verified) {
     return verified;
   }
@@ -704,7 +791,11 @@ export function selectRecoveryCandidate(
     return null;
   }
 
-  return pickUnverifiedStartupFallbackCandidate(distinct, attempted);
+  return pickUnverifiedStartupFallbackCandidate(
+    distinct,
+    attempted,
+    input.demotedDomains
+  );
 }
 
 export type { SourceAttemptedLedgers } from './attempted-ledgers';

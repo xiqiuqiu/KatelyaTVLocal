@@ -142,15 +142,21 @@ describe('starvation switches source immediately', () => {
     ).toEqual(expect.objectContaining({ sourceKey: 'unknown-3' }));
   });
 
-  function afterTwoFailures() {
+  function afterFourFailures() {
     const sources = [
       current,
       createSource('first', '1'),
       createSource('second', '2'),
+      createSource('third', '3'),
+      createSource('fourth', '4'),
       createSource('alias', '1', current.episodes),
-      createSource('third', '3', ['other.m3u8', 'https://a.test/third.m3u8']),
-      createSource('sibling', '4', ['other.m3u8', 'https://a.test/other.m3u8']),
-      createSource('fourth', '5', ['other.m3u8', 'https://b.test/fourth.m3u8']),
+      createSource('fifth', '5', ['other.m3u8', 'https://a.test/fifth.m3u8']),
+      createSource('sibling', '6', ['other.m3u8', 'https://a.test/other.m3u8']),
+      createSource('sixth', '7', ['other.m3u8', 'https://b.test/sixth.m3u8']),
+      createSource('seventh', '8', [
+        'other.m3u8',
+        'https://c.test/seventh.m3u8',
+      ]),
     ];
     let state = playingWith(sources, new Map());
     const fail = () =>
@@ -164,7 +170,7 @@ describe('starvation switches source immediately', () => {
           stallCandidate: true,
         },
       });
-    for (const key of ['first-1', 'second-2']) {
+    for (const key of ['first-1', 'second-2', 'third-3', 'fourth-4']) {
       const result = fail();
       expect(result.effects).toContainEqual(
         expect.objectContaining({ type: 'switchSource', sourceKey: key })
@@ -178,13 +184,13 @@ describe('starvation switches source immediately', () => {
     }
     state = reducePlaybackSession(state, {
       type: 'sourceChange.started',
-      attemptId: 2,
-      sourceKey: 'second-2',
+      attemptId: 4,
+      sourceKey: 'fourth-4',
     }).state;
     const last = reducePlaybackSession(state, {
       type: 'timer.sourceChangeTimeout',
-      attemptId: 2,
-      sourceKey: 'second-2',
+      attemptId: 4,
+      sourceKey: 'fourth-4',
       snapshot: { currentTime: 0 },
       nowMs: 30000,
     });
@@ -200,34 +206,35 @@ describe('starvation switches source immediately', () => {
     return { state: last.state, probe };
   }
 
-  it('verifies two distinct hosts after two blind failures and keeps the original resume point', () => {
-    const { state, probe } = afterTwoFailures();
+  it('verifies three distinct hosts after four blind failures and keeps the original resume point', () => {
+    const { state, probe } = afterFourFailures();
     expect(probe).toEqual({
       position: 478.5,
       candidates: [
-        { sourceKey: 'third-3', url: 'https://a.test/third.m3u8' },
-        { sourceKey: 'fourth-5', url: 'https://b.test/fourth.m3u8' },
+        { sourceKey: 'fifth-5', url: 'https://a.test/fifth.m3u8' },
+        { sourceKey: 'sixth-7', url: 'https://b.test/sixth.m3u8' },
+        { sourceKey: 'seventh-8', url: 'https://c.test/seventh.m3u8' },
       ],
     });
     const resumed = reducePlaybackSession(state, {
       type: 'recovery.probeFinished',
       probe,
-      winner: 'fourth-5',
+      winner: 'sixth-7',
       nowMs: 30100,
     });
     expect(resumed.effects).toContainEqual(
       expect.objectContaining({
         type: 'switchSource',
-        sourceKey: 'fourth-5',
+        sourceKey: 'sixth-7',
         resumeTime: 478.5,
       })
     );
-    expect(resumed.state.unverifiedRecoveryAttempts).toBe(2);
-    expect(resumed.state.sourceStatuses.has('fourth-5')).toBe(false);
+    expect(resumed.state.unverifiedRecoveryAttempts).toBe(4);
+    expect(resumed.state.sourceStatuses.has('sixth-7')).toBe(false);
   });
 
   it('probes the remaining distinct-URL sibling in a second batch before exhausting', () => {
-    const { state, probe } = afterTwoFailures();
+    const { state, probe } = afterFourFailures();
     const secondBatch = reducePlaybackSession(state, {
       type: 'recovery.probeFinished',
       probe,
@@ -239,7 +246,7 @@ describe('starvation switches source immediately', () => {
     expect(probe2).toEqual({
       position: 478.5,
       candidates: [
-        { sourceKey: 'sibling-4', url: 'https://a.test/other.m3u8' },
+        { sourceKey: 'sibling-6', url: 'https://a.test/other.m3u8' },
       ],
     });
     expect(secondBatch.effects).toContainEqual({
@@ -267,36 +274,34 @@ describe('starvation switches source immediately', () => {
     { type: 'startup.activity', hidden: true, nowMs: 30010 },
     { type: 'recovery.progressHealthy', snapshot: midPlayback, nowMs: 30010 },
   ] as const)('ignores probe results after $type', (event) => {
-    const { state, probe } = afterTwoFailures();
+    const { state, probe } = afterFourFailures();
     const changed = reducePlaybackSession(state, event);
     const late = reducePlaybackSession(changed.state, {
       type: 'recovery.probeFinished',
       probe,
-      winner: 'third-3',
+      winner: 'fifth-5',
       nowMs: 30100,
     });
     expect(late.effects).toEqual([]);
     expect(late.state.deferredSourceRecovery).toBeNull();
   });
 
-  it('advances to a second probe batch when batch 1 fails and unprobed hosts remain, then exhausts at the batch cap', () => {
+  it('advances across four probe batches of three hosts before exhausting at the batch cap', () => {
     const sources = [
       current,
-      createSource('first', '1'),
-      createSource('second', '2'),
-      createSource('third', '3', ['other.m3u8', 'https://a.test/third.m3u8']),
-      createSource('fourth', '4', ['other.m3u8', 'https://b.test/fourth.m3u8']),
-      createSource('fifth', '5', ['other.m3u8', 'https://c.test/fifth.m3u8']),
-      createSource('sixth', '6', ['other.m3u8', 'https://d.test/sixth.m3u8']),
-      createSource('seventh', '7', [
-        'other.m3u8',
-        'https://e.test/seventh.m3u8',
-      ]),
-      createSource('eighth', '8', ['other.m3u8', 'https://f.test/eighth.m3u8']),
-      createSource('ninth', '9', ['other.m3u8', 'https://g.test/ninth.m3u8']),
+      createSource('blind1', '1'),
+      createSource('blind2', '2'),
+      createSource('blind3', '3'),
+      createSource('blind4', '4'),
+      ...Array.from({ length: 13 }, (_, index) =>
+        createSource(`cand${index + 1}`, String(index + 10), [
+          'other.m3u8',
+          `https://h${index + 1}.test/ep.m3u8`,
+        ])
+      ),
     ];
     let state = playingWith(sources, new Map());
-    for (const key of ['first-1', 'second-2']) {
+    for (const key of ['blind1-1', 'blind2-2', 'blind3-3', 'blind4-4']) {
       const result = reducePlaybackSession(state, {
         type: 'recovery.runtimeEvidence',
         nowMs: 20000,
@@ -317,6 +322,7 @@ describe('starvation switches source immediately', () => {
         currentSourceKey: key,
       }).state;
     }
+
     const batch1 = reducePlaybackSession(state, {
       type: 'recovery.runtimeEvidence',
       nowMs: 30000,
@@ -326,8 +332,9 @@ describe('starvation switches source immediately', () => {
     const probe1 = batch1.state.deferredSourceRecovery?.probe;
     if (!probe1) throw new Error('Expected first probe batch');
     expect(probe1.candidates.map((c) => c.sourceKey)).toEqual([
-      'third-3',
-      'fourth-4',
+      'cand1-10',
+      'cand2-11',
+      'cand3-12',
     ]);
 
     const batch2 = reducePlaybackSession(batch1.state, {
@@ -339,8 +346,9 @@ describe('starvation switches source immediately', () => {
     const probe2 = batch2.state.deferredSourceRecovery?.probe;
     if (!probe2) throw new Error('Expected second probe batch');
     expect(probe2.candidates.map((c) => c.sourceKey)).toEqual([
-      'fifth-5',
-      'sixth-6',
+      'cand4-13',
+      'cand5-14',
+      'cand6-15',
     ]);
     expect(batch2.effects).toContainEqual({
       type: 'probeRecoverySources',
@@ -359,15 +367,30 @@ describe('starvation switches source immediately', () => {
     const probe3 = batch3.state.deferredSourceRecovery?.probe;
     if (!probe3) throw new Error('Expected third probe batch');
     expect(probe3.candidates.map((c) => c.sourceKey)).toEqual([
-      'seventh-7',
-      'eighth-8',
+      'cand7-16',
+      'cand8-17',
+      'cand9-18',
     ]);
 
-    const exhausted = reducePlaybackSession(batch3.state, {
+    const batch4 = reducePlaybackSession(batch3.state, {
       type: 'recovery.probeFinished',
       probe: probe3,
       winner: null,
       nowMs: 42000,
+    });
+    const probe4 = batch4.state.deferredSourceRecovery?.probe;
+    if (!probe4) throw new Error('Expected fourth probe batch');
+    expect(probe4.candidates.map((c) => c.sourceKey)).toEqual([
+      'cand10-19',
+      'cand11-20',
+      'cand12-21',
+    ]);
+
+    const exhausted = reducePlaybackSession(batch4.state, {
+      type: 'recovery.probeFinished',
+      probe: probe4,
+      winner: null,
+      nowMs: 46000,
     });
     expect(exhausted.state.recoveryStage).toBe('exhausted');
     expect(exhausted.state.deferredSourceRecovery).toBeNull();
@@ -377,7 +400,7 @@ describe('starvation switches source immediately', () => {
   });
 
   it('does not burn probe budget when an in-flight probe is cancelled by recovery.progressHealthy', () => {
-    const { state, probe } = afterTwoFailures();
+    const { state, probe } = afterFourFailures();
     const recovered = reducePlaybackSession(state, {
       type: 'recovery.progressHealthy',
       snapshot: midPlayback,
@@ -402,18 +425,18 @@ describe('starvation switches source immediately', () => {
   });
 
   it('keeps the cancelled peer candidate available when a batch winner later fails', () => {
-    const { state, probe } = afterTwoFailures();
+    const { state, probe } = afterFourFailures();
     const switched = reducePlaybackSession(state, {
       type: 'recovery.probeFinished',
       probe,
-      winner: 'fourth-5',
+      winner: 'sixth-7',
       nowMs: 30500,
     });
     const loaded = reducePlaybackSession(switched.state, {
       type: 'sources.loaded',
       sources: switched.state.sources,
       currentEpisodeIndex: 1,
-      currentSourceKey: 'fourth-5',
+      currentSourceKey: 'sixth-7',
     }).state;
     const laterFailure = reducePlaybackSession(loaded, {
       type: 'recovery.runtimeEvidence',
@@ -425,7 +448,7 @@ describe('starvation switches source immediately', () => {
       laterFailure.state.deferredSourceRecovery?.probe?.candidates.map(
         (c) => c.sourceKey
       )
-    ).toContain('third-3');
+    ).toContain('fifth-5');
   });
 
   it('keeps a single soft stall on the same-source ladder', () => {

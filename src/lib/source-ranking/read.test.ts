@@ -1,4 +1,10 @@
-import { readLatestSourceRanks } from '@/lib/source-ranking/read';
+import {
+  DOMAIN_DEAD_LINK_MIN_RATE,
+  DOMAIN_DEAD_LINK_MIN_SAMPLES,
+  DOMAIN_DEAD_LINK_RANK_PENALTY,
+  getDomainDeadLinkPenalty,
+  readLatestSourceRanks,
+} from '@/lib/source-ranking/read';
 import { SOURCE_CORS_BLOCKED_REASON } from '@/lib/types';
 
 describe('source ranking read', () => {
@@ -129,7 +135,7 @@ describe('source ranking read', () => {
       1710000400000
     );
 
-    expect(prepare).toHaveBeenCalledTimes(4);
+    expect(prepare).toHaveBeenCalledTimes(5);
     expect(prepare).toHaveBeenNthCalledWith(
       3,
       expect.stringMatching(
@@ -139,6 +145,12 @@ describe('source ranking read', () => {
     expect(prepare).toHaveBeenNthCalledWith(
       4,
       expect.stringContaining('FROM playback_qoe')
+    );
+    expect(prepare).toHaveBeenNthCalledWith(
+      5,
+      expect.stringMatching(
+        /FROM source_probe_results[\s\S]*GROUP BY LOWER\(TRIM\(playback_domain\)\)/
+      )
     );
     expect(prepare).toHaveBeenNthCalledWith(
       1,
@@ -171,6 +183,11 @@ describe('source ranking read', () => {
       'beta',
       'missing',
       1709395600000
+    );
+    expect(bind).toHaveBeenNthCalledWith(
+      5,
+      1709395600000,
+      'probe.alpha.example'
     );
     expect(results).toEqual([
       {
@@ -451,6 +468,12 @@ describe('source ranking read', () => {
     resolvers[2]({ results: [] });
     resolvers[3]({ results: [] });
 
+    // Once the initial 4 queries settle, the 5th query aggregates dead-link stats
+    // for the candidate domains discovered in those results.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resolvers).toHaveLength(5);
+    resolvers[4]({ results: [] });
+
     await expect(pending).resolves.toEqual([
       expect.objectContaining({
         sourceKey: 'alpha',
@@ -590,6 +613,209 @@ describe('source ranking read', () => {
         sourceKey: 'alpha',
         kind: 'direct',
         rankScore: 82,
+      }),
+    ]);
+  });
+
+  it('computes domain dead-link penalty only when sampleCount >= 3 and deadRate >= 0.75', () => {
+    expect(DOMAIN_DEAD_LINK_MIN_SAMPLES).toBe(3);
+    expect(DOMAIN_DEAD_LINK_MIN_RATE).toBe(0.75);
+    expect(DOMAIN_DEAD_LINK_RANK_PENALTY).toBe(45);
+
+    expect(getDomainDeadLinkPenalty(null)).toBe(0);
+    expect(getDomainDeadLinkPenalty(undefined)).toBe(0);
+    expect(getDomainDeadLinkPenalty({ sampleCount: 0, deadCount: 0 })).toBe(0);
+    expect(getDomainDeadLinkPenalty({ sampleCount: 2, deadCount: 2 })).toBe(0);
+    expect(getDomainDeadLinkPenalty({ sampleCount: 3, deadCount: 2 })).toBe(0);
+    expect(getDomainDeadLinkPenalty({ sampleCount: 4, deadCount: 2 })).toBe(0);
+    expect(getDomainDeadLinkPenalty({ sampleCount: 4, deadCount: 3 })).toBe(
+      -45
+    );
+    expect(getDomainDeadLinkPenalty({ sampleCount: 3, deadCount: 3 })).toBe(
+      -45
+    );
+    expect(getDomainDeadLinkPenalty({ sampleCount: 10, deadCount: 8 })).toBe(
+      -45
+    );
+    expect(
+      getDomainDeadLinkPenalty({ sampleCount: Number.NaN, deadCount: 3 })
+    ).toBe(0);
+  });
+
+  it('demotes dead-link domains in rankScore and rankScoreWithoutCron without hiding them', async () => {
+    const now = 1710000400000;
+    const all = jest
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'dead-cdn-source',
+            playbackDomain: 'V.Fengbao15.com',
+            finalScore: 90,
+            successRate: 95,
+            directRate: 95,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+          {
+            sourceKey: 'healthy-cdn-source',
+            playbackDomain: 'healthy.example.com',
+            finalScore: 78,
+            successRate: 92,
+            directRate: 92,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+          {
+            sourceKey: 'borderline-cdn-source',
+            playbackDomain: 'borderline.example.com',
+            finalScore: 76,
+            successRate: 88,
+            directRate: 88,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'dead-cdn-source',
+            playbackDomain: 'v.fengbao15.com',
+            startupSuccess: 1,
+            startupTimeMs: 2000,
+            browserQuality: null,
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: null,
+            recordedAt: now - 500,
+          },
+          {
+            sourceKey: 'feedback-dead-cdn',
+            playbackDomain: 'play.dyttzyv.com',
+            startupSuccess: 1,
+            startupTimeMs: 2000,
+            browserQuality: null,
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: null,
+            recordedAt: now - 500,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({
+        results: [
+          {
+            playbackDomain: 'v.fengbao15.com',
+            sampleCount: 4,
+            deadCount: 3,
+          },
+          {
+            playbackDomain: 'play.dyttzyv.com',
+            sampleCount: 3,
+            deadCount: 3,
+          },
+          {
+            playbackDomain: 'healthy.example.com',
+            sampleCount: 10,
+            deadCount: 1,
+          },
+          {
+            playbackDomain: 'borderline.example.com',
+            sampleCount: 2,
+            deadCount: 2,
+          },
+        ],
+      });
+    const prepare = jest.fn().mockReturnValue({ bind: () => ({ all }) });
+
+    const results = await readLatestSourceRanks(
+      { DB: { prepare } },
+      [
+        'dead-cdn-source',
+        'healthy-cdn-source',
+        'borderline-cdn-source',
+        'feedback-dead-cdn',
+      ],
+      '24h',
+      now
+    );
+
+    const deadCdn = results.find((r) => r.sourceKey === 'dead-cdn-source');
+    const healthyCdn = results.find(
+      (r) => r.sourceKey === 'healthy-cdn-source'
+    );
+    const borderlineCdn = results.find(
+      (r) => r.sourceKey === 'borderline-cdn-source'
+    );
+    const feedbackDeadCdn = results.find(
+      (r) => r.sourceKey === 'feedback-dead-cdn'
+    );
+
+    // Dead-link domains remain present with kind intact (never hidden from manual selection),
+    // while their rankScore and rankScoreWithoutCron are demoted by 45 points.
+    expect(deadCdn).toEqual(
+      expect.objectContaining({
+        sourceKey: 'dead-cdn-source',
+        kind: 'direct',
+        rankScore: 53, // 90 + 8 (feedback) - 45 (dead-domain penalty)
+        rankScoreWithoutCron: 13, // 50 + 8 (feedback) - 45 (dead-domain penalty)
+      })
+    );
+    expect(feedbackDeadCdn).toEqual(
+      expect.objectContaining({
+        sourceKey: 'feedback-dead-cdn',
+        kind: 'direct',
+        rankScore: 13, // 50 + 8 (feedback) - 45 (dead-domain penalty)
+      })
+    );
+    expect(healthyCdn?.rankScore).toBe(78);
+    expect(borderlineCdn?.rankScore).toBe(76);
+    expect(healthyCdn?.rankScore).toBeGreaterThan(deadCdn?.rankScore ?? 999);
+  });
+
+  it('gracefully tolerates failures in domain dead-link aggregation queries', async () => {
+    const now = 1710000400000;
+    const all = jest
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'alpha',
+            playbackDomain: 'v.fengbao15.com',
+            finalScore: 85,
+            successRate: 95,
+            directRate: 95,
+            proxyRate: 0,
+            unavailableRate: 0,
+            updatedAt: now - 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [] })
+      .mockRejectedValueOnce(new Error('no such column: upstream_status'));
+    const prepare = jest.fn().mockReturnValue({ bind: () => ({ all }) });
+
+    const results = await readLatestSourceRanks(
+      { DB: { prepare } },
+      ['alpha'],
+      '24h',
+      now
+    );
+
+    expect(results).toEqual([
+      expect.objectContaining({
+        sourceKey: 'alpha',
+        kind: 'direct',
+        rankScore: 85,
+        rankScoreWithoutCron: 0,
       }),
     ]);
   });

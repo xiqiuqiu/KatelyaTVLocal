@@ -51,6 +51,13 @@ export const HEALTHY_SUSTAINED_SECONDS = RECOVERY_R0_SOFT_OBSERVE_MS / 1000 + 1;
  */
 export const ESCAPE_BUDGET_RESET_HEALTHY_SECONDS = 30;
 /**
+ * Continuous healthy playback required to decay episode-level recovery budgets
+ * (`unverifiedRecoveryAttempts`, `recoveryProbeBatches`,
+ * `timedOutRecoverySourceKeys`). Kept separate from the 30s escape-budget reset
+ * so long episodes recover their stall budget after sustained healthy playback.
+ */
+export const RECOVERY_BUDGET_RESET_HEALTHY_SECONDS = 60;
+/**
  * Playhead progress may legitimately exceed wall-clock slightly (timeupdate
  * batching). Anything beyond this is treated as an instant seek/escape jump,
  * not real playback, and does not count toward sustained recovery.
@@ -85,7 +92,9 @@ export function breakHealthyProgressContinuity(
 ): PlaybackSessionState {
   if (
     state.healthyProgressAnchorMs === null &&
-    state.healthyProgressAnchorTime === null
+    state.healthyProgressAnchorTime === null &&
+    state.recoveryBudgetHealthyAnchorMs == null &&
+    state.recoveryBudgetHealthyAnchorTime == null
   ) {
     return state;
   }
@@ -93,7 +102,108 @@ export function breakHealthyProgressContinuity(
     ...state,
     healthyProgressAnchorMs: null,
     healthyProgressAnchorTime: null,
+    recoveryBudgetHealthyAnchorMs: null,
+    recoveryBudgetHealthyAnchorTime: null,
   };
+}
+
+export function hasRecoveryBudgetUsed(state: PlaybackSessionState): boolean {
+  return (
+    state.unverifiedRecoveryAttempts > 0 ||
+    state.recoveryProbeBatches > 0 ||
+    (state.timedOutRecoverySourceKeys?.size ?? 0) > 0
+  );
+}
+
+export function breakRecoveryBudgetHealthyContinuity(
+  state: PlaybackSessionState
+): PlaybackSessionState {
+  if (
+    state.recoveryBudgetHealthyAnchorMs == null &&
+    state.recoveryBudgetHealthyAnchorTime == null
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    recoveryBudgetHealthyAnchorMs: null,
+    recoveryBudgetHealthyAnchorTime: null,
+  };
+}
+
+export function resetRecoveryBudget(
+  state: PlaybackSessionState
+): PlaybackSessionState {
+  if (
+    !hasRecoveryBudgetUsed(state) &&
+    state.recoveryBudgetHealthyAnchorMs == null &&
+    state.recoveryBudgetHealthyAnchorTime == null
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    unverifiedRecoveryAttempts: 0,
+    recoveryProbeBatches: 0,
+    timedOutRecoverySourceKeys: new Set(),
+    lastUnverifiedSwitchSourceKey: null,
+    recoveryBudgetHealthyAnchorMs: null,
+    recoveryBudgetHealthyAnchorTime: null,
+  };
+}
+
+export interface RecoveryBudgetDecayResult {
+  state: PlaybackSessionState;
+  /** True when 60s continuous healthy playback reset the recovery budgets. */
+  decayed: boolean;
+}
+
+/**
+ * Fold a healthy-progress tick into the 60s recovery-budget decay anchor.
+ * Tracked independently of `applyHealthyProgress` so the 30s escape-budget
+ * reset cannot prematurely wipe the anchor before reaching 60s.
+ */
+export function applyRecoveryBudgetDecay(
+  state: PlaybackSessionState,
+  currentTime: number,
+  nowMs: number
+): RecoveryBudgetDecayResult {
+  if (!hasRecoveryBudgetUsed(state)) {
+    return {
+      state: breakRecoveryBudgetHealthyContinuity(state),
+      decayed: false,
+    };
+  }
+
+  const anchorMs = state.recoveryBudgetHealthyAnchorMs ?? null;
+  const anchorTime = state.recoveryBudgetHealthyAnchorTime ?? null;
+  const wallElapsedSeconds = anchorMs != null ? (nowMs - anchorMs) / 1000 : 0;
+  const advanced = anchorTime != null ? currentTime - anchorTime : 0;
+  const continuous =
+    anchorMs != null &&
+    anchorTime != null &&
+    advanced >= 0 &&
+    advanced <= wallElapsedSeconds + HEALTHY_PROGRESS_JUMP_TOLERANCE_SECONDS;
+
+  if (!continuous) {
+    return {
+      state: {
+        ...state,
+        recoveryBudgetHealthyAnchorMs: nowMs,
+        recoveryBudgetHealthyAnchorTime: currentTime,
+      },
+      decayed: false,
+    };
+  }
+
+  if (advanced >= RECOVERY_BUDGET_RESET_HEALTHY_SECONDS) {
+    return {
+      state: resetRecoveryBudget(state),
+      decayed: true,
+    };
+  }
+
+  return { state, decayed: false };
 }
 
 export interface HealthyProgressResult {
@@ -369,7 +479,7 @@ export function isSingleSegmentRecoverableFault(
   snapshot: VideoSnapshot,
   evidence: RecoveryRuntimeEvidence | null | undefined
 ): boolean {
-  if (!evidence) {
+  if (!evidence || evidence.terminalHttpDead) {
     return false;
   }
   const isSingleSegOrFatalBufferStall =
@@ -695,11 +805,42 @@ function advanceFromR0(
     return { state, effects: [] };
   }
 
+  if (evidence?.terminalHttpDead) {
+    return {
+      state: withStage(state, 'R2', null),
+      effects: [
+        {
+          type: 'emitDebugEvent',
+          eventType: 'recovery.stage.entered',
+          message: 'Terminal HTTP failure skipped same-source recovery',
+          details: { stage: 'R2', accelerate: true, terminalHttpDead: true },
+        },
+      ],
+    };
+  }
+
   if (singleSegmentR2 && !forceR3) {
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
       faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
     });
+  }
+
+  if (
+    accelerate &&
+    evidence?.transientTimeout === true &&
+    !evidence?.terminalHttpDead &&
+    state.r1AttemptCount === 0 &&
+    !forceR3
+  ) {
+    return emitR1(
+      state,
+      snapshot,
+      evidence,
+      'transient-timeout-r1-retry',
+      nowMs,
+      true
+    );
   }
 
   if (
@@ -752,6 +893,31 @@ function advanceFromR1(
   suppressSkipForward?: boolean,
   singleSegmentR2?: boolean
 ): RecoveryLadderResult {
+  if (
+    evidence?.terminalHttpDead ||
+    (accelerate &&
+      evidence?.transientTimeout === true &&
+      state.r1AttemptCount >= 1)
+  ) {
+    return {
+      state: withStage(state, 'R2', null),
+      effects: [
+        {
+          type: 'emitDebugEvent',
+          eventType: 'recovery.stage.exhausted-same-source',
+          message: evidence?.terminalHttpDead
+            ? 'Terminal HTTP failure skipped same-source recovery'
+            : 'Transient timeout R1 retry exhausted; evaluate R3',
+          details: {
+            r1AttemptCount: state.r1AttemptCount,
+            terminalHttpDead: Boolean(evidence?.terminalHttpDead),
+            transientTimeout: Boolean(evidence?.transientTimeout),
+          },
+        },
+      ],
+    };
+  }
+
   if (singleSegmentR2) {
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,

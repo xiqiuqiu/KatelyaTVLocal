@@ -21,6 +21,7 @@ import {
 } from './ad-skip-window';
 import { getRuntimeCurrentUser } from './auth';
 import { getRecentPlayRecordsFromAll } from './play-record-key';
+import { consumePrefetchedLaunchResponse } from './playback-launch-prefetch';
 import type { PlayRecord } from './types';
 import {
   type WatchProgressContentScope,
@@ -476,7 +477,9 @@ export async function requestPlayRecordsForContent(
     source: scope.legacyRoute.source,
     id: scope.legacyRoute.id,
   });
-  const response = await fetch(`/api/playrecords?${query}`, { signal });
+  const url = `/api/playrecords?${query}`;
+  const response = await (consumePrefetchedLaunchResponse(url, signal) ??
+    fetch(url, { signal }));
   if (!response.ok)
     throw new Error(`读取当前视频播放记录失败: ${response.status}`);
   const records = (await response.json()) as Record<string, PlayRecord>;

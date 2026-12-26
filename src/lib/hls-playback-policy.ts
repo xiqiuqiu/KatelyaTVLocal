@@ -202,20 +202,24 @@ export const HLS_BUFFER_PROFILES: Record<
 };
 
 /**
- * Decision 6A & Exp 1A Arm C: Tuned hls.js recovery/loader defaults aligned
- * with PlaybackSession's R0–R3 ladder and single-segment R2 escape.
+ * Decision 6A & Recovery Resilience Slice 1:
+ * Tuned hls.js recovery/loader defaults aligned with PlaybackSession's R0–R3
+ * ladder and single-segment R2 escape.
+ * Healthy CN CDNs routinely exhibit 5–7s TTFB on mid-episode segments, so
+ * fragLoadPolicy allows 7.5s TTFB / 12s load time with 2 timeout retries while
+ * keeping errorRetry at 1 so dead 403/404/444 links fail fast.
  */
 export const HLS_TUNED_RECOVERY_CONFIG: HlsTunedRecoveryConfig = {
   maxBufferHole: 0.3,
   nudgeMaxRetry: 3,
   fragLoadPolicy: {
     default: {
-      maxTimeToFirstByteMs: 5000,
-      maxLoadTimeMs: 10000,
+      maxTimeToFirstByteMs: 7500,
+      maxLoadTimeMs: 12000,
       timeoutRetry: {
-        maxNumRetry: 1,
+        maxNumRetry: 2,
         retryDelayMs: 500,
-        maxRetryDelayMs: 1000,
+        maxRetryDelayMs: 1500,
       },
       errorRetry: {
         maxNumRetry: 1,
@@ -241,6 +245,37 @@ export const HLS_TUNED_RECOVERY_CONFIG: HlsTunedRecoveryConfig = {
     },
   },
 };
+
+export const TERMINAL_DEAD_HTTP_STATUSES = [403, 404, 410, 444, 451] as const;
+
+const TERMINAL_DEAD_HTTP_STATUS_SET: ReadonlySet<number> = new Set(
+  TERMINAL_DEAD_HTTP_STATUSES
+);
+
+const TRANSIENT_TIMEOUT_ERROR_DETAILS: ReadonlySet<string> = new Set([
+  'fragLoadTimeOut',
+  'manifestLoadTimeOut',
+  'levelLoadTimeOut',
+  'keyLoadTimeOut',
+]);
+
+export function isTerminalDeadHttpStatus(
+  status: number | null | undefined
+): boolean {
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    TERMINAL_DEAD_HTTP_STATUS_SET.has(status)
+  );
+}
+
+export function isTransientTimeoutErrorDetails(
+  details: string | null | undefined
+): boolean {
+  return (
+    typeof details === 'string' && TRANSIENT_TIMEOUT_ERROR_DETAILS.has(details)
+  );
+}
 
 export function resolveHlsBufferProfile(
   platform: PlaybackProbePlatform

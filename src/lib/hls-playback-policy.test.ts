@@ -6,8 +6,11 @@ import {
   getVideoQualityLabel,
   HLS_BUFFER_PROFILES,
   HLS_TUNED_RECOVERY_CONFIG,
+  isTerminalDeadHttpStatus,
+  isTransientTimeoutErrorDetails,
   resolveHlsBufferProfile,
   resolveHlsPlaybackPolicy,
+  TERMINAL_DEAD_HTTP_STATUSES,
 } from './hls-playback-policy';
 
 it('only seeds automatic quality with a recent browser measurement of the selected URL', () => {
@@ -274,15 +277,88 @@ describe('Decision 6A buffer profiles and tuned hls.js config defaults', () => {
     expect(mobileConfig.maxBufferSize).toBe(30 * 1024 * 1024);
     expect(mobileConfig.maxBufferHole).toBe(0.3);
     expect(mobileConfig.nudgeMaxRetry).toBe(3);
+    // Updated from 5000ms TTFB / 10000ms load / timeoutRetry.maxNumRetry: 1
+    // because healthy CN CDNs routinely exhibit 5-7s mid-episode segment TTFB.
     expect(mobileConfig.fragLoadPolicy.default).toMatchObject({
-      maxTimeToFirstByteMs: 5000,
-      maxLoadTimeMs: 10000,
-      timeoutRetry: { maxNumRetry: 1, retryDelayMs: 500 },
-      errorRetry: { maxNumRetry: 1, retryDelayMs: 500 },
+      maxTimeToFirstByteMs: 7500,
+      maxLoadTimeMs: 12000,
+      timeoutRetry: {
+        maxNumRetry: 2,
+        retryDelayMs: 500,
+        maxRetryDelayMs: 1500,
+      },
+      errorRetry: {
+        maxNumRetry: 1,
+        retryDelayMs: 500,
+        maxRetryDelayMs: 1000,
+      },
     });
     expect(mobileConfig.keyLoadPolicy.default.timeoutRetry.maxNumRetry).toBe(1);
     expect(mobileConfig.keyLoadPolicy.default.errorRetry.maxNumRetry).toBe(1);
     expect(HLS_TUNED_RECOVERY_CONFIG.maxBufferHole).toBe(0.3);
+  });
+});
+
+describe('terminal dead HTTP status and transient timeout error classification', () => {
+  it('exports the canonical terminal dead HTTP statuses', () => {
+    expect(TERMINAL_DEAD_HTTP_STATUSES).toEqual([403, 404, 410, 444, 451]);
+  });
+
+  it('classifies 403/404/410/444/451 as terminal dead HTTP statuses', () => {
+    for (const status of [403, 404, 410, 444, 451]) {
+      expect(isTerminalDeadHttpStatus(status)).toBe(true);
+    }
+  });
+
+  it('does not classify transient, healthy, or missing statuses as terminal dead', () => {
+    for (const status of [
+      200,
+      206,
+      302,
+      400,
+      401,
+      408,
+      429,
+      500,
+      502,
+      503,
+      504,
+      0,
+      -1,
+      404.5,
+      Number.NaN,
+      null,
+      undefined,
+    ]) {
+      expect(isTerminalDeadHttpStatus(status)).toBe(false);
+    }
+  });
+
+  it('classifies hls.js loader timeout error details as transient timeouts', () => {
+    for (const details of [
+      'fragLoadTimeOut',
+      'manifestLoadTimeOut',
+      'levelLoadTimeOut',
+      'keyLoadTimeOut',
+    ]) {
+      expect(isTransientTimeoutErrorDetails(details)).toBe(true);
+    }
+  });
+
+  it('does not classify non-timeout or missing error details as transient timeouts', () => {
+    for (const details of [
+      'fragLoadError',
+      'manifestLoadError',
+      'levelLoadError',
+      'keyLoadError',
+      'bufferStalledError',
+      'fragParsingError',
+      '',
+      null,
+      undefined,
+    ]) {
+      expect(isTransientTimeoutErrorDetails(details)).toBe(false);
+    }
   });
 });
 

@@ -53,6 +53,99 @@ export function writeBooleanPreference(
   }
 }
 
+export const ALLOWED_PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+export const DEFAULT_PLAYBACK_RATE = 1;
+export const DEFAULT_PLAYBACK_VOLUME = 0.7;
+export const PLAYBACK_RATE_STORAGE_KEY = 'katelya_playback_rate';
+export const PLAYBACK_VOLUME_STORAGE_KEY = 'katelya_playback_volume';
+
+const PLAYBACK_RATE_TOLERANCE = 1e-6;
+
+function parseFiniteNumericValue(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function matchAllowedPlaybackRate(value: unknown): number | null {
+  const parsed = parseFiniteNumericValue(value);
+  if (parsed === null) return null;
+  const matched = ALLOWED_PLAYBACK_RATES.find(
+    (rate) => Math.abs(rate - parsed) <= PLAYBACK_RATE_TOLERANCE
+  );
+  return matched ?? null;
+}
+
+export function normalizePlaybackRate(value: unknown): number {
+  return matchAllowedPlaybackRate(value) ?? DEFAULT_PLAYBACK_RATE;
+}
+
+export function normalizePlaybackVolume(value: unknown): number {
+  const parsed = parseFiniteNumericValue(value);
+  if (parsed === null || parsed <= 0) {
+    return DEFAULT_PLAYBACK_VOLUME;
+  }
+  return Math.min(1, parsed);
+}
+
+export function readPlaybackRatePreference(): number {
+  if (typeof window === 'undefined') return DEFAULT_PLAYBACK_RATE;
+  try {
+    const raw = window.localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY);
+    if (raw === null) return DEFAULT_PLAYBACK_RATE;
+    return normalizePlaybackRate(raw);
+  } catch {
+    return DEFAULT_PLAYBACK_RATE;
+  }
+}
+
+export function writePlaybackRatePreference(rate: number): void {
+  if (typeof window === 'undefined') return;
+  const matched = matchAllowedPlaybackRate(rate);
+  if (matched === null) return;
+  try {
+    window.localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, String(matched));
+  } catch {
+    /* 存储被禁用时保持静默，沿用默认值 */
+  }
+}
+
+export function readPlaybackVolumePreference(): number {
+  if (typeof window === 'undefined') return DEFAULT_PLAYBACK_VOLUME;
+  try {
+    const raw = window.localStorage.getItem(PLAYBACK_VOLUME_STORAGE_KEY);
+    if (raw === null) return DEFAULT_PLAYBACK_VOLUME;
+    return normalizePlaybackVolume(raw);
+  } catch {
+    return DEFAULT_PLAYBACK_VOLUME;
+  }
+}
+
+export function writePlaybackVolumePreference(
+  volume: number,
+  options?: { muted?: boolean }
+): void {
+  if (typeof window === 'undefined') return;
+  if (options?.muted === true) return;
+  if (typeof volume !== 'number' || !Number.isFinite(volume) || volume <= 0) {
+    return;
+  }
+  const rounded = Math.round(Math.min(1, volume) * 1000) / 1000;
+  if (rounded <= 0) return;
+  try {
+    window.localStorage.setItem(PLAYBACK_VOLUME_STORAGE_KEY, String(rounded));
+  } catch {
+    /* 存储被禁用时保持静默，沿用默认值 */
+  }
+}
+
 export function syncThemeColorMeta(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return;

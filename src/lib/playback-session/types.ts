@@ -95,6 +95,17 @@ export interface RecoveryRuntimeEvidence {
    */
   errorClass?: 'network' | 'media' | 'buffer-stall' | 'unknown';
   /**
+   * Transient network/load timeout (e.g. startup or episode-start stall) that
+   * should receive 1 fast in-place R1 `restart-load` retry before escalating
+   * to R3, unless `terminalHttpDead` is true.
+   */
+  transientTimeout?: boolean;
+  /**
+   * Terminal HTTP failure (e.g. 404/410/403/5xx dead manifest/source) that
+   * must skip same-source recovery immediately and escalate to R3.
+   */
+  terminalHttpDead?: boolean;
+  /**
    * Current source cannot sustain realtime playback (empty runway or repeated
    * short rebuffers). Switches immediately and may try one unverified source.
    * Distinct from a single hard stall, which still climbs the R ladder.
@@ -123,6 +134,17 @@ export interface PlaybackSessionState {
   sourceDiscoveryId: number | null;
   recoveryProbeBatches: number;
   probedRecoverySourceKeys: Set<string>;
+  /**
+   * Candidates whose recovery probe timed out (slow CDN rather than dead).
+   * Demoted to a lower retry tier instead of permanently excluded for the
+   * episode, and cleared after 60s of continuous healthy playback.
+   */
+  timedOutRecoverySourceKeys?: Set<string>;
+  /**
+   * Session-level known-dead CDN hostnames demoted behind healthy domains in
+   * automatic selection and recovery probing while remaining manually selectable.
+   */
+  demotedDomains?: Set<string>;
   deferredSourceRecovery: {
     probe?: RecoveryProbe;
     reason: 'auto-recovery' | 'source-timeout';
@@ -186,6 +208,12 @@ export interface PlaybackSessionState {
   healthyProgressAnchorMs: number | null;
   healthyProgressAnchorTime: number | null;
   /**
+   * Dedicated continuous healthy playback anchor for the 60s episode recovery
+   * budget decay (independent of the 30s escape-budget anchor).
+   */
+  recoveryBudgetHealthyAnchorMs?: number | null;
+  recoveryBudgetHealthyAnchorTime?: number | null;
+  /**
    * Bad-point skip-forward escape budget. Persists across the momentary
    * healthy blips of a stuttering source and is only cleared on sustained
    * recovery, a user seek, or a Bad Point Scope change. Guards against the
@@ -230,6 +258,8 @@ export type PlaybackSessionEvent =
       probe: RecoveryProbe;
       winner: string | null;
       nowMs: number;
+      deadSourceKeys?: string[];
+      timedOutSourceKeys?: string[];
     }
   | StartupBudgetEvent
   | { type: 'sources.discoveryStarted'; discoveryId: number }
@@ -249,6 +279,7 @@ export type PlaybackSessionEvent =
       sourceScores?: Map<string, PlaybackSessionSourceScore>;
       measuredVideoInfo?: Map<string, SourceVideoInfo>;
       recoveredSourceKeys?: Set<string>;
+      demotedDomains?: Set<string>;
     }
   | { type: 'user.play' }
   | { type: 'user.pause' }
