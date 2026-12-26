@@ -23,14 +23,18 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { getDoubanCategories } from '@/lib/douban.client';
-import {
-  type FavoriteUpdateBadge,
-  computeFavoriteUpdateBadge,
-  markFavoriteUpdateSeen,
-  refreshFavoriteEpisodes,
-  resolveFavoriteWatchSummary,
-} from '@/lib/favorite-updates';
 import { buildHomeRecommendations } from '@/lib/home-recommendations';
+import {
+  type SeriesUpdateBadge,
+  computeSeriesUpdateBadge,
+  getCachedSeriesEpisodes,
+  markSeriesUpdateSeen,
+  refreshSeriesEpisodes,
+  resolveSeriesContentKey,
+  resolveSeriesWatchSummary,
+  seedSeriesUpdateBaseline,
+  subscribeToSeriesUpdates,
+} from '@/lib/series-updates';
 import { buildTopRated } from '@/lib/top-rated';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 import { DoubanItem } from '@/lib/types';
@@ -156,6 +160,7 @@ function HomePosterSection({
 
 type FavoriteItem = {
   favKey: string;
+  contentKey: string;
   id: string;
   source: string;
   title: string;
@@ -167,7 +172,7 @@ type FavoriteItem = {
   currentEpisode?: number;
   maxWatchedEpisode: number;
   search_title?: string;
-  updateBadge?: FavoriteUpdateBadge | null;
+  updateBadge?: SeriesUpdateBadge | null;
 };
 
 const FAVORITES_PAGE_SIZE = 24;
@@ -184,23 +189,48 @@ function buildFavoriteItems(
       const source = plusIndex >= 0 ? favKey.slice(0, plusIndex) : '';
       const id = plusIndex >= 0 ? favKey.slice(plusIndex + 1) : favKey;
 
-      const watchSummary = resolveFavoriteWatchSummary(
-        favKey,
-        fav,
+      const contentKey = resolveSeriesContentKey({
+        routeKey: favKey,
+        title: fav.title,
+        search_title: fav.search_title,
+        year: fav.year,
+      });
+      const identity = {
+        routeKey: favKey,
+        contentKey,
+        title: fav.title,
+        search_title: fav.search_title,
+        year: fav.year,
+      };
+
+      const watchSummary = resolveSeriesWatchSummary(
+        {
+          ...identity,
+          storedTotalEpisodes: fav.total_episodes,
+        },
         allPlayRecords
       );
-      const fetched = fetchedEpisodes[favKey] ?? 0;
-      const storedEpisodes = fav.total_episodes || 0;
+      const storedEpisodes = Math.max(
+        fav.total_episodes || 0,
+        watchSummary.latestTotalEpisodes
+      );
+      seedSeriesUpdateBaseline(identity, storedEpisodes);
+
+      const cached = getCachedSeriesEpisodes(identity) ?? 0;
+      const fetched = Math.max(fetchedEpisodes[favKey] ?? 0, cached);
       const effectiveEpisodes = Math.max(storedEpisodes, fetched);
-      const updateBadge = computeFavoriteUpdateBadge({
-        favKey,
-        fav,
-        maxWatchedEpisode: watchSummary.maxWatchedEpisode,
+      const updateBadge = computeSeriesUpdateBadge({
+        ...identity,
+        storedTotalEpisodes: storedEpisodes,
         fetchedEpisodes: fetched,
+        maxWatchedEpisode: watchSummary.maxWatchedEpisode,
+        latestRecord: watchSummary.latestRecord,
+        maxEpisodeRecord: watchSummary.maxEpisodeRecord,
       });
 
       return {
         favKey,
+        contentKey,
         id,
         source,
         title: fav.title,
@@ -278,7 +308,8 @@ function HomeFavorites({
     return visibleFavorites
       .filter((item) => item.episodes > 1 && item.source && item.id)
       .map((item) => ({
-        favKey: item.favKey,
+        routeKey: item.favKey,
+        contentKey: item.contentKey || undefined,
         source: item.source,
         id: item.id,
         episodes: item.episodes,
@@ -286,7 +317,7 @@ function HomeFavorites({
   }, [favoritesError, favoritesLoading, visibleFavorites]);
 
   const visibleRefreshKey = visibleRefreshTargets
-    .map((item) => item.favKey)
+    .map((item) => item.routeKey)
     .join('|');
 
   useEffect(() => {
@@ -295,7 +326,19 @@ function HomeFavorites({
     }
 
     const targets = visibleRefreshTargets
-      .filter((item) => !refreshedKeysRef.current.has(item.favKey))
+      .filter((item) => !refreshedKeysRef.current.has(item.routeKey))
+      .filter((item) => {
+        const cached = getCachedSeriesEpisodes({
+          routeKey: item.routeKey,
+          contentKey: item.contentKey,
+        });
+        if (cached !== null) {
+          refreshedKeysRef.current.add(item.routeKey);
+          onFetchedEpisodes(item.routeKey, cached);
+          return false;
+        }
+        return true;
+      })
       .slice(0, FAVORITES_PAGE_SIZE);
 
     if (targets.length === 0) {
@@ -304,21 +347,23 @@ function HomeFavorites({
 
     const controller = new AbortController();
 
-    void refreshFavoriteEpisodes(targets, {
+    void refreshSeriesEpisodes(targets, {
       signal: controller.signal,
-      onResult: (favKey, totalEpisodes) => {
+      concurrency: 3,
+      maxItems: FAVORITES_PAGE_SIZE,
+      onResult: (routeKey, totalEpisodes) => {
         if (controller.signal.aborted) {
           return;
         }
-        refreshedKeysRef.current.add(favKey);
-        onFetchedEpisodes(favKey, totalEpisodes);
+        refreshedKeysRef.current.add(routeKey);
+        onFetchedEpisodes(routeKey, totalEpisodes);
       },
     }).then(() => {
       if (controller.signal.aborted) {
         return;
       }
       targets.forEach((target) => {
-        refreshedKeysRef.current.add(target.favKey);
+        refreshedKeysRef.current.add(target.routeKey);
       });
     });
 
@@ -422,6 +467,11 @@ function HomeFavorites({
                       episodes={item.episodes}
                       from='favorite'
                       id={item.id}
+                      linkParams={
+                        item.updateBadge?.targetEpisode
+                          ? { episode: String(item.updateBadge.targetEpisode) }
+                          : undefined
+                      }
                       onBeforeNavigate={() => onFavoriteCardOpen(item)}
                       poster={item.poster}
                       query={item.search_title}
@@ -680,6 +730,26 @@ function HomeClient() {
   }, []);
 
   // 处理收藏数据更新的函数
+  const hydrateCachedEpisodes = useCallback(
+    (allFavorites: Record<string, Favorite>) => {
+      for (const [favKey, fav] of Object.entries(allFavorites)) {
+        const cached = getCachedSeriesEpisodes({
+          routeKey: favKey,
+          title: fav.title,
+          search_title: fav.search_title,
+          year: fav.year,
+        });
+        if (cached !== null) {
+          const previous = fetchedEpisodesRef.current[favKey] ?? 0;
+          if (cached > previous) {
+            fetchedEpisodesRef.current[favKey] = cached;
+          }
+        }
+      }
+    },
+    []
+  );
+
   const rebuildFavoriteItems = useCallback(() => {
     setFavoriteItems(
       buildFavoriteItems(
@@ -705,10 +775,19 @@ function HomeClient() {
 
   const handleFavoriteCardOpen = useCallback(
     (item: FavoriteItem) => {
-      if (item.updateBadge?.kind !== 'updated') {
+      if (!item.updateBadge) {
         return;
       }
-      markFavoriteUpdateSeen(item.favKey, item.updateBadge.latestEpisodes);
+      markSeriesUpdateSeen(
+        {
+          routeKey: item.favKey,
+          contentKey: item.contentKey,
+          title: item.title,
+          search_title: item.search_title,
+          year: item.year,
+        },
+        item.updateBadge.latestEpisodes
+      );
       rebuildFavoriteItems();
     },
     [rebuildFavoriteItems]
@@ -737,6 +816,7 @@ function HomeClient() {
         if (cancelled) return;
         favoritesMapRef.current = allFavorites;
         playRecordsMapRef.current = allPlayRecords;
+        hydrateCachedEpisodes(allFavorites);
         rebuildFavoriteItems();
       } catch {
         if (!cancelled) {
@@ -756,6 +836,7 @@ function HomeClient() {
       'favoritesUpdated',
       (newFavorites: Record<string, Favorite>) => {
         favoritesMapRef.current = newFavorites;
+        hydrateCachedEpisodes(newFavorites);
         rebuildFavoriteItems();
       }
     );
@@ -766,13 +847,22 @@ function HomeClient() {
         rebuildFavoriteItems();
       }
     );
+    const unsubscribeSeriesUpdates = subscribeToSeriesUpdates(() => {
+      rebuildFavoriteItems();
+    });
 
     return () => {
       cancelled = true;
       unsubscribeFavorites();
       unsubscribePlayRecords();
+      unsubscribeSeriesUpdates();
     };
-  }, [activeTab, favoritesAttempt, rebuildFavoriteItems]);
+  }, [
+    activeTab,
+    favoritesAttempt,
+    hydrateCachedEpisodes,
+    rebuildFavoriteItems,
+  ]);
 
   const currentHeaderMeta =
     activeTab === 'favorites' ? homeTabMeta.favorites : homeTabMeta.home;

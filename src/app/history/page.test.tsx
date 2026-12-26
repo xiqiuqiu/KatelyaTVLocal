@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,11 @@ import path from 'node:path';
 import Swal from 'sweetalert2';
 
 import * as dbClient from '@/lib/db.client';
+import {
+  markSeriesUpdateSeen,
+  resolveSeriesContentKey,
+  SERIES_DETAIL_CACHE_STORAGE_KEY,
+} from '@/lib/series-updates';
 
 import HistoryPage from './page';
 
@@ -70,6 +76,7 @@ function mockRecords() {
 
 describe('HistoryPage', () => {
   beforeEach(() => {
+    localStorage.clear();
     mockSearchParams = new URLSearchParams();
     push.mockReset();
     (Swal.fire as jest.Mock).mockResolvedValue({ isConfirmed: true });
@@ -80,6 +87,7 @@ describe('HistoryPage', () => {
   });
 
   afterEach(() => {
+    delete (global as { fetch?: typeof fetch }).fetch;
     jest.clearAllMocks();
   });
 
@@ -356,5 +364,181 @@ describe('HistoryPage', () => {
       expect(block).not.toMatch(/grid-template-columns/);
       expect(block).not.toMatch(/position:\s*absolute/);
     }
+  });
+
+  it('never badges an old completed show being watched mid-way', async () => {
+    (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue({
+      'source-a+old39': {
+        title: '老完结剧',
+        source_name: '测试源',
+        year: '2020',
+        cover: '',
+        index: 7,
+        total_episodes: 39,
+        play_time: 900,
+        total_time: 2700,
+        save_time: 100,
+        search_title: '老完结剧',
+      },
+    });
+
+    (global as { fetch?: typeof fetch }).fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ episodes: new Array(39).fill('ep') }),
+    })) as unknown as typeof fetch;
+
+    render(<HistoryPage />);
+
+    await screen.findByRole('button', { name: '继续播放 老完结剧' });
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText('第 7 集')).toBeInTheDocument();
+    expect(screen.getByText('共 39 集')).toBeInTheDocument();
+    expect(screen.queryByText(/新 \+/)).not.toBeInTheDocument();
+  });
+
+  it('shows badge + synced total for caught-up 12/12 growing to 13, navigates with episode=13, and marks seen', async () => {
+    (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue({
+      'source-a+caughtup': {
+        title: '追平热播剧',
+        source_name: '测试源',
+        year: '2026',
+        cover: '',
+        index: 12,
+        total_episodes: 12,
+        play_time: 2300,
+        total_time: 2400,
+        save_time: 200,
+        search_title: '追平热播剧',
+      },
+    });
+
+    (global as { fetch?: typeof fetch }).fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ episodes: new Array(13).fill('ep') }),
+    })) as unknown as typeof fetch;
+
+    render(<HistoryPage />);
+
+    const badge = await screen.findByText('新 +1 集');
+    expect(badge).toHaveAttribute('data-series-update-badge', 'true');
+    expect(badge).toHaveAttribute('data-favorite-update-badge', 'true');
+    expect(badge).toHaveAttribute('aria-label', '新增 1 集，更新至第 13 集');
+    expect(screen.getByText('第 12 集')).toBeInTheDocument();
+    expect(screen.getByText('共 13 集')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '继续播放 追平热播剧' })
+    );
+
+    expect(push).toHaveBeenCalledTimes(1);
+    const href = push.mock.calls[0][0] as string;
+    const params = new URLSearchParams(href.split('?')[1]);
+    expect(params.get('source')).toBe('source-a');
+    expect(params.get('id')).toBe('caughtup');
+    expect(params.get('episode')).toBe('13');
+    expect(params.get('from')).toBe('playrecord');
+
+    await waitFor(() => {
+      expect(screen.queryByText('新 +1 集')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows badge for in-progress 12/12 growing to 13 and navigates without episode=13', async () => {
+    (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue({
+      'source-a+inprogress': {
+        title: '在看热播剧',
+        source_name: '测试源',
+        year: '2026',
+        cover: '',
+        index: 12,
+        total_episodes: 12,
+        play_time: 600,
+        total_time: 2400,
+        save_time: 200,
+        search_title: '在看热播剧',
+      },
+    });
+
+    (global as { fetch?: typeof fetch }).fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ episodes: new Array(13).fill('ep') }),
+    })) as unknown as typeof fetch;
+
+    render(<HistoryPage />);
+
+    expect(await screen.findByText('新 +1 集')).toBeInTheDocument();
+    expect(screen.getByText('共 13 集')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '继续播放 在看热播剧' })
+    );
+
+    expect(push).toHaveBeenCalledTimes(1);
+    const href = push.mock.calls[0][0] as string;
+    const params = new URLSearchParams(href.split('?')[1]);
+    expect(params.get('source')).toBe('source-a');
+    expect(params.get('id')).toBe('inprogress');
+    expect(params.get('episode')).toBeNull();
+    expect(params.get('from')).toBe('playrecord');
+
+    await waitFor(() => {
+      expect(screen.queryByText('新 +1 集')).not.toBeInTheDocument();
+    });
+  });
+
+  it('hydrates cached episode counts from shared cache with zero fetch calls and syncs external markSeriesUpdateSeen', async () => {
+    const contentKey = resolveSeriesContentKey({
+      title: '共享缓存历史剧',
+      year: '2026',
+    });
+    localStorage.setItem(
+      SERIES_DETAIL_CACHE_STORAGE_KEY,
+      JSON.stringify({
+        'source-home+999': {
+          totalEpisodes: 14,
+          fetchedAt: Date.now(),
+          contentKey,
+        },
+      })
+    );
+
+    (dbClient.getAllPlayRecords as jest.Mock).mockResolvedValue({
+      'source-history+1': {
+        title: '共享缓存历史剧',
+        source_name: '测试源',
+        year: '2026',
+        cover: '',
+        index: 12,
+        total_episodes: 12,
+        play_time: 2300,
+        total_time: 2400,
+        save_time: 300,
+        search_title: '共享缓存历史剧',
+      },
+    });
+
+    const mockFetch = jest.fn();
+    (global as { fetch?: typeof fetch }).fetch =
+      mockFetch as unknown as typeof fetch;
+
+    render(<HistoryPage />);
+
+    expect(await screen.findByText('新 +2 集')).toBeInTheDocument();
+    expect(screen.getByText('共 14 集')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    act(() => {
+      markSeriesUpdateSeen(
+        { routeKey: 'source-home+999', title: '共享缓存历史剧', year: '2026' },
+        14
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('新 +2 集')).not.toBeInTheDocument();
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
