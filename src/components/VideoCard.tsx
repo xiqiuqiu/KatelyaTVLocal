@@ -396,7 +396,10 @@ function buildVideoCardFacts({
     showContinue: isLandscape && tvMode,
     showDoubanLink: !tvMode && config.showDoubanLink && !!actualDoubanId,
     showEpisodeBadge: !isLandscape && !!actualEpisodes && actualEpisodes > 1,
-    showUpdateBadge: !isLandscape && Boolean(updateBadgeText?.trim()),
+    showPosterUpdateBadge:
+      Boolean(updateBadgeText?.trim()) && !(isLandscape && tvMode),
+    showInlineUpdateBadge:
+      Boolean(updateBadgeText?.trim()) && isLandscape && tvMode,
     updateBadgeText: updateBadgeText?.trim() || '',
     updateBadgeLabel: updateBadgeLabel?.trim() || updateBadgeText?.trim() || '',
     showFavoriteBar:
@@ -627,6 +630,11 @@ function useVideoCardModel({
       if (actualQuery) params.set('stitle', actualQuery.trim());
       if (actualSearchType) params.set('stype', actualSearchType);
       if (from === 'playrecord') params.set('from', 'playrecord');
+      if (linkParams) {
+        for (const [key, value] of Object.entries(linkParams)) {
+          if (value) params.set(key, value);
+        }
+      }
       href = `/play?${params.toString()}`;
     }
 
@@ -808,15 +816,34 @@ function VideoCardDoubanLink({ model }: { model: VideoCardModel }) {
 }
 
 function VideoCardBadges({ model }: { model: VideoCardModel }) {
-  if (!model.showEpisodeBadge && !model.showUpdateBadge) {
+  if (model.isLandscape) {
+    if (!model.showPosterUpdateBadge) {
+      return null;
+    }
+
+    return (
+      <span
+        aria-label={model.updateBadgeLabel}
+        className='ui-video-update-badge pointer-events-none absolute right-2 top-2 z-20 inline-flex max-w-[calc(100%-82px)] items-center justify-center truncate rounded-full bg-[rgb(var(--ui-accent))] px-1.5 py-0.5 text-[11px] font-semibold leading-tight tracking-[0.01em] text-[rgb(var(--ui-on-accent))] shadow-sm ring-1 ring-black/15'
+        data-favorite-update-badge='true'
+        data-series-update-badge='true'
+        title={model.updateBadgeLabel}
+      >
+        {model.updateBadgeText}
+      </span>
+    );
+  }
+
+  if (!model.showEpisodeBadge && !model.showPosterUpdateBadge) {
     return null;
   }
 
-  const updateBadge = model.showUpdateBadge ? (
+  const updateBadge = model.showPosterUpdateBadge ? (
     <span
       aria-label={model.updateBadgeLabel}
       className={`ui-video-update-badge pointer-events-none inline-flex max-w-full items-center justify-center truncate rounded-full bg-[rgb(var(--ui-accent))] font-semibold tracking-[0.01em] text-[rgb(var(--ui-on-accent))] shadow-sm ring-1 ring-black/15 ${model.badgeSizeClass}`}
       data-favorite-update-badge='true'
+      data-series-update-badge='true'
       title={model.updateBadgeLabel}
     >
       {model.updateBadgeText}
@@ -1127,11 +1154,22 @@ function VideoCardMeta({ model }: { model: VideoCardModel }) {
             <span className='ui-video-score'>{model.rate}</span>
           ) : null}
         </HeadTag>
-        {metaParts.length ? (
+        {metaParts.length || model.showInlineUpdateBadge ? (
           <MetaTag className={metaClassName}>
             {metaParts.map((part, index) => (
               <span key={`${part}-${index}`}>{part}</span>
             ))}
+            {model.showInlineUpdateBadge ? (
+              <span
+                aria-label={model.updateBadgeLabel}
+                className='ui-video-update-badge-inline'
+                data-favorite-update-badge='true'
+                data-series-update-badge='true'
+                title={model.updateBadgeLabel}
+              >
+                {model.updateBadgeText}
+              </span>
+            ) : null}
           </MetaTag>
         ) : null}
       </>

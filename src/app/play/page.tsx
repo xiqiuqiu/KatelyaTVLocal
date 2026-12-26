@@ -183,6 +183,7 @@ import {
   dedupeAndAppendSearchResults,
   runTieredColdStartSearch,
 } from '@/lib/search-early-return-client';
+import { markSeriesUpdateSeen } from '@/lib/series-updates';
 import {
   clearAttemptedLedgersOnEpisodeChange,
   clearAttemptedLedgersOnTitleChange,
@@ -1230,6 +1231,42 @@ function mergeContentPlayRecordMaps(
     }
   }
   return next ?? existing;
+}
+
+function recordSeriesUpdateBaseline(params: {
+  source?: string;
+  id?: string;
+  title?: string;
+  searchTitle?: string;
+  year?: string;
+  contentKey?: string;
+  totalEpisodes: number;
+}): void {
+  if (params.totalEpisodes <= 1) {
+    return;
+  }
+  const title = params.title?.trim() || '';
+  const searchTitle = params.searchTitle?.trim() || '';
+  const year = params.year?.trim() || '';
+  const contentKey =
+    buildWatchProgressContentKey({
+      title: searchTitle || title,
+      year,
+    }) ||
+    params.contentKey?.trim() ||
+    '';
+  const source = params.source?.trim() || '';
+  const id = params.id?.trim() || '';
+  markSeriesUpdateSeen(
+    {
+      contentKey: contentKey || undefined,
+      routeKey: source && id ? `${source}+${id}` : undefined,
+      title: title || undefined,
+      search_title: searchTitle || undefined,
+      year: year || undefined,
+    },
+    params.totalEpisodes
+  );
 }
 
 function PlayPageClient() {
@@ -8331,6 +8368,14 @@ function usePlayPageSession() {
           detailRef.current = detailData;
           videoTitleRef.current = detailData.title || urlTitle;
           videoYearRef.current = detailData.year;
+          recordSeriesUpdateBaseline({
+            source: detailData.source,
+            id: detailData.id,
+            title: detailData.title || urlTitle || videoTitleRef.current,
+            searchTitle: urlSearchTitle || searchTitleRef.current,
+            year: detailData.year || urlYear || videoYearRef.current,
+            totalEpisodes: detailData.episodes.length,
+          });
 
           if (restoredEpisodeIndex != null) {
             setCurrentEpisodeIndex(restoredEpisodeIndex);
@@ -8735,6 +8780,14 @@ function usePlayPageSession() {
       setCurrentSource(newSource);
       setCurrentId(newId);
       setDetail(newDetail);
+      recordSeriesUpdateBaseline({
+        source: newSource,
+        id: newId,
+        title: switchedTitle || newDetail.title || newTitle,
+        searchTitle: searchTitleRef.current,
+        year: newDetail.year || videoYearRef.current,
+        totalEpisodes: newDetail.episodes.length,
+      });
       setCurrentEpisodeIndex(targetIndex);
       // A rewind on the line being left must not block the new line from
       // adopting a further server playhead.
@@ -9372,6 +9425,16 @@ function usePlayPageSession() {
           userRewound: rewindGeneration > 0,
         }
       );
+
+      recordSeriesUpdateBaseline({
+        source,
+        id,
+        title: record.title,
+        searchTitle: record.search_title,
+        year: record.year,
+        contentKey,
+        totalEpisodes: record.total_episodes,
+      });
 
       if (getPlaybackContentKey() === contentKey) {
         updateContentPlayRecord(contentKey, writePlan.primaryKey, record);

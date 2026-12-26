@@ -16,6 +16,17 @@ import {
   buildContinueWatchingRecords,
   resolveContinueWatchingRoute,
 } from '@/lib/play-records';
+import {
+  type SeriesUpdateBadge,
+  computeSeriesUpdateBadge,
+  getCachedSeriesEpisodes,
+  markSeriesUpdateSeen,
+  refreshSeriesEpisodes,
+  resolveSeriesContentKey,
+  resolveSeriesWatchSummary,
+  seedSeriesUpdateBaseline,
+  subscribeToSeriesUpdates,
+} from '@/lib/series-updates';
 import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 import useInfiniteLoadMore from '@/lib/ui/use-infinite-load-more';
 
@@ -29,6 +40,10 @@ type HistoryItem = PlayRecord & {
   groupedKeys: string[];
   source: string;
   id: string;
+  routeKey: string;
+  contentKey: string;
+  effectiveEpisodes: number;
+  updateBadge: SeriesUpdateBadge | null;
 };
 
 export const runtime = 'edge';
@@ -52,8 +67,11 @@ function buildPlayHref(item: HistoryItem, tvMode: boolean): string {
   params.set('title', item.title);
   if (item.year) params.set('year', item.year);
   if (item.search_title) params.set('stitle', item.search_title);
-  params.set('stype', item.total_episodes > 1 ? 'tv' : '');
+  params.set('stype', item.effectiveEpisodes > 1 ? 'tv' : '');
   params.set('from', 'playrecord');
+  if (item.updateBadge?.targetEpisode) {
+    params.set('episode', String(item.updateBadge.targetEpisode));
+  }
   const href = `/play?${params.toString()}`;
   return tvMode ? buildTvModeHref(href, true) : href;
 }
@@ -304,10 +322,21 @@ function HistoryEntries({
                           {item.title}
                         </span>
                         <span className='ui-history-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))]'>
-                          {item.total_episodes > 1 ? (
+                          {item.effectiveEpisodes > 1 ? (
                             <>
                               <span>第 {item.index} 集</span>
-                              <span>共 {item.total_episodes} 集</span>
+                              <span>共 {item.effectiveEpisodes} 集</span>
+                              {item.updateBadge ? (
+                                <span
+                                  data-series-update-badge='true'
+                                  data-favorite-update-badge='true'
+                                  aria-label={item.updateBadge.ariaLabel}
+                                  title={item.updateBadge.ariaLabel}
+                                  className='inline-flex items-center rounded-full bg-[rgb(var(--ui-accent))] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-on-accent))]'
+                                >
+                                  {item.updateBadge.badgeText}
+                                </span>
+                              ) : null}
                             </>
                           ) : (
                             <span>电影</span>
@@ -372,31 +401,176 @@ function HistoryClient() {
   const router = useRouter();
   const tvMode = isTvMode(useSearchParams());
   const [records, setRecords] = useState<Record<string, PlayRecord>>({});
+  const [fetchedEpisodes, setFetchedEpisodes] = useState<
+    Record<string, number>
+  >({});
+  const [seriesUpdatesVersion, setSeriesUpdatesVersion] = useState(0);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [managing, setManaging] = useState(false);
   const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
+  const refreshedKeysRef = useRef<Set<string>>(new Set());
 
   const items = useMemo<HistoryItem[]>(() => {
+    if (seriesUpdatesVersion < 0) {
+      return [];
+    }
     // 复用继续观看的归一逻辑：同一视频的不同源/wp+legacy 记录合并成一条
     return buildContinueWatchingRecords(records)
       .map((record) => {
         const route = resolveContinueWatchingRoute(record);
         if (!route) return null;
+        const routeKey = `${route.source}+${route.id}`;
+        const contentKey = resolveSeriesContentKey({
+          routeKey,
+          title: record.title,
+          search_title: record.search_title,
+          year: record.year,
+        });
+        const identity = {
+          routeKey,
+          contentKey,
+          title: record.title,
+          search_title: record.search_title,
+          year: record.year,
+        };
+        const watchSummary = resolveSeriesWatchSummary(
+          {
+            ...identity,
+            storedTotalEpisodes: record.total_episodes,
+          },
+          records
+        );
+        const storedTotalEpisodes = Math.max(
+          record.total_episodes || 0,
+          watchSummary.latestTotalEpisodes
+        );
+        seedSeriesUpdateBaseline(identity, storedTotalEpisodes);
+
+        const cachedEpisodes = getCachedSeriesEpisodes(identity) ?? 0;
+        const fetchedForItem = Math.max(
+          fetchedEpisodes[routeKey] ?? 0,
+          cachedEpisodes
+        );
+        const effectiveEpisodes = Math.max(
+          record.total_episodes || 0,
+          watchSummary.latestTotalEpisodes,
+          fetchedForItem
+        );
+        const updateBadge = computeSeriesUpdateBadge({
+          ...identity,
+          storedTotalEpisodes,
+          fetchedEpisodes: fetchedForItem,
+          maxWatchedEpisode: watchSummary.maxWatchedEpisode,
+          latestRecord: watchSummary.latestRecord,
+          maxEpisodeRecord: watchSummary.maxEpisodeRecord,
+        });
+
         return {
           ...record,
           source: route.source,
           id: route.id,
+          routeKey,
+          contentKey,
+          effectiveEpisodes,
+          updateBadge,
         };
       })
       .filter((item): item is HistoryItem => Boolean(item));
-  }, [records]);
+  }, [records, fetchedEpisodes, seriesUpdatesVersion]);
 
   const visibleItems = useMemo(
     () => items.slice(0, visibleCount),
     [items, visibleCount]
   );
+
+  const visibleRefreshTargets = useMemo(() => {
+    if (loading) {
+      return [];
+    }
+    return visibleItems
+      .filter((item) => item.effectiveEpisodes > 1 && item.source && item.id)
+      .map((item) => ({
+        routeKey: item.routeKey,
+        contentKey: item.contentKey || undefined,
+        source: item.source,
+        id: item.id,
+        episodes: item.effectiveEpisodes,
+      }));
+  }, [loading, visibleItems]);
+
+  const visibleRefreshTargetsRef = useRef(visibleRefreshTargets);
+  visibleRefreshTargetsRef.current = visibleRefreshTargets;
+
+  const visibleRefreshKey = visibleRefreshTargets
+    .map((item) => item.routeKey)
+    .join('|');
+
+  useEffect(() => {
+    if (!visibleRefreshKey) {
+      return;
+    }
+
+    const targets = visibleRefreshTargetsRef.current
+      .filter((item) => !refreshedKeysRef.current.has(item.routeKey))
+      .filter((item) => {
+        const cached = getCachedSeriesEpisodes({
+          routeKey: item.routeKey,
+          contentKey: item.contentKey,
+        });
+        if (cached !== null) {
+          refreshedKeysRef.current.add(item.routeKey);
+          setFetchedEpisodes((prev) => {
+            const previous = prev[item.routeKey] ?? 0;
+            if (cached <= previous) {
+              return prev;
+            }
+            return { ...prev, [item.routeKey]: cached };
+          });
+          return false;
+        }
+        return true;
+      })
+      .slice(0, HISTORY_PAGE_SIZE);
+
+    if (targets.length === 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+
+    void refreshSeriesEpisodes(targets, {
+      signal: controller.signal,
+      concurrency: 2,
+      maxItems: HISTORY_PAGE_SIZE,
+      onResult: (routeKey, totalEpisodes) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        refreshedKeysRef.current.add(routeKey);
+        setFetchedEpisodes((prev) => {
+          const previous = prev[routeKey] ?? 0;
+          const next = Math.max(previous, totalEpisodes);
+          if (next <= previous) {
+            return prev;
+          }
+          return { ...prev, [routeKey]: next };
+        });
+      },
+    }).then(() => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      targets.forEach((target) => {
+        refreshedKeysRef.current.add(target.routeKey);
+      });
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [visibleRefreshKey]);
 
   const dateGroups = useMemo(() => {
     const today = new Date();
@@ -461,10 +635,14 @@ function HistoryClient() {
         });
       }
     );
+    const unsubscribeSeriesUpdates = subscribeToSeriesUpdates(() => {
+      setSeriesUpdatesVersion((prev) => prev + 1);
+    });
 
     return () => {
       mounted = false;
       unsubscribe();
+      unsubscribeSeriesUpdates();
     };
   }, []);
 
@@ -542,6 +720,8 @@ function HistoryClient() {
     try {
       await clearAllPlayRecords();
       setRecords({});
+      setFetchedEpisodes({});
+      refreshedKeysRef.current.clear();
       setSelectedKeys(new Set());
     } finally {
       setBusy(false);
@@ -592,7 +772,22 @@ function HistoryClient() {
             onLoadMore={() =>
               setVisibleCount((prev) => prev + HISTORY_PAGE_SIZE)
             }
-            onOpen={(item) => router.push(buildPlayHref(item, tvMode))}
+            onOpen={(item) => {
+              const href = buildPlayHref(item, tvMode);
+              if (item.updateBadge) {
+                markSeriesUpdateSeen(
+                  {
+                    routeKey: item.routeKey,
+                    contentKey: item.contentKey,
+                    title: item.title,
+                    search_title: item.search_title,
+                    year: item.year,
+                  },
+                  item.updateBadge.latestEpisodes
+                );
+              }
+              router.push(href);
+            }}
             onToggleSelection={toggleSelection}
             selectedKeys={selectedKeys}
             tvMode={tvMode}
