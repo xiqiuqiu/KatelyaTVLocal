@@ -1,169 +1,220 @@
 <div align="center">
-  <img src="public/logo.png" alt="KatelyaTV Logo" width="128" />
+  <img src="public/logo.png" alt="ReelFind Logo" width="128" />
 
   <h1>ReelFind</h1>
-  <p><strong>自托管的流媒体聚合平台 &mdash; 跨平台、多源搜索、即开即播</strong></p>
-  <p>基于 <code>Next.js 14</code> &middot; <code>TypeScript 4.9</code> &middot; <code>Tailwind CSS 3</code> &middot; ArtPlayer + HLS.js 构建</p>
-  <p>MoonTV 社区延续项目 &middot; 持续维护中</p>
+  <p><strong>自托管多源影视聚合与 Web / 电视端播放器</strong></p>
+  <p>
+    基于 <code>Next.js 14</code> &middot; <code>TypeScript 4.9</code> &middot;
+    <code>Tailwind CSS 3</code> &middot; <code>ArtPlayer</code> + <code>HLS.js</code> 构建
+  </p>
+  <p>演进自 MoonTV / KatelyaTV &middot; 覆盖桌面端、移动端与电视遥控器体验</p>
 
   <p>
     <a href="README.md">English</a> |
-    <a href="#部署">部署</a> &middot;
     <a href="#功能特性">功能特性</a> &middot;
-    <a href="#docker">Docker</a> &middot;
-    <a href="#环境变量">环境变量</a>
+    <a href="#界面预览">界面预览</a> &middot;
+    <a href="#快速开始">快速开始</a> &middot;
+    <a href="#部署指南">部署指南</a> &middot;
+    <a href="#环境变量">环境变量</a> &middot;
+    <a href="#文档索引">文档</a>
   </p>
 </div>
 
-## 项目来源
+## 项目简介
 
-本项目来源于 MoonTV，作为社区延续版本进行维护。感谢原作者和贡献者们。目标：更简单的部署、更好的用户体验、持续稳定的维护。
+ReelFind（仓库 `KatelyaTVLocal`）是一个自托管的影视发现与播放 Web 应用，将用户自行配置的 Apple CMS V10 视频源聚合为统一的找片与观影体验，适配桌面浏览器、手机、平板及电视浏览器。
 
-> **注意：** 为了长期稳定性和合规性，内置视频源已被移除。用户需要自行配置源 API。详见[配置文件格式](#源配置)及本文档中的配置链接推荐。
+> **说明：** 本项目不内置任何视频源。请通过 `config.json` 或管理后台 `/admin` 自行配置 Apple CMS V10 接口。
 
 ## 功能特性
 
-### 播放体验
+### 播放引擎与连续观影
 
-- **多源聚合搜索** &mdash; 一次查询搜索所有配置的源
-- **AI 找片助手** &mdash; 可选的 OpenAI 兼容模型，将自然语言描述转化为搜索关键词（详见[设计文档](specs/features/2026-05-16-ai-find-assistant.md)）
-- **高清播放** &mdash; ArtPlayer + HLS.js，支持多格式播放
-- **跳过片头/片尾** &mdash; 自动检测或手动设置跳过片段
-- **断点续播** &mdash; 跨设备进度同步（需非本地存储后端）
-- **响应式设计** &mdash; 适配手机、平板、桌面端
+- **全端统一 HLS.js 播放运行时** &mdash; 桌面端、Android 与 **iOS/iPadOS 17.1+（基于 Apple `ManagedMediaSource` / MMS）** 统一使用 ArtPlayer + HLS.js。
+  > **Apple 平台说明：** 原生 HLS 回退路径已下线（见 [ADR 0006](docs/adr/0006-apple-playback-unified-on-hlsjs-mms.md)）。iOS/iPadOS 16 及更早设备无法播放；同时因 MMS 要求 `disableRemotePlayback = true`，不再支持 AirPlay。
+- **快速起播与渐进测速** &mdash; 通过分级流式早返回搜索（`/api/search/tiered`）在首个确认可播的线路批次即可起播，其余候选线路在后台低并发验证，并按真实媒体地址去重。
+- **下一集预热（L2a Prewarm）** &mdash; 在不抢占当前缓冲带宽的前提下预热下一集播放清单与首片，提升连播切集速度。
+- **意图保护的卡顿恢复（`R0`&ndash;`R3`）** &mdash; 命令式 Playback Session 搭配单一 **Playback Intent** 权威源，确保用户手动暂停、拖拽进度或手动切源不会被自动恢复劫持。短时卡顿静默自愈（`R1` 原地恢复 &rarr; `R2` 按分片尺度绕过坏点）；触发自动换线（`R3`）时会弹出可撤销提示条，全部候选耗尽时在播放器内展示明确故障层而非跳离页面（[ADR 0001](docs/adr/0001-command-driven-playback-session.md)、[ADR 0007](docs/adr/0007-segment-scaled-escape-and-recovery-disclosure.md)）。
+- **众包可撤销跳广告 + HLS 广告过滤** &mdash; 结合 HLS 清单级广告过滤与站点共享的**广告跳过时间窗**（`/api/ad-skip-windows`），根据用户标记与撤销反馈逐步升级信任等级（仅观测 &rarr; 可撤销自动跳过 &rarr; 静默跳过）（[ADR 0004](docs/adr/0004-crowd-sourced-recoverable-ad-skip.md)）。
+- **内容键驱动的跨端断点续播** &mdash; 播放进度以 `(contentKey, episodeIndex)` 为主键并记录偏好线路，同集换线不丢进度、切集自动封存上一集进度。
 
-### 数据管理
+### 内容发现、搜索与 AI 找片
 
-- **收藏夹** &mdash; 跨设备同步
-- **观看历史** &mdash; 自动记录
-- **多用户** &mdash; 独立用户数据
-- **多存储后端** &mdash; LocalStorage、Redis、Kvrocks、D1、Upstash
+- **首页与豆瓣片库（`/`、`/douban`）** &mdash; 继续观看、收藏夹、热门电影/剧集/综艺榜单与分类浏览。
+- **可选 TMDB 增强与 `/discover` 筛选片库** &mdash; 配置 `TMDB_READ_TOKEN` 或 `TMDB_API_KEY` 后，首页 Hero 展示 16:9 横版剧照与简介（`/api/tmdb/hero`），并启用 `/discover` 多维筛选（电影/剧集、多选类型、年份/年代、评分、语言、排序、无限滚动，支持中文名未命中时自动回退原名搜索，详见 [TMDB 接入文档](docs/integrations/tmdb.md)）。未配置时自动降级，不影响基础功能。
+- **多源聚合搜索与 AI 找片助手（`/search`）** &mdash; 支持聚合展示、分类筛选、相关性排序与短时缓存；可选接入 OpenAI 兼容模型，将模糊描述转化为候选片名并分组检索，支持保存找片历史与用户/IP/全站每日配额限制。
+- **基于内容的相关推荐** &mdash; 播放页下方展示「相关推荐」，结合豆瓣“喜欢这部作品的人也喜欢”与类型标签兜底（[ADR 0005](docs/adr/0005-content-based-related-recommendation.md)）。
 
-### 安全防护
+### 多端界面与电视模式
 
-- **Turnstile 验证** &mdash; Cloudflare Turnstile 人机验证，保护注册
-- **注册邀请系统** &mdash; 管理员可创建邀请码，控制用户注册
-- **邀请链接** &mdash; 管理端复制邀请码时会生成 `/login?inviteCode=YOUR_CODE`
-  链接，打开后自动回填注册页邀请码
-- **安全会话** &mdash; httpOnly Cookie + HMAC-SHA256 签名
-- **密码哈希** &mdash; PBKDF2-SHA256（100,000 次迭代）
+- **轻量影院视觉体系** &mdash; 桌面端、移动端与电视端共用语义配色与组件状态，支持浅色/深色主题平滑切换（View Transitions）。
+- **原生级电视模式（`?tv=1`）** &mdash; 覆盖 `/`、`/search`、`/history`、`/play`、`/douban`、`/discover`、`/settings`、`/admin` 全链路，提供大屏 10-foot 排版、遥控方向键焦点管理与长列表自动懒加载，并与 Web 端共享同一套播放会话与恢复逻辑（[ADR 0008](docs/adr/0008-tv-mode-as-playback-interaction-adapter.md)）。
+- **PWA** &mdash; 支持安装为桌面或移动端应用。
 
-### 体验优化
+### 多用户、管理后台与可观测性
 
-- **HLS 广告过滤** &mdash; 过滤 HLS 流中的已知广告片段
-- **源站评分** &mdash; 自动检测源站健康状态与可用性
-- **AI 用量监控** &mdash; 管理后台可追踪 AI 找片助手使用情况
+- **独立设置页（`/settings`）与全宽管理后台（`/admin`）** &mdash; 个人偏好、外观、电视模式开关、修改密码与站点管理职责清晰分离。
+- **六大管理模块（`/admin`）** &mdash; 站点配置、视频源管理（增删改、拖拽排序、导入导出、启停）、用户管理、注册邀请码（一键复制 `/login?inviteCode=...` 链接）、AI 用量监控、播放质量与调试看板（起播/QoE 指标、单次会话日志按需读取、Cron 线路排名对照实验）。
+- **Cloudflare 源站优选与定时巡检 Worker** &mdash; 可选启用基于 D1 的线路评分、实时播放反馈（`/api/source-feedback`、`/api/source-preference`）以及独立 Cron Worker（`workers/source-ranking-cron/`）。
+- **多存储后端** &mdash; 支持 `localstorage`（单用户）、`d1`（Cloudflare D1）、`redis`、`kvrocks`、`upstash`。
 
-### 部署与集成
+### 安全防护与生态兼容
 
-- **Docker** &mdash; 一键部署，多架构镜像
-- **多平台** &mdash; Vercel、Cloudflare Pages、传统服务器
-- **PWA** &mdash; 可安装为桌面/移动端应用
-- **TVBox 兼容** &mdash; 标准 JSON 配置端点（详见[设计文档](specs/features/2026-05-01-tvbox-integration.md)）
-- **OrionTV** &mdash; Android TV 后端支持
-- **深色模式** &mdash; 明暗主题切换
-- **管理面板** &mdash; 源管理、用户管理、站点配置
+- **认证与防滥用** &mdash; PBKDF2-SHA256 密码哈希（100,000 次迭代）、HMAC-SHA256 `httpOnly` 会话 Cookie、注册与登录可选 Cloudflare Turnstile 人机验证、邀请码门控、注册 IP 限流及基于 D1 的登录失败限流。
+- **TVBox 与 OrionTV 兼容** &mdash; 提供标准 TVBox JSON/Base64 配置端点（`/api/tvbox`、`/api/parse`），全站 API 默认开启 CORS，支持 Android TV 端 [OrionTV](https://github.com/zimplexing/OrionTV)。
 
-## 截图
+## 界面预览
+
+> 以下为「轻量影院」设计预览图（使用演示片单）。
 
 <div align="center">
-  <img src="ui/UI_1.0_web.png" alt="Web 界面" width="800" />
-  <p><em>Web 界面</em></p>
+  <img src="ui/light-cinema-2026-10-19/desktop.png" alt="桌面端界面预览" width="840" />
+  <p><em>桌面端 Web</em></p>
 
-  <img src="ui/UI_1.0_APP.png" alt="App 界面" width="800" />
-  <p><em>移动端界面</em></p>
+  <img src="ui/light-cinema-2026-10-19/mobile.png" alt="移动端界面预览" width="840" />
+  <p><em>移动端 Web</em></p>
 
-  <img src="ui/UI_state_design.png" alt="状态设计" width="800" />
-  <p><em>状态设计</em></p>
+  <img src="ui/light-cinema-2026-10-19/tv.png" alt="电视模式界面预览" width="840" />
+  <p><em>电视模式（遥控器交互）</em></p>
 </div>
 
 ## 技术栈
 
-| 分类      | 技术依赖                                                   |
-| --------- | ---------------------------------------------------------- |
-| 框架      | Next.js 14 &middot; App Router                             |
-| UI 与样式 | Tailwind CSS 3 &middot; Framer Motion &middot; Headless UI |
-| 语言      | TypeScript 4.9                                             |
-| 播放器    | ArtPlayer &middot; HLS.js                                  |
-| 状态管理  | React Hooks &middot; Context API                           |
-| 数据校验  | Zod                                                        |
-| 认证      | PBKDF2-SHA256 &middot; HMAC-SHA256 &middot; Turnstile      |
-| 代码质量  | ESLint &middot; Prettier &middot; Jest &middot; Husky      |
-| PWA       | next-pwa                                                   |
-| 部署      | Docker &middot; Vercel &middot; Cloudflare Pages           |
+| 分类       | 技术与依赖                                                                           |
+| ---------- | ------------------------------------------------------------------------------------ |
+| 框架       | Next.js 14 (App Router) &middot; React 18 &middot; TypeScript 4.9                    |
+| UI 与样式  | Tailwind CSS 3 &middot; Framer Motion &middot; Headless UI &middot; dnd-kit          |
+| 播放器     | ArtPlayer 5 &middot; HLS.js 1.6（桌面 / Android / iOS 17.1+ MMS）                    |
+| 数据校验   | Zod                                                                                  |
+| 认证与安全 | PBKDF2-SHA256 &middot; HMAC-SHA256 &middot; Cloudflare Turnstile                     |
+| 存储后端   | LocalStorage &middot; Cloudflare D1 &middot; Redis &middot; Kvrocks &middot; Upstash |
+| 工程质量   | ESLint &middot; Prettier &middot; Jest &middot; Testing Library &middot; Husky       |
+| 运行与构建 | pnpm 10.12 &middot; Node.js 20（Docker/CI）/ 22（`.nvmrc`）&middot; next-pwa         |
+| 部署形态   | Cloudflare Pages (+ Workers) &middot; Docker &middot; Vercel                         |
 
-## 部署
+## 快速开始
+
+### 本地开发
+
+环境要求：**Node.js 20+**（`.nvmrc` 为 `v22.23.2`）与 **pnpm 10.12.4**（可通过 `corepack enable` 激活）。
+
+```bash
+git clone https://github.com/xiqiuqiu/KatelyaTVLocal.git
+cd KatelyaTVLocal
+
+pnpm install
+cp .env.example .env.local
+# 编辑 .env.local：配置 PASSWORD（多用户模式同时配置 AUTH_SIGNING_SECRET）
+# 编辑 config.json：添加你的 Apple CMS V10 视频源
+
+pnpm dev
+```
+
+访问 `http://localhost:3000`（在地址后追加 `?tv=1` 可直接体验电视模式）。
+
+### 常用命令
+
+```bash
+pnpm dev                # 生成运行时配置与 manifest 并启动开发服务器
+pnpm build              # Next.js 生产构建
+pnpm pages:build        # Cloudflare Pages 构建（@cloudflare/next-on-pages）
+pnpm typecheck          # TypeScript 类型检查（tsc --noEmit）
+pnpm lint:strict        # 零警告 ESLint 检查
+pnpm test:ci            # 串行执行 Jest 测试套件
+pnpm check:ci           # 顺序执行 gen:runtime + typecheck + lint:strict + test:ci
+pnpm format:check       # 检查 Prettier 代码格式
+```
+
+## 部署指南
 
 ### 部署方案对比
 
-| 方案             | 难度 | 多用户      | 数据可靠性 | 适用场景             |
-| ---------------- | ---- | ----------- | ---------- | -------------------- |
-| Docker（单容器） | 简单 | 否          | 中等       | 个人使用，最快速     |
-| Docker + Redis   | 中等 | 是          | 高         | 家庭/团队使用        |
-| Docker + Kvrocks | 中等 | 是          | 极高       | 生产环境，零数据丢失 |
-| Vercel           | 简单 | 否          | 低         | 快速试用，无需服务器 |
-| Cloudflare Pages | 高级 | 是（需 D1） | 高         | 技术爱好者           |
+| 方案                     | 难度 | 多用户 | 完整 D1 特性\* | 适用场景                      |
+| ------------------------ | ---- | ------ | -------------- | ----------------------------- |
+| Cloudflare Pages + D1    | 中等 | 是     | 是             | 推荐方案，功能最完整          |
+| Docker + Redis / Kvrocks | 中等 | 是     | 部分           | 自建服务器 / NAS / 家庭局域网 |
+| Docker（单容器）         | 简单 | 否     | 否             | 个人快速自托管                |
+| Vercel                   | 简单 | 否     | 否             | 无需服务器快速试用            |
+
+\* _完整 D1 特性包含：Cloudflare 源站优选、播放质量与调试日志看板、站点共享广告跳过时间窗、注册邀请/防滥用表与登录失败限流。_
 
 ---
 
-### Docker（推荐）
+### Cloudflare Pages + D1（推荐）
 
-#### 单容器部署
+1. Fork 或在 **Cloudflare 控制台 &rarr; Workers &amp; Pages &rarr; 创建 &rarr; Pages** 中连接本仓库。
+2. 配置构建参数：
+   - **构建命令：** `pnpm install && pnpm pages:build`
+   - **输出目录：** `.vercel/output/static`
+   - **Node.js 版本：** `20`（设置 `NODE_VERSION=20`）
+   - **兼容性标志：** `nodejs_compat`（参考 `wrangler.toml.example`）
+3. 创建 D1 数据库，在 Pages 项目中绑定为 `DB`，并初始化表结构：
+   - 基础建表：执行 [D1 初始化 SQL](docs/D1初始化.md)（或 [specs/notes/2026-01-01-d1-initialization.md](specs/notes/2026-01-01-d1-initialization.md)）。
+   - 增量迁移：按时间顺序执行 [`migrations/`](migrations/) 目录下的 SQL 文件（可通过 `wrangler d1 execute <db-name> --file=migrations/<file>.sql` 或 Cloudflare D1 控制台执行），详见 [D1 迁移指南](specs/notes/2026-05-09-d1-migration.md)。
+4. 配置环境变量（`NEXT_PUBLIC_STORAGE_TYPE=d1`、`USERNAME`、`PASSWORD`、`AUTH_SIGNING_SECRET`，以及可选的 `TMDB_READ_TOKEN`、Turnstile、AI 找片、源站优选等变量）并部署。
+
+#### 可选：部署源站巡检 Cron Worker
+
+如需定时触发 `/api/cron` 进行源站健康巡检，可部署 [`workers/source-ranking-cron/`](workers/source-ranking-cron/)：
 
 ```bash
-docker pull ghcr.io/katelya77/katelyatv:latest
-
-docker run -d \
-  --name katelyatv \
-  -p 3000:3000 \
-  --env PASSWORD=your_password \
-  --restart unless-stopped \
-  ghcr.io/katelya77/katelyatv:latest
+cp workers/source-ranking-cron/wrangler.toml.example workers/source-ranking-cron/wrangler.toml
+# 修改 CRON_TARGET_URL，并在 Pages 与 Worker 两端将 CRON_API_TOKEN 配置为 Secret
+pnpm cf:cron:dry-run
+pnpm cf:cron:deploy
 ```
 
-挂载自定义配置：
+---
+
+### Docker
+
+仓库内置多阶段 `Dockerfile`（Node 20 Alpine、`standalone` 输出、非 root 运行），并通过 GitHub Actions 构建 `linux/amd64` / `linux/arm64` 双架构镜像至 `ghcr.io/<owner>/katelyatv`。
+
+#### 本地构建并运行
 
 ```bash
+docker build --build-arg PLAYBACK_RELEASE_ID=$(git rev-parse --short HEAD) -t reelfind:local .
+
 docker run -d \
-  --name katelyatv \
+  --name reelfind \
   -p 3000:3000 \
   --env PASSWORD=your_password \
   -v /path/to/config.json:/app/config.json:ro \
   --restart unless-stopped \
-  ghcr.io/katelya77/katelyatv:latest
+  reelfind:local
 ```
 
-**Windows：** 使用 PowerShell。**访问地址：** `http://localhost:3000` 或 `http://your-server-ip:3000`。
+也可直接拉取你仓库 CI 发布的镜像（如 `ghcr.io/xiqiuqiu/katelyatv:latest`）。
 
 #### Docker Compose（Redis）
 
 ```yaml
-version: '3.8'
-
 services:
-  katelyatv:
-    image: ghcr.io/katelya77/katelyatv:latest
-    container_name: katelyatv
+  reelfind:
+    image: ghcr.io/xiqiuqiu/katelyatv:latest
+    container_name: reelfind
     ports:
       - '3000:3000'
     environment:
       - USERNAME=admin
       - PASSWORD=your_strong_password
+      - AUTH_SIGNING_SECRET=your_long_random_secret
       - NEXT_PUBLIC_STORAGE_TYPE=redis
-      - REDIS_URL=redis://katelyatv-redis:6379
+      - REDIS_URL=redis://reelfind-redis:6379
       - NEXT_PUBLIC_ENABLE_REGISTER=true
-      - AUTH_SIGNING_SECRET=your_random_secret
+    volumes:
+      - ./config.json:/app/config.json:ro
     depends_on:
-      katelyatv-redis:
+      reelfind-redis:
         condition: service_healthy
     restart: unless-stopped
 
-  katelyatv-redis:
+  reelfind-redis:
     image: redis:7-alpine
-    container_name: katelyatv-redis
+    container_name: reelfind-redis
     command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
-      - katelyatv-redis-data:/data
+      - reelfind-redis-data:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 10s
@@ -172,91 +223,26 @@ services:
     restart: unless-stopped
 
 volumes:
-  katelyatv-redis-data:
-```
-
-```bash
-# 启动
-docker compose up -d
-
-# 检查状态
-docker compose ps
-docker compose logs -f
+  reelfind-redis-data:
 ```
 
 #### Docker Compose（Kvrocks）
 
-适用于需要高数据可靠性的生产环境（基于 RocksDB 持久化存储）：
-
-```bash
-# 下载配置
-curl -O https://raw.githubusercontent.com/katelya77/KatelyaTV/main/docker-compose.kvrocks.yml
-
-# 配置环境变量
-cp .env.kvrocks.example .env
-# 编辑 .env：设置 KVROCKS_PASSWORD、PASSWORD、AUTH_SIGNING_SECRET
-
-# 启动
-docker compose -f docker-compose.kvrocks.yml up -d
-```
-
-本地构建版本见 `docker-compose.kvrocks.local.yml`。
-
-#### Docker 管理命令
-
-```bash
-docker ps                          # 状态查看
-docker logs katelyatv              # 日志查看
-docker restart katelyatv           # 重启
-docker stop katelyatv && docker rm katelyatv  # 停止并删除
-
-# 升级
-docker pull ghcr.io/katelya77/katelyatv:latest
-# 然后重新执行 docker run 命令
-
-# Compose 升级
-docker compose pull && docker compose up -d
-```
+如需基于 RocksDB 的高可靠持久化存储，可使用 [`docker-compose.kvrocks.local.yml`](docker-compose.kvrocks.local.yml)（本地构建）或 [`docker-compose.kvrocks.yml`](docker-compose.kvrocks.yml)，参考 `.env.kvrocks.example` 配置 `USERNAME`、`PASSWORD`、`AUTH_SIGNING_SECRET` 与 `KVROCKS_PASSWORD`。
 
 ---
 
 ### Vercel
 
-1. Fork 本仓库到 GitHub
-2. 在 Vercel 中导入 Fork 的仓库
-3. 添加环境变量：`PASSWORD` = 你的密码
-4. 部署
+1. Fork 本仓库并在 Vercel 中导入。
+2. 配置环境变量 `PASSWORD`。
+3. 部署即可。
 
-> Vercel 部署不支持多用户。数据存储在浏览器 localStorage 中。
+> Vercel 默认使用 `localstorage`（浏览器单用户本地存储）；如需多用户，可结合 Upstash Redis 等外部存储。
 
----
+## 视频源配置
 
-### Cloudflare Pages
-
-1. Fork 本仓库
-2. Cloudflare 控制台：Workers & Pages &rarr; 创建 &rarr; Pages &rarr; 连接 Git
-3. 构建设置：
-   - **构建命令：** `pnpm install && pnpm pages:build`
-   - **输出目录：** `.vercel/output/static`
-   - **Node.js 版本：** 18
-4. 添加环境变量：`PASSWORD`
-5. 添加兼容性标志：`nodejs_compat`
-
-**使用 D1（多用户）：**
-
-1. 在 Cloudflare 控制台创建 D1 数据库
-2. 执行 [D1 初始化 SQL](specs/notes/2026-01-01-d1-initialization.md)
-3. 在 Pages 项目设置中绑定为 `DB`
-4. 添加环境变量：`NEXT_PUBLIC_STORAGE_TYPE=d1`、`USERNAME`、`PASSWORD`、`AUTH_SIGNING_SECRET`
-5. 重新部署
-
-增量 D1 迁移详见 [D1 迁移指南](specs/notes/2026-05-09-d1-migration.md)。
-
----
-
-## 源配置
-
-KatelyaTV 使用标准 Apple CMS V10 API 格式。在项目根目录创建 `config.json`：
+ReelFind 使用标准 Apple CMS V10 JSON 接口。在项目根目录配置 `config.json`：
 
 ```json
 {
@@ -271,179 +257,177 @@ KatelyaTV 使用标准 Apple CMS V10 API 格式。在项目根目录创建 `conf
 }
 ```
 
-- `cache_time`：API 缓存时间（秒）
-- `api_site`：源定义
-  - `key`：唯一小写标识符
-  - `api`：VOD JSON API 根地址（Apple CMS V10 格式）
-  - `name`：显示名称
-  - `detail`：（可选）需要抓取 HTML 的源的详情页地址
+- `cache_time`：接口缓存时间（秒）。
+- `api_site.<key>`：
+  - `api`：Apple CMS V10 VOD JSON 接口根地址。
+  - `name`：显示名称。
+  - `detail`：（可选）需要抓包解析详情页时的 HTML 地址。
 
-推荐配置文件请参见上方部署章节的下载链接。
-
-**管理面板**（仅非 localstorage 模式）：可导入/导出配置、拖拽排序源、按源启用/禁用。修改直接持久化到数据库，无需重启。
-
-> **配置加载说明：** Docker 部署时（`DOCKER_ENV=true`），`config.json` 在运行时从文件系统读取。Vercel/Cloudflare Pages 部署时，配置通过 `scripts/convert-config.js` 在构建时编译为 `src/lib/runtime.ts`。非 localstorage 模式下，数据库中存储的管理配置会覆盖文件配置。
+> **配置加载规则：** Docker 模式（`DOCKER_ENV=true`）下每次从文件系统运行时读取 `config.json`；Vercel 与 Cloudflare Pages 在构建阶段通过 `scripts/convert-config.js` 将其编译为 `src/lib/runtime.ts`。非 `localstorage` 模式下，`/admin` 后台保存的源配置会持久化至数据库并覆盖文件配置，无需重启。
 
 ## 环境变量
 
+完整注释模板见 [`.env.example`](.env.example)。
+
 ### 核心配置
 
-| 变量                  | 描述                                                        | 默认值       |
-| --------------------- | ----------------------------------------------------------- | ------------ |
-| `PASSWORD`            | 站点访问密码（必填）                                        | （空）       |
-| `AUTH_SIGNING_SECRET` | 会话 Cookie 的 HMAC-SHA256 签名密钥（非 localstorage 必填） | （空）       |
-| `USERNAME`            | 管理员用户名（非 localstorage 模式）                        | （空）       |
-| `SITE_NAME`           | 站点显示名称                                                | `KatelyaTV`  |
-| `ANNOUNCEMENT`        | 站点公告横幅文字                                            | （免责声明） |
-| `DOCKER_ENV`          | Docker 中设为 `true`，在运行时读取 config.json              | （空）       |
+| 变量                  | 说明                                                       | 默认值       |
+| --------------------- | ---------------------------------------------------------- | ------------ |
+| `PASSWORD`            | 站点访问 / 站长密码（**必填**）                            | （空）       |
+| `AUTH_SIGNING_SECRET` | 会话 Cookie HMAC-SHA256 签名密钥（非 `localstorage` 必填） | （空）       |
+| `USERNAME`            | 站长用户名（非 `localstorage` 模式）                       | （空）       |
+| `SITE_NAME`           | 站点显示名称                                               | `ReelFind`   |
+| `ANNOUNCEMENT`        | 全站公告文案                                               | （免责声明） |
+| `DOCKER_ENV`          | Docker 中设为 `true` 以运行时读取 `config.json`            | （空）       |
 
 ### 存储配置
 
-| 变量                          | 描述                              | 可选值                                              | 默认值         |
-| ----------------------------- | --------------------------------- | --------------------------------------------------- | -------------- |
-| `NEXT_PUBLIC_STORAGE_TYPE`    | 存储后端                          | `localstorage`、`redis`、`kvrocks`、`d1`、`upstash` | `localstorage` |
-| `REDIS_URL`                   | Redis 连接地址                    | 连接 URL                                            | （空）         |
-| `KVROCKS_URL`                 | Kvrocks 连接地址                  | 连接 URL                                            | （空）         |
-| `KVROCKS_PASSWORD`            | Kvrocks 密码                      | 字符串                                              | （空）         |
-| `KVROCKS_DATABASE`            | Kvrocks 数据库编号                | `0`-`15`                                            | `0`            |
-| `UPSTASH_URL`                 | Upstash Redis URL                 | 连接 URL                                            | （空）         |
-| `UPSTASH_TOKEN`               | Upstash Redis Token               | Token 字符串                                        | （空）         |
-| `NEXT_PUBLIC_ENABLE_REGISTER` | 允许用户注册（仅非 localstorage） | `true` / `false`                                    | `false`        |
+| 变量                          | 说明                                | 可选值                                              | 默认值         |
+| ----------------------------- | ----------------------------------- | --------------------------------------------------- | -------------- |
+| `NEXT_PUBLIC_STORAGE_TYPE`    | 存储后端                            | `localstorage`、`d1`、`redis`、`kvrocks`、`upstash` | `localstorage` |
+| `REDIS_URL`                   | Redis 连接地址                      | 连接 URL                                            | （空）         |
+| `KVROCKS_URL`                 | Kvrocks 连接地址                    | 连接 URL                                            | （空）         |
+| `KVROCKS_PASSWORD`            | Kvrocks 密码                        | 字符串                                              | （空）         |
+| `KVROCKS_DATABASE`            | Kvrocks 数据库编号                  | `0`&ndash;`15`                                      | `0`            |
+| `UPSTASH_URL`                 | Upstash Redis REST URL              | URL                                                 | （空）         |
+| `UPSTASH_TOKEN`               | Upstash Redis REST Token            | Token                                               | （空）         |
+| `NEXT_PUBLIC_ENABLE_REGISTER` | 允许用户注册（仅非 `localstorage`） | `true` / `false`                                    | `false`        |
+
+### TMDB 元数据与筛选片库（可选）
+
+| 变量              | 说明                                                         | 默认值 |
+| ----------------- | ------------------------------------------------------------ | ------ |
+| `TMDB_READ_TOKEN` | TMDB v4 Read Access Token（推荐，走 `Authorization` 请求头） | （空） |
+| `TMDB_API_KEY`    | TMDB v3 API Key（未配置 `TMDB_READ_TOKEN` 时生效）           | （空） |
+
+> 留空时 `/api/tmdb/*` 返回 `503`，前端自动回退豆瓣数据与海报。国内网络建议同时设置构建期变量 `NEXT_PUBLIC_IMAGE_PROXY=/api/image-proxy?url=`。
 
 ### 搜索与代理
 
-| 变量                          | 描述                      | 默认值 |
+| 变量                          | 说明                      | 默认值 |
 | ----------------------------- | ------------------------- | ------ |
-| `NEXT_PUBLIC_SEARCH_MAX_PAGE` | 最大搜索页数              | `5`    |
+| `NEXT_PUBLIC_SEARCH_MAX_PAGE` | 每个源最大搜索拉取页数    | `5`    |
 | `NEXT_PUBLIC_IMAGE_PROXY`     | 浏览器端图片代理 URL 前缀 | （空） |
-| `NEXT_PUBLIC_DOUBAN_PROXY`    | 浏览器端豆瓣 API 代理 URL | （空） |
-| `NEXT_PUBLIC_SOURCE_PROBE`    | 浏览器端源站探测代理      | （空） |
+| `NEXT_PUBLIC_DOUBAN_PROXY`    | 浏览器端豆瓣接口代理前缀  | （空） |
+| `NEXT_PUBLIC_SOURCE_PROBE`    | 浏览器端源站探测代理前缀  | （空） |
 
-### Turnstile 与注册安全
+### 注册与登录安全
 
-| 变量                                   | 描述                          | 默认值                   |
-| -------------------------------------- | ----------------------------- | ------------------------ |
-| `NEXT_PUBLIC_TURNSTILE_SITE_KEY`       | Cloudflare Turnstile 站点密钥 | （空）                   |
-| `TURNSTILE_SECRET_KEY`                 | Cloudflare Turnstile 密钥     | （空）                   |
-| `REGISTER_TURNSTILE_REQUIRED`          | 注册时要求 Turnstile 验证     | `false`                  |
-| `NEXT_PUBLIC_REGISTER_INVITE_REQUIRED` | 注册需要邀请码                | `false`                  |
-| `REGISTER_INVITE_REQUIRED`             | 服务端邀请要求                | （空）                   |
-| `REGISTER_PASSWORD_MIN_LENGTH`         | 密码最小长度                  | `6`                      |
-| `REGISTER_IP_WINDOW_SECONDS`           | IP 速率限制时间窗口（秒）     | `3600`                   |
-| `REGISTER_IP_WINDOW_LIMIT`             | 每 IP 每窗口最大注册次数      | `3`                      |
-| `LOGIN_TURNSTILE_REQUIRED`             | 登录前要求 Turnstile 验证     | `false`                  |
-| `LOGIN_RATE_WINDOW_SECONDS`            | 登录失败限流时间窗口（秒）    | `900`                    |
-| `LOGIN_RATE_WINDOW_LIMIT`              | 每 IP + 用户名组合的失败上限  | `0`（关闭；D1 建议 `5`） |
+| 变量                                   | 说明                             | 默认值                   |
+| -------------------------------------- | -------------------------------- | ------------------------ |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY`       | Cloudflare Turnstile 站点密钥    | （空）                   |
+| `TURNSTILE_SECRET_KEY`                 | Cloudflare Turnstile 服务端密钥  | （空）                   |
+| `REGISTER_TURNSTILE_REQUIRED`          | 注册时强制 Turnstile 验证        | `true`                   |
+| `NEXT_PUBLIC_REGISTER_INVITE_REQUIRED` | 注册页显示邀请码输入框           | `false`                  |
+| `REGISTER_INVITE_REQUIRED`             | 服务端强制校验邀请码             | `true`                   |
+| `REGISTER_PASSWORD_MIN_LENGTH`         | 注册密码最小长度                 | `8`                      |
+| `REGISTER_IP_WINDOW_SECONDS`           | 注册 IP 限流时间窗口（秒）       | `3600`                   |
+| `REGISTER_IP_WINDOW_LIMIT`             | 每 IP 每窗口最大注册次数         | `3`                      |
+| `LOGIN_TURNSTILE_REQUIRED`             | 登录前强制 Turnstile 验证        | `false`                  |
+| `LOGIN_RATE_WINDOW_SECONDS`            | 登录失败限流窗口（秒）           | `900`                    |
+| `LOGIN_RATE_WINDOW_LIMIT`              | 每 IP + 用户名窗口内最大失败次数 | `0`（关闭；D1 建议 `5`） |
 
-启用非零 `LOGIN_RATE_WINDOW_LIMIT` 前，必须先将
-`migrations/2026-07-23_login_security_events.sql` 部署到 D1 绑定，确认表和
-索引已创建，再部署应用并开启限流。限流启用但 D1 不可用时，登录会以 HTTP 500
-失败关闭。
+> 启用非零 `LOGIN_RATE_WINDOW_LIMIT` 前，须先在 D1 执行 `migrations/2026-07-23_login_security_events.sql`。未绑定 D1 时启用登录限流会以 HTTP 500 失败关闭。
 
-### AI 找片助手
+### AI 找片助手（可选）
 
-| 变量                            | 描述                                    | 默认值                      |
+| 变量                            | 说明                                    | 默认值                      |
 | ------------------------------- | --------------------------------------- | --------------------------- |
 | `AI_FIND_ENABLED`               | 启用 AI 找片助手                        | `false`                     |
 | `AI_BASE_URL`                   | OpenAI 兼容 API 地址                    | `https://api.openai.com/v1` |
 | `AI_API_KEY`                    | 服务端 API Key                          | （空）                      |
 | `AI_MODEL`                      | 模型名称                                | （空）                      |
-| `AI_FIND_DEBUG`                 | 启用调试日志                            | `false`                     |
-| `AI_TEMPERATURE`                | 模型温度（0-2）                         | `0.2`                       |
-| `AI_REQUEST_TIMEOUT_MS`         | 请求超时时间                            | `20000`                     |
+| `AI_TEMPERATURE`                | 采样温度（`0`&ndash;`2`）               | `0.2`                       |
+| `AI_REQUEST_TIMEOUT_MS`         | 单次请求超时（毫秒）                    | `20000`                     |
 | `AI_MAX_TOKENS`                 | 最大返回 Token 数                       | `800`                       |
 | `AI_THINKING_MODE`              | 思考模式：`auto`、`enabled`、`disabled` | `auto`                      |
-| `AI_MAX_RESULTS`                | 最大候选搜索词                          | `5`                         |
-| `AI_DAILY_LIMIT_PER_USER`       | 每用户每日用量限制                      | `20`                        |
-| `AI_DAILY_LIMIT_PER_IP`         | 每 IP 每日用量限制                      | `60`                        |
-| `AI_DAILY_LIMIT_GLOBAL`         | 全局每日用量限制                        | （无限制）                  |
-| `AI_GROUP_DAILY_LIMIT_PER_USER` | 批量搜索每用户每日限制                  | `50`                        |
-| `AI_GROUP_DAILY_LIMIT_PER_IP`   | 批量搜索每 IP 每日限制                  | `120`                       |
-| `AI_GROUP_DAILY_LIMIT_GLOBAL`   | 批量搜索全局每日限制                    | （无限制）                  |
-| `AI_CACHE_TTL_SECONDS`          | 搜索缓存 TTL                            | `1800`                      |
+| `AI_MAX_RESULTS`                | 每次最多生成候选片名数                  | `5`                         |
+| `AI_MAX_TOOL_ROUNDS`            | 最大工具调用轮次（`0`&ndash;`8`）       | `4`                         |
+| `AI_WEB_SEARCH_ENABLED`         | 启用可选联网搜索工具                    | `false`                     |
+| `AI_WEB_SEARCH_PROVIDER`        | 联网搜索提供方标识                      | `none`                      |
+| `AI_WEB_SEARCH_ENDPOINT`        | 联网搜索接口地址                        | （空）                      |
+| `AI_WEB_SEARCH_API_KEY`         | 联网搜索 API Key                        | （空）                      |
+| `AI_DAILY_LIMIT_PER_USER`       | 每用户每日找片次数                      | `20`                        |
+| `AI_DAILY_LIMIT_PER_IP`         | 每 IP 每日找片次数                      | `60`                        |
+| `AI_DAILY_LIMIT_GLOBAL`         | 全站每日找片上限                        | `500`                       |
+| `AI_GROUP_DAILY_LIMIT_PER_USER` | 每用户每日候选分组搜索次数              | `100`                       |
+| `AI_GROUP_DAILY_LIMIT_PER_IP`   | 每 IP 每日候选分组搜索次数              | `300`                       |
+| `AI_GROUP_DAILY_LIMIT_GLOBAL`   | 全站每日候选分组搜索上限                | `2500`                      |
+| `AI_CACHE_TTL_SECONDS`          | AI 搜索缓存 TTL（秒）                   | `1800`                      |
+| `AI_FIND_DEBUG`                 | 输出服务端调试日志                      | `false`                     |
 
-### Cloudflare 源站评分
+### Cloudflare 源站优选与质量基线
 
-| 变量                                 | 描述                                      | 默认值  |
+| 变量                                 | 说明                                      | 默认值  |
 | ------------------------------------ | ----------------------------------------- | ------- |
-| `SOURCE_RANKING_ENABLED`             | 启用源站评分                              | `false` |
-| `NEXT_PUBLIC_SOURCE_RANKING_ENABLED` | 向前端公开评分状态                        | `false` |
-| `SOURCE_RANKING_FALLBACK_TO_LIVE`    | 降级到实时探测                            | `true`  |
-| `SOURCE_RANKING_CRON_ENABLED`        | 启用定时健康检查                          | `false` |
-| `SOURCE_RANKING_HAS_D1`              | 覆盖 D1 可用性（仅测试用）                | `false` |
-| `CRON_API_TOKEN`                     | 启用 cron 时 `/api/cron` 必需的认证 Token | （空）  |
+| `SOURCE_RANKING_ENABLED`             | 启用 D1 源站优选                          | `false` |
+| `NEXT_PUBLIC_SOURCE_RANKING_ENABLED` | 向前端暴露优选启用状态                    | `false` |
+| `SOURCE_RANKING_FALLBACK_TO_LIVE`    | D1 无数据时降级至实时探测                 | `true`  |
+| `SOURCE_RANKING_CRON_ENABLED`        | 启用 `/api/cron` 定时健康巡检             | `false` |
+| `SOURCE_RANKING_EXPERIMENT_ENABLED`  | 启用首源自动选择的 Cron 排名对照实验      | `false` |
+| `SOURCE_RANKING_PLAYBACK_ORIGIN`     | Cron CORS 探测使用的显式播放站点 Origin   | （空）  |
+| `CRON_API_TOKEN`                     | 开启 Cron 时 `/api/cron` 必需认证 Token   | （空）  |
+| `NEXT_PUBLIC_PLAYBACK_RELEASE_ID`    | 播放质量基线的版本/提交标识               | 自动    |
+| `NEXT_PUBLIC_PLAYBACK_DEPLOYMENT`    | 部署环境标识（`production`/`preview` 等） | 自动    |
 
-### 验证部署
+### 部署验证
 
-部署后，访问 `http://your-domain/api/server-config` 查看生效配置，或在 `/admin` 查看管理面板（非 localstorage 模式）。
+部署完成后可访问 `/api/server-config` 检查生效配置；非 `localstorage` 模式可登录管理员账号访问 `/admin`。
 
-## 管理面板
+## TVBox 与 OrionTV
 
-适用于非 localstorage 部署。设置 `USERNAME` 和 `PASSWORD` 以创建站长账户。站长可将其他用户提升为管理员。
+- **TVBox 接口：**
+  - `GET /api/tvbox?format=json` &mdash; TVBox JSON 配置
+  - `GET /api/tvbox?format=base64` &mdash; Base64 编码配置
+  - `GET /api/parse?url=<video_url>` &mdash; 视频地址解析
+  - 详情见 [TVBox 集成设计文档](specs/features/2026-05-01-tvbox-integration.md)
+- **OrionTV（Android TV）：** 在 [OrionTV](https://github.com/zimplexing/OrionTV) 中填写部署地址与密码即可使用，所有 API 路由默认支持 CORS。
 
-访问 `/admin` 可以：
+## 目录结构
 
-- 管理视频源（添加、编辑、删除、排序、启用/禁用）
-- 导入/导出源配置
-- 管理用户
-- 配置站点设置
-
-## TVBox 兼容性
-
-KatelyaTV 提供标准 TVBox JSON 配置端点：
-
-- `GET /api/tvbox?format=json` &mdash; JSON 格式
-- `GET /api/tvbox?format=base64` &mdash; Base64 编码格式
-- `GET /api/parse?url=<video_url>` &mdash; 视频 URL 解析
-
-详见 [TVBox 集成设计文档](specs/features/2026-05-01-tvbox-integration.md)。
-
-## Android TV（OrionTV）
-
-可在 Android TV 上配合 [OrionTV](https://github.com/zimplexing/OrionTV) 使用。在 OrionTV 中配置你的 KatelyaTV 部署地址和密码。所有 API 路由已启用 CORS 头。
-
-## 文档
-
-更多详细设计文档、说明和笔记见 [`specs/`](specs/) 目录：
-
-```
-specs/
-  features/    功能设计文档（按 yyyy-mm-dd 命名）
-  notes/       迁移指南、故障排查、安全审查
-  research/    架构设计与技术决策
+```text
+src/
+  app/            页面（/、/discover、/douban、/search、/play、/history、/settings、/admin、/login）
+                  与 API 路由（/api/*）
+  components/     通用 UI 基础组件、播放器界面、首页 Hero、AI 找片、电视导航、管理后台模块
+  lib/            播放会话与恢复状态机、HLS 广告过滤/跳过、线路测速与优选、播放进度、
+                  TMDB/豆瓣客户端、AI 找片、多后端存储适配（D1/Redis/Kvrocks/Upstash）
+migrations/       Cloudflare D1 增量 SQL 迁移脚本
+workers/          配套 Cloudflare Workers（source-ranking-cron）
+docs/             架构决策记录（ADR）、交互规范、接入指南与工程经验包
+specs/            功能设计文档、部署说明与安全审查记录
 ```
 
-核心文档：
+## 文档索引
 
-- [AI 找片助手](specs/features/2026-05-16-ai-find-assistant.md)
-- [Cloudflare 源站评分](specs/features/2026-05-09-cloudflare-source-ranking.md)
-- [TVBox 集成](specs/features/2026-05-01-tvbox-integration.md)
-- [D1 迁移指南](specs/notes/2026-05-09-d1-migration.md)
-- [D1 初始化 SQL](specs/notes/2026-01-01-d1-initialization.md)
-- [安全审查（2026-05-11）](specs/notes/2026-05-11-security-review.md)
-- [认证安全设计](specs/research/2026-05-11-auth-security-hardening-design.md)
-- [部署兼容性](specs/notes/2026-01-01-deployment-compatibility.md)
-- [Docker 故障排查](specs/notes/2025-09-03-docker-troubleshooting.md)
+- **领域与架构：** [GLOSSARY.md](GLOSSARY.md) &middot; [架构决策记录（`docs/adr/`）](docs/adr/) &middot; [质量验收规范（`REVIEW.md`）](REVIEW.md)
+- **核心功能与集成：**
+  - [TMDB 接入与 `/discover` 筛选片库](docs/integrations/tmdb.md)
+  - [电视模式播放交互规范](docs/specs/tv-playback-interaction.md)
+  - [播放页相关推荐规范](docs/specs/play-related-recommendation.md)
+  - [AI 找片助手](specs/features/2026-05-16-ai-find-assistant.md)
+  - [Cloudflare 源站优选](specs/features/2026-05-09-cloudflare-source-ranking.md)
+  - [TVBox 集成](specs/features/2026-05-01-tvbox-integration.md)
+- **运维与安全：**
+  - [D1 初始化 SQL](docs/D1初始化.md) &middot; [D1 迁移指南](specs/notes/2026-05-09-d1-migration.md)
+  - [安全审查记录](specs/notes/2026-05-11-security-review.md) &middot; [认证安全加固设计](specs/research/2026-05-11-auth-security-hardening-design.md)
+  - [部署兼容性说明](specs/notes/2026-01-01-deployment-compatibility.md) &middot; [Docker 故障排查](specs/notes/2025-09-03-docker-troubleshooting.md)
 
-## 安全
+## 安全与免责声明
 
-- **务必设置密码。** 未设置 `PASSWORD` 的实例将公开可访问。
-- 非 localstorage 模式下使用 `AUTH_SIGNING_SECRET` 进行会话签名。
-- 会话 Cookie 设置为 `httpOnly`，使用 HMAC-SHA256 签名。
-- 密码使用 PBKDF2-SHA256（100,000 次迭代）哈希存储。
-- 请保持实例私有，不要在公开场合分享 URL。
-
-本项目仅供学习和个人使用。用户需自行遵守当地法律法规。项目开发者不对用户的行为承担任何法律责任。
+- 请务必设置强密码 `PASSWORD`；非 `localstorage` 模式必须单独设置随机 `AUTH_SIGNING_SECRET`。
+- 请保持私人实例私密，勿在公开场合分享地址；开放注册时建议同时启用 Turnstile 与邀请码。
+- 本项目仅供学习与个人自用，用户需自行负责视频源配置并遵守当地法律法规。
+- _This product uses the TMDB API but is not endorsed or certified by TMDB._
 
 ## 许可证
 
-[MIT](LICENSE) &copy; 2025 KatelyaTV & Contributors
+[MIT](LICENSE)
 
 ## 致谢
 
-- [ts-nextjs-tailwind-starter](https://github.com/theodorusclarence/ts-nextjs-tailwind-starter) &mdash; 初始脚手架
-- [LibreTV](https://github.com/LibreSpark/LibreTV) &mdash; 灵感来源
 - [LunaTV (MoonTV)](https://github.com/MoonTechLab/LunaTV) &mdash; 原始项目与社区
-- [ArtPlayer](https://github.com/zhw2590582/ArtPlayer) &mdash; Web 视频播放器
-- [HLS.js](https://github.com/video-dev/hls.js) &mdash; 浏览器端 HLS 播放
-- 所有提供免费视频 API 的贡献者
+- [LibreTV](https://github.com/LibreSpark/LibreTV) &mdash; 灵感来源
+- [ts-nextjs-tailwind-starter](https://github.com/theodorusclarence/ts-nextjs-tailwind-starter) &mdash; 初始脚手架
+- [ArtPlayer](https://github.com/zhw2590582/ArtPlayer) 与 [HLS.js](https://github.com/video-dev/hls.js) &mdash; Web 视频播放引擎
+- [TMDB](https://www.themoviedb.org/) &mdash; 可选影视元数据与片库筛选接口

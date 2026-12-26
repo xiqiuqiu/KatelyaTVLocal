@@ -1,169 +1,220 @@
 <div align="center">
-  <img src="public/logo.png" alt="KatelyaTV Logo" width="128" />
+  <img src="public/logo.png" alt="ReelFind Logo" width="128" />
 
   <h1>ReelFind</h1>
-  <p><strong>Self-hosted streaming aggregator &mdash; cross-platform, multi-source search, play-and-go</strong></p>
-  <p>Built with <code>Next.js 14</code> &middot; <code>TypeScript</code> &middot; <code>Tailwind CSS</code> &middot; ArtPlayer + HLS.js</p>
-  <p>Continuation of MoonTV &middot; actively maintained</p>
+  <p><strong>Self-hosted multi-source streaming aggregator &amp; Web / TV player</strong></p>
+  <p>
+    Built with <code>Next.js 14</code> &middot; <code>TypeScript 4.9</code> &middot;
+    <code>Tailwind CSS 3</code> &middot; <code>ArtPlayer</code> + <code>HLS.js</code>
+  </p>
+  <p>Evolved from MoonTV / KatelyaTV &middot; Desktop, Mobile &amp; TV Remote-First</p>
 
   <p>
-    <a href="README_CN.md">中文</a> |
-    <a href="#deployment">Deploy</a> &middot;
+    <a href="README_CN.md">中文文档</a> |
     <a href="#features">Features</a> &middot;
-    <a href="#docker">Docker</a> &middot;
-    <a href="#environment-variables">Config</a>
+    <a href="#previews">Previews</a> &middot;
+    <a href="#quick-start">Quick Start</a> &middot;
+    <a href="#deployment">Deployment</a> &middot;
+    <a href="#environment-variables">Config</a> &middot;
+    <a href="#documentation">Docs</a>
   </p>
 </div>
 
-## Project Source
+## Overview
 
-This project evolved from MoonTV as a community continuation. Original authors and contributors are acknowledged. Goals: easier deployment, better UX, stable maintenance.
+ReelFind (`KatelyaTVLocal`) is a self-hosted video discovery and playback web application that aggregates user-configured Apple CMS V10 video sources into a unified viewing experience across desktop browsers, phones, tablets, and TV browsers.
 
-> **Notice:** Built-in video sources have been removed for long-term stability and compliance. Users configure their own source APIs. See the [config file format](#config-file) and recommended config links throughout this README.
+> **Notice:** No built-in video sources are bundled. Configure your own Apple CMS V10 source APIs in `config.json` or via the `/admin` panel.
 
 ## Features
 
-### Playback
+### Playback & Continuous Viewing
 
-- **Multi-source aggregated search** &mdash; query all configured sources at once
-- **AI Find Assistant** &mdash; optional OpenAI-compatible model turns natural-language descriptions into searchable titles (see [spec](specs/features/2026-05-16-ai-find-assistant.md))
-- **HD playback** &mdash; ArtPlayer + HLS.js, multi-format support
-- **Skip intro/outro** &mdash; auto-detect or manually set skip segments
-- **Resume playback** &mdash; cross-device progress sync (with non-localstorage backends)
-- **Responsive design** &mdash; mobile, tablet, desktop
+- **Unified HLS.js playback across platforms** &mdash; Powered by ArtPlayer + HLS.js on Desktop, Android, and **iOS/iPadOS 17.1+ via Apple `ManagedMediaSource` (MMS)**.
+  > **Apple compatibility note:** The legacy native HLS runtime has been retired ([ADR 0006](docs/adr/0006-apple-playback-unified-on-hlsjs-mms.md)). Devices on iOS/iPadOS 16 or earlier are unsupported, and AirPlay is unavailable because MMS requires `disableRemotePlayback = true`.
+- **Fast startup &amp; progressive probing** &mdash; Tiered early-return streaming search (`/api/search/tiered`) lets playback start on the first confirmed playable source batch while remaining candidates are probed in the background with media-URL deduplication.
+- **Next-episode prewarm** &mdash; L2a next-episode prewarming prepares upcoming episode manifests/segments ahead of time without competing with active buffering.
+- **Intent-safe stall recovery (`R0`&ndash;`R3`)** &mdash; Command-driven Playback Session with explicit **Playback Intent** ensures manual pause, scrubbing, or source switching is never hijacked. Transient stalls self-heal silently (`R1` in-place recovery &rarr; `R2` segment-scaled bad-point escape), while expectation-changing automatic source failover (`R3`) is disclosed with an undo bar and an in-player failure state when all candidates are exhausted ([ADR 0001](docs/adr/0001-command-driven-playback-session.md), [ADR 0007](docs/adr/0007-segment-scaled-escape-and-recovery-disclosure.md)).
+- **Crowd-sourced ad skip + HLS ad filtering** &mdash; Combines manifest-level HLS ad filtering with deployment-shared **Ad Skip Windows** (`/api/ad-skip-windows`) driven by user mark/undo confirmations and graduated trust tiers (observe &rarr; recoverable auto-skip with undo &rarr; silent auto-skip) ([ADR 0004](docs/adr/0004-crowd-sourced-recoverable-ad-skip.md)).
+- **Content-keyed watch progress** &mdash; Cross-device resume keyed by `(contentKey, episodeIndex)` with route preferences so switching sources keeps episode progress intact.
 
-### Data
+### Discovery, Search & AI Find
 
-- **Favorites** &mdash; cross-device sync
-- **Watch history** &mdash; automatic recording
-- **Multi-user** &mdash; independent per-user data
-- **Multiple storage backends** &mdash; LocalStorage, Redis, Kvrocks, D1, Upstash
+- **Home &amp; Douban catalog (`/`, `/douban`)** &mdash; Continue watching, favorites, hot movies/TV/variety rails, and category browsing.
+- **Optional TMDB enrichment &amp; `/discover` filter catalog** &mdash; When `TMDB_READ_TOKEN` or `TMDB_API_KEY` is configured, Home Hero displays 16:9 widescreen backdrops and metadata (`/api/tmdb/hero`), and `/discover` unlocks multi-facet filtering by media type, genres, release year/decade, rating, original language, and sort order with infinite scroll and automatic original-title fallback search ([TMDB integration guide](docs/integrations/tmdb.md)). Gracefully degrades when unconfigured.
+- **Aggregated search &amp; AI Find Assistant (`/search`)** &mdash; Multi-source aggregated search with category tabs, relevance ranking, and short-TTL caching. Optional OpenAI-compatible **AI Find Assistant** turns natural-language descriptions into candidate titles, runs grouped source searches, saves query history, and enforces per-user/IP/global daily quotas.
+- **Content-based Related Recommendations** &mdash; Play-page recommendations derived from Douban "also-liked" with genre-tag fallback ([ADR 0005](docs/adr/0005-content-based-related-recommendation.md)).
 
-### Security
+### Multi-Device UI & TV Mode
 
-- **Turnstile verification** &mdash; Cloudflare Turnstile anti-bot protection for registration
-- **Registration invite system** &mdash; admin-managed invite codes for controlled user registration
-- **Invite links** &mdash; admin invite copying produces `/login?inviteCode=YOUR_CODE`
-  links that prefill the registration invite field
-- **Secure sessions** &mdash; httpOnly cookies signed with HMAC-SHA256
-- **Password hashing** &mdash; PBKDF2-SHA256 with 100,000 iterations
+- **Light Cinema design system** &mdash; Shared design tokens, light/dark themes with View Transitions, and responsive layouts across Desktop, Mobile, and TV.
+- **First-class TV Mode (`?tv=1`)** &mdash; D-pad remote focus management, 10-foot typography, and automatic lazy-loading across `/`, `/search`, `/history`, `/play`, `/douban`, `/discover`, `/settings`, and `/admin` while sharing the exact same playback session engine as Web Mode ([ADR 0008](docs/adr/0008-tv-mode-as-playback-interaction-adapter.md)).
+- **PWA** &mdash; Installable on desktop and mobile browsers.
 
-### Quality of Life
+### Multi-User, Admin & Observability
 
-- **HLS ad filtering** &mdash; known ad segment patterns filtered from HLS streams
-- **Source ranking** &mdash; automated source health scoring and availability probing
-- **AI usage monitoring** &mdash; admin dashboard for tracking AI find assistant usage
+- **Dedicated `/settings` &amp; full-width `/admin`** &mdash; User settings (appearance, TV mode toggle, playback preferences, password change) are cleanly separated from the admin console.
+- **Six admin modules (`/admin`)** &mdash; Site Config, Video Sources (CRUD, drag-to-reorder, import/export, enable/disable), Users, Registration Invites (with copyable `/login?inviteCode=...` links), AI Usage, and Playback Quality &amp; Debug (startup/QoE dashboards, per-attempt diagnostics, on-demand debug logs, and Cron ranking A/B experiments).
+- **Cloudflare Source Ranking &amp; Cron Worker** &mdash; Optional D1-backed source health scoring, live playback feedback (`/api/source-feedback`, `/api/source-preference`), and a companion Cron Worker (`workers/source-ranking-cron/`).
+- **Multiple storage backends** &mdash; `localstorage` (single-user), `d1` (Cloudflare D1), `redis`, `kvrocks`, and `upstash`.
 
-### Deployment & Integration
+### Security & Ecosystem
 
-- **Docker** &mdash; one-command deployment, multi-arch images
-- **Multi-platform** &mdash; Vercel, Cloudflare Pages, traditional servers
-- **PWA** &mdash; installable as desktop/mobile app
-- **TVBox compatible** &mdash; standard JSON config endpoint (see [spec](specs/features/2026-05-01-tvbox-integration.md))
-- **OrionTV** &mdash; Android TV backend support
-- **Dark mode** &mdash; light/dark theme toggle
-- **Admin panel** &mdash; source management, user management, site config
+- **Auth &amp; abuse protection** &mdash; PBKDF2-SHA256 password hashing (100,000 iterations), HMAC-SHA256 `httpOnly` session cookies, Cloudflare Turnstile on registration and optional login, invite-code registration gating, IP registration rate limits, and D1-backed failed-login throttling.
+- **TVBox &amp; OrionTV compatibility** &mdash; Standard TVBox JSON/Base64 config endpoints (`/api/tvbox`, `/api/parse`) and CORS-enabled APIs for [OrionTV](https://github.com/zimplexing/OrionTV) on Android TV.
 
-## Screenshots
+## Previews
+
+> Design previews (`Light Cinema` system) using demo titles.
 
 <div align="center">
-  <img src="ui/UI_1.0_web.png" alt="Web UI" width="800" />
-  <p><em>Web Interface</em></p>
+  <img src="ui/light-cinema-2026-10-19/desktop.png" alt="Desktop UI Preview" width="840" />
+  <p><em>Desktop Web</em></p>
 
-  <img src="ui/UI_1.0_APP.png" alt="App UI" width="800" />
-  <p><em>Mobile App Interface</em></p>
+  <img src="ui/light-cinema-2026-10-19/mobile.png" alt="Mobile UI Preview" width="840" />
+  <p><em>Mobile Web</em></p>
 
-  <img src="ui/UI_state_design.png" alt="State Design" width="800" />
-  <p><em>State Design</em></p>
+  <img src="ui/light-cinema-2026-10-19/tv.png" alt="TV Mode UI Preview" width="840" />
+  <p><em>TV Mode (Remote Control)</em></p>
 </div>
 
 ## Tech Stack
 
-| Category   | Dependencies                                               |
-| ---------- | ---------------------------------------------------------- |
-| Framework  | Next.js 14 &middot; App Router                             |
-| UI & Style | Tailwind CSS 3 &middot; Framer Motion &middot; Headless UI |
-| Language   | TypeScript 4.9                                             |
-| Player     | ArtPlayer &middot; HLS.js                                  |
-| State      | React Hooks &middot; Context API                           |
-| Validation | Zod                                                        |
-| Auth       | PBKDF2-SHA256 &middot; HMAC-SHA256 &middot; Turnstile      |
-| Quality    | ESLint &middot; Prettier &middot; Jest &middot; Husky      |
-| PWA        | next-pwa                                                   |
-| Deploy     | Docker &middot; Vercel &middot; Cloudflare Pages           |
+| Category            | Technologies                                                                         |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| Framework           | Next.js 14 (App Router) &middot; React 18 &middot; TypeScript 4.9                    |
+| UI &amp; Style      | Tailwind CSS 3 &middot; Framer Motion &middot; Headless UI &middot; dnd-kit          |
+| Player              | ArtPlayer 5 &middot; HLS.js 1.6 (Desktop / Android / iOS 17.1+ MMS)                  |
+| Validation          | Zod                                                                                  |
+| Auth                | PBKDF2-SHA256 &middot; HMAC-SHA256 &middot; Cloudflare Turnstile                     |
+| Storage             | LocalStorage &middot; Cloudflare D1 &middot; Redis &middot; Kvrocks &middot; Upstash |
+| Quality             | ESLint &middot; Prettier &middot; Jest &middot; Testing Library &middot; Husky       |
+| Runtime &amp; Build | pnpm 10.12 &middot; Node.js 20 (Docker/CI) / 22 (`.nvmrc`) &middot; next-pwa         |
+| Deploy              | Cloudflare Pages (+ Workers) &middot; Docker &middot; Vercel                         |
+
+## Quick Start
+
+### Local Development
+
+Prerequisites: **Node.js 20+** (`.nvmrc` pins `v22.23.2`) and **pnpm 10.12.4** (`corepack enable`).
+
+```bash
+git clone https://github.com/xiqiuqiu/KatelyaTVLocal.git
+cd KatelyaTVLocal
+
+pnpm install
+cp .env.example .env.local
+# Edit .env.local: set PASSWORD (and AUTH_SIGNING_SECRET for multi-user modes)
+# Edit config.json: add your Apple CMS V10 video sources
+
+pnpm dev
+```
+
+Open `http://localhost:3000` (or append `?tv=1` to preview TV Mode).
+
+### Useful Scripts
+
+```bash
+pnpm dev                # Generate runtime/manifest and start Next.js dev server
+pnpm build              # Production Next.js build
+pnpm pages:build        # Build for Cloudflare Pages (@cloudflare/next-on-pages)
+pnpm typecheck          # TypeScript check (tsc --noEmit)
+pnpm lint:strict        # ESLint with --max-warnings=0
+pnpm test:ci            # Run Jest suite serially
+pnpm check:ci           # gen:runtime + typecheck + lint:strict + test:ci
+pnpm format:check       # Check Prettier formatting
+```
 
 ## Deployment
 
-### Deployment Comparison
+### Platform Comparison
 
-| Method           | Difficulty | Multi-User | Data Reliability | Best For                        |
-| ---------------- | ---------- | ---------- | ---------------- | ------------------------------- |
-| Docker (single)  | Easy       | No         | Medium           | Personal, quickest              |
-| Docker + Redis   | Medium     | Yes        | High             | Home/team                       |
-| Docker + Kvrocks | Medium     | Yes        | Very High        | Production, zero data loss risk |
-| Vercel           | Easy       | No         | Low              | Quick trial, no server          |
-| Cloudflare Pages | Advanced   | Yes (D1)   | High             | Tech enthusiasts                |
+| Platform               | Difficulty | Multi-User | Full D1 Features\* | Best For                             |
+| ---------------------- | ---------- | ---------- | ------------------ | ------------------------------------ |
+| Cloudflare Pages + D1  | Medium     | Yes        | Yes                | Recommended full-featured deployment |
+| Docker + Redis/Kvrocks | Medium     | Yes        | Partial            | Self-hosted server / NAS / home lab  |
+| Docker (single)        | Easy       | No         | No                 | Personal quick self-hosting          |
+| Vercel                 | Easy       | No         | No                 | Quick trial without a server         |
+
+\* _Full D1 features include Cloudflare Source Ranking, Playback Quality & Debug analytics, shared Ad Skip Windows, registration invite/abuse tables, and failed-login rate limiting._
 
 ---
 
-### Docker (recommended)
+### Cloudflare Pages + D1 (Recommended)
 
-#### Single container
+1. Fork or connect this repository in **Cloudflare Dashboard &rarr; Workers &amp; Pages &rarr; Create &rarr; Pages**.
+2. Configure build settings:
+   - **Build command:** `pnpm install && pnpm pages:build`
+   - **Output directory:** `.vercel/output/static`
+   - **Node.js version:** `20` (set `NODE_VERSION=20`)
+   - **Compatibility flag:** `nodejs_compat` (see `wrangler.toml.example`)
+3. Create a D1 database, bind it to the Pages project as `DB`, and initialize the schema:
+   - Base tables: run the SQL in [D1 Initialization](docs/D1初始化.md) (or [specs/notes/2026-01-01-d1-initialization.md](specs/notes/2026-01-01-d1-initialization.md)).
+   - Incremental migrations: apply the SQL files in [`migrations/`](migrations/) in chronological order (e.g. via `wrangler d1 execute <db-name> --file=migrations/<file>.sql` or Cloudflare D1 Console). See [D1 Migration Guide](specs/notes/2026-05-09-d1-migration.md).
+4. Configure environment variables (`NEXT_PUBLIC_STORAGE_TYPE=d1`, `USERNAME`, `PASSWORD`, `AUTH_SIGNING_SECRET`, plus optional `TMDB_READ_TOKEN`, Turnstile, AI Find, and Source Ranking variables) and deploy.
+
+#### Optional: Source Ranking Cron Worker
+
+To run scheduled source health checks against `/api/cron`, configure and deploy the companion worker in [`workers/source-ranking-cron/`](workers/source-ranking-cron/):
 
 ```bash
-docker pull ghcr.io/katelya77/katelyatv:latest
-
-docker run -d \
-  --name katelyatv \
-  -p 3000:3000 \
-  --env PASSWORD=your_password \
-  --restart unless-stopped \
-  ghcr.io/katelya77/katelyatv:latest
+cp workers/source-ranking-cron/wrangler.toml.example workers/source-ranking-cron/wrangler.toml
+# Edit CRON_TARGET_URL, set CRON_API_TOKEN as a secret on both Pages and the Worker
+pnpm cf:cron:dry-run
+pnpm cf:cron:deploy
 ```
 
-With custom config:
+---
+
+### Docker
+
+The repository includes a multi-stage `Dockerfile` (Node 20 Alpine, `standalone` output, non-root user) and GitHub Actions workflows that build multi-arch (`linux/amd64`, `linux/arm64`) images to `ghcr.io/<owner>/katelyatv`.
+
+#### Build & run locally
 
 ```bash
+docker build --build-arg PLAYBACK_RELEASE_ID=$(git rev-parse --short HEAD) -t reelfind:local .
+
 docker run -d \
-  --name katelyatv \
+  --name reelfind \
   -p 3000:3000 \
   --env PASSWORD=your_password \
   -v /path/to/config.json:/app/config.json:ro \
   --restart unless-stopped \
-  ghcr.io/katelya77/katelyatv:latest
+  reelfind:local
 ```
 
-**Windows:** use PowerShell. **Access:** `http://localhost:3000` or `http://your-server-ip:3000`.
+Or pull a prebuilt image published by your repository workflow (`ghcr.io/xiqiuqiu/katelyatv:latest`).
 
 #### Docker Compose (Redis)
 
 ```yaml
-version: '3.8'
-
 services:
-  katelyatv:
-    image: ghcr.io/katelya77/katelyatv:latest
-    container_name: katelyatv
+  reelfind:
+    image: ghcr.io/xiqiuqiu/katelyatv:latest
+    container_name: reelfind
     ports:
       - '3000:3000'
     environment:
       - USERNAME=admin
       - PASSWORD=your_strong_password
+      - AUTH_SIGNING_SECRET=your_long_random_secret
       - NEXT_PUBLIC_STORAGE_TYPE=redis
-      - REDIS_URL=redis://katelyatv-redis:6379
+      - REDIS_URL=redis://reelfind-redis:6379
       - NEXT_PUBLIC_ENABLE_REGISTER=true
-      - AUTH_SIGNING_SECRET=your_random_secret
+    volumes:
+      - ./config.json:/app/config.json:ro
     depends_on:
-      katelyatv-redis:
+      reelfind-redis:
         condition: service_healthy
     restart: unless-stopped
 
-  katelyatv-redis:
+  reelfind-redis:
     image: redis:7-alpine
-    container_name: katelyatv-redis
+    container_name: reelfind-redis
     command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
-      - katelyatv-redis-data:/data
+      - reelfind-redis-data:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 10s
@@ -172,91 +223,26 @@ services:
     restart: unless-stopped
 
 volumes:
-  katelyatv-redis-data:
-```
-
-```bash
-# Start
-docker compose up -d
-
-# Check
-docker compose ps
-docker compose logs -f
+  reelfind-redis-data:
 ```
 
 #### Docker Compose (Kvrocks)
 
-For production environments requiring high data reliability (RocksDB-based persistent storage):
-
-```bash
-# Download config
-curl -O https://raw.githubusercontent.com/katelya77/KatelyaTV/main/docker-compose.kvrocks.yml
-
-# Configure env
-cp .env.kvrocks.example .env
-# Edit .env: set KVROCKS_PASSWORD, PASSWORD, AUTH_SIGNING_SECRET
-
-# Start
-docker compose -f docker-compose.kvrocks.yml up -d
-```
-
-See `docker-compose.kvrocks.local.yml` for local build variant.
-
-#### Docker management commands
-
-```bash
-docker ps                          # status
-docker logs katelyatv              # logs
-docker restart katelyatv           # restart
-docker stop katelyatv && docker rm katelyatv  # stop & remove
-
-# Upgrade
-docker pull ghcr.io/katelya77/katelyatv:latest
-# then re-run the docker run command
-
-# Compose upgrade
-docker compose pull && docker compose up -d
-```
+For RocksDB-backed persistent storage, use [`docker-compose.kvrocks.local.yml`](docker-compose.kvrocks.local.yml) (local build) or [`docker-compose.kvrocks.yml`](docker-compose.kvrocks.yml) together with `.env.kvrocks.example` (be sure to configure `USERNAME`, `PASSWORD`, `AUTH_SIGNING_SECRET`, and `KVROCKS_PASSWORD`).
 
 ---
 
 ### Vercel
 
-1. Fork the repo on GitHub
-2. In Vercel, import the forked repo
-3. Add env var: `PASSWORD` = your password
-4. Deploy
+1. Fork this repository and import it into Vercel.
+2. Add the environment variable `PASSWORD`.
+3. Deploy.
 
-> Vercel deployment does not support multi-user. Data is stored in browser localStorage.
-
----
-
-### Cloudflare Pages
-
-1. Fork the repo
-2. In Cloudflare Dashboard: Workers & Pages &rarr; Create &rarr; Pages &rarr; Connect to Git
-3. Build settings:
-   - **Build command:** `pnpm install && pnpm pages:build`
-   - **Output directory:** `.vercel/output/static`
-   - **Node.js:** 18
-4. Add env var: `PASSWORD`
-5. Add compatibility flag: `nodejs_compat`
-
-**With D1 (multi-user):**
-
-1. Create a D1 database in Cloudflare Dashboard
-2. Run the initialization SQL from [D1 init](specs/notes/2026-01-01-d1-initialization.md)
-3. Bind as `DB` in Pages project settings
-4. Add env vars: `NEXT_PUBLIC_STORAGE_TYPE=d1`, `USERNAME`, `PASSWORD`, `AUTH_SIGNING_SECRET`
-5. Redeploy
-
-For incremental D1 migrations, see [D1 migration guide](specs/notes/2026-05-09-d1-migration.md).
-
----
+> Vercel deployments default to `localstorage` (single-user browser storage) unless paired with an external backend such as Upstash Redis.
 
 ## Source Configuration
 
-KatelyaTV uses standard Apple CMS V10 API format. Create a `config.json` at the project root:
+ReelFind uses standard Apple CMS V10 JSON APIs. Configure `config.json` at the project root:
 
 ```json
 {
@@ -271,179 +257,177 @@ KatelyaTV uses standard Apple CMS V10 API format. Create a `config.json` at the 
 }
 ```
 
-- `cache_time`: API cache duration in seconds
-- `api_site`: source definitions
-  - `key`: unique lowercase identifier
-  - `api`: VOD JSON API root URL (Apple CMS V10 format)
-  - `name`: display name
-  - `detail`: (optional) HTML detail page URL for sources that need scraping
+- `cache_time`: API cache TTL in seconds.
+- `api_site.<key>`:
+  - `api`: Apple CMS V10 VOD JSON API base URL.
+  - `name`: Display name.
+  - `detail`: _(optional)_ HTML detail page URL for sources requiring detail scraping.
 
-For recommended config files, see the download links in the deployment sections above.
-
-**Admin panel** (non-localstorage modes only): import/export configs, drag-to-reorder sources, enable/disable per source. Changes persist in the database without restart.
-
-> **Note on config loading:** In Docker deployments (`DOCKER_ENV=true`), `config.json` is read from the filesystem at runtime. In Vercel/Cloudflare Pages deployments, the config is compiled into `src/lib/runtime.ts` at build time via `scripts/convert-config.js`. In non-localstorage modes, database-stored admin config overrides the file-based config.
+> **Config loading behavior:** With `DOCKER_ENV=true`, `config.json` is loaded from disk at runtime. On Vercel and Cloudflare Pages, `scripts/convert-config.js` compiles `config.json` into `src/lib/runtime.ts` during build. In non-`localstorage` modes, source settings saved in `/admin` persist in the database and override file-based config without restart.
 
 ## Environment Variables
 
+See [`.env.example`](.env.example) for an annotated template.
+
 ### Core
 
-| Variable              | Description                                                                   | Default           |
-| --------------------- | ----------------------------------------------------------------------------- | ----------------- |
-| `PASSWORD`            | Site access password (required)                                               | (empty)           |
-| `AUTH_SIGNING_SECRET` | HMAC-SHA256 secret for session cookie signing (required for non-localstorage) | (empty)           |
-| `USERNAME`            | Admin username (non-localstorage modes)                                       | (empty)           |
-| `SITE_NAME`           | Site display name                                                             | `KatelyaTV`       |
-| `ANNOUNCEMENT`        | Site-wide announcement banner text                                            | (disclaimer text) |
-| `DOCKER_ENV`          | Set to `true` in Docker to read config.json at runtime                        | (empty)           |
+| Variable              | Description                                                                  | Default        |
+| --------------------- | ---------------------------------------------------------------------------- | -------------- |
+| `PASSWORD`            | Site access / owner password (**required**)                                  | _(empty)_      |
+| `AUTH_SIGNING_SECRET` | HMAC-SHA256 secret for session cookies (**required** for non-`localstorage`) | _(empty)_      |
+| `USERNAME`            | Owner username (non-`localstorage` modes)                                    | _(empty)_      |
+| `SITE_NAME`           | Site display name                                                            | `ReelFind`     |
+| `ANNOUNCEMENT`        | Site-wide announcement banner text                                           | _(disclaimer)_ |
+| `DOCKER_ENV`          | Set to `true` in Docker to read `config.json` at runtime                     | _(empty)_      |
 
 ### Storage
 
-| Variable                      | Description                                     | Values                                              | Default        |
-| ----------------------------- | ----------------------------------------------- | --------------------------------------------------- | -------------- |
-| `NEXT_PUBLIC_STORAGE_TYPE`    | Storage backend                                 | `localstorage`, `redis`, `kvrocks`, `d1`, `upstash` | `localstorage` |
-| `REDIS_URL`                   | Redis connection URL                            | connection URL                                      | (empty)        |
-| `KVROCKS_URL`                 | Kvrocks connection URL                          | connection URL                                      | (empty)        |
-| `KVROCKS_PASSWORD`            | Kvrocks password                                | string                                              | (empty)        |
-| `KVROCKS_DATABASE`            | Kvrocks database number                         | `0`-`15`                                            | `0`            |
-| `UPSTASH_URL`                 | Upstash Redis URL                               | connection URL                                      | (empty)        |
-| `UPSTASH_TOKEN`               | Upstash Redis token                             | token string                                        | (empty)        |
-| `NEXT_PUBLIC_ENABLE_REGISTER` | Allow user registration (non-localstorage only) | `true` / `false`                                    | `false`        |
+| Variable                      | Description                                       | Values                                              | Default        |
+| ----------------------------- | ------------------------------------------------- | --------------------------------------------------- | -------------- |
+| `NEXT_PUBLIC_STORAGE_TYPE`    | Storage backend                                   | `localstorage`, `d1`, `redis`, `kvrocks`, `upstash` | `localstorage` |
+| `REDIS_URL`                   | Redis connection URL                              | connection URL                                      | _(empty)_      |
+| `KVROCKS_URL`                 | Kvrocks connection URL                            | connection URL                                      | _(empty)_      |
+| `KVROCKS_PASSWORD`            | Kvrocks password                                  | string                                              | _(empty)_      |
+| `KVROCKS_DATABASE`            | Kvrocks database index                            | `0`&ndash;`15`                                      | `0`            |
+| `UPSTASH_URL`                 | Upstash Redis REST URL                            | URL                                                 | _(empty)_      |
+| `UPSTASH_TOKEN`               | Upstash Redis REST token                          | token                                               | _(empty)_      |
+| `NEXT_PUBLIC_ENABLE_REGISTER` | Allow user registration (non-`localstorage` only) | `true` / `false`                                    | `false`        |
+
+### TMDB Metadata & Discover (Optional)
+
+| Variable          | Description                                                     | Default   |
+| ----------------- | --------------------------------------------------------------- | --------- |
+| `TMDB_READ_TOKEN` | TMDB v4 Read Access Token (preferred; sent via `Authorization`) | _(empty)_ |
+| `TMDB_API_KEY`    | TMDB v3 API Key (used if `TMDB_READ_TOKEN` is unset)            | _(empty)_ |
+
+> Leave both empty to run without TMDB; `/api/tmdb/*` returns `503` and the UI automatically falls back to Douban metadata/posters. For reliable TMDB image loading on restricted networks, set `NEXT_PUBLIC_IMAGE_PROXY=/api/image-proxy?url=`.
 
 ### Search & Proxies
 
-| Variable                      | Description                              | Default |
-| ----------------------------- | ---------------------------------------- | ------- |
-| `NEXT_PUBLIC_SEARCH_MAX_PAGE` | Max search pages to fetch                | `5`     |
-| `NEXT_PUBLIC_IMAGE_PROXY`     | Browser-side image proxy URL prefix      | (empty) |
-| `NEXT_PUBLIC_DOUBAN_PROXY`    | Browser-side Douban API proxy URL prefix | (empty) |
-| `NEXT_PUBLIC_SOURCE_PROBE`    | Browser-side source probe proxy          | (empty) |
+| Variable                      | Description                            | Default   |
+| ----------------------------- | -------------------------------------- | --------- |
+| `NEXT_PUBLIC_SEARCH_MAX_PAGE` | Max search pages fetched per source    | `5`       |
+| `NEXT_PUBLIC_IMAGE_PROXY`     | Browser-side image proxy prefix        | _(empty)_ |
+| `NEXT_PUBLIC_DOUBAN_PROXY`    | Browser-side Douban API proxy prefix   | _(empty)_ |
+| `NEXT_PUBLIC_SOURCE_PROBE`    | Browser-side source probe proxy prefix | _(empty)_ |
 
-### Turnstile & Registration Security
+### Registration & Login Security
 
-| Variable                               | Description                          | Default                  |
-| -------------------------------------- | ------------------------------------ | ------------------------ |
-| `NEXT_PUBLIC_TURNSTILE_SITE_KEY`       | Cloudflare Turnstile site key        | (empty)                  |
-| `TURNSTILE_SECRET_KEY`                 | Cloudflare Turnstile secret key      | (empty)                  |
-| `REGISTER_TURNSTILE_REQUIRED`          | Require Turnstile on registration    | `false`                  |
-| `NEXT_PUBLIC_REGISTER_INVITE_REQUIRED` | Require invite code for registration | `false`                  |
-| `REGISTER_INVITE_REQUIRED`             | Server-side invite requirement       | (empty)                  |
-| `REGISTER_PASSWORD_MIN_LENGTH`         | Minimum password length              | `6`                      |
-| `REGISTER_IP_WINDOW_SECONDS`           | IP rate-limit window (seconds)       | `3600`                   |
-| `REGISTER_IP_WINDOW_LIMIT`             | Max registrations per IP per window  | `3`                      |
-| `LOGIN_TURNSTILE_REQUIRED`             | Require Turnstile before login       | `false`                  |
-| `LOGIN_RATE_WINDOW_SECONDS`            | Failed-login rate-limit window       | `900`                    |
-| `LOGIN_RATE_WINDOW_LIMIT`              | Failed-login limit per IP + username | `0` (off; use `5` on D1) |
+| Variable                               | Description                           | Default              |
+| -------------------------------------- | ------------------------------------- | -------------------- |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY`       | Cloudflare Turnstile site key         | _(empty)_            |
+| `TURNSTILE_SECRET_KEY`                 | Cloudflare Turnstile secret key       | _(empty)_            |
+| `REGISTER_TURNSTILE_REQUIRED`          | Require Turnstile on registration     | `true`               |
+| `NEXT_PUBLIC_REGISTER_INVITE_REQUIRED` | Show invite code input on register UI | `false`              |
+| `REGISTER_INVITE_REQUIRED`             | Enforce invite code server-side       | `true`               |
+| `REGISTER_PASSWORD_MIN_LENGTH`         | Minimum password length               | `8`                  |
+| `REGISTER_IP_WINDOW_SECONDS`           | Registration IP rate window (seconds) | `3600`               |
+| `REGISTER_IP_WINDOW_LIMIT`             | Max registrations per IP per window   | `3`                  |
+| `LOGIN_TURNSTILE_REQUIRED`             | Require Turnstile before login        | `false`              |
+| `LOGIN_RATE_WINDOW_SECONDS`            | Failed-login rate window (seconds)    | `900`                |
+| `LOGIN_RATE_WINDOW_LIMIT`              | Max failed logins per IP + username   | `0` (off; `5` on D1) |
 
-Before setting a nonzero `LOGIN_RATE_WINDOW_LIMIT`, deploy
-`migrations/2026-07-23_login_security_events.sql` to the D1 binding, confirm
-the table and index exist, then deploy the application and enable the limit.
-Login throttling fails closed with HTTP 500 when enabled without D1.
+> Before setting a nonzero `LOGIN_RATE_WINDOW_LIMIT`, apply `migrations/2026-07-23_login_security_events.sql` to D1. Login throttling fails closed (`500`) if enabled without D1.
 
-### AI Find Assistant
+### AI Find Assistant (Optional)
 
-| Variable                        | Description                                  | Default                     |
-| ------------------------------- | -------------------------------------------- | --------------------------- |
-| `AI_FIND_ENABLED`               | Enable AI find assistant                     | `false`                     |
-| `AI_BASE_URL`                   | OpenAI-compatible API base URL               | `https://api.openai.com/v1` |
-| `AI_API_KEY`                    | Server-side API key                          | (empty)                     |
-| `AI_MODEL`                      | Model name                                   | (empty)                     |
-| `AI_FIND_DEBUG`                 | Enable debug logging                         | `false`                     |
-| `AI_TEMPERATURE`                | Model temperature (0-2)                      | `0.2`                       |
-| `AI_REQUEST_TIMEOUT_MS`         | Request timeout                              | `20000`                     |
-| `AI_MAX_TOKENS`                 | Max response tokens                          | `800`                       |
-| `AI_THINKING_MODE`              | Thinking mode: `auto`, `enabled`, `disabled` | `auto`                      |
-| `AI_MAX_RESULTS`                | Max candidate queries                        | `5`                         |
-| `AI_DAILY_LIMIT_PER_USER`       | Daily usage limit per user                   | `20`                        |
-| `AI_DAILY_LIMIT_PER_IP`         | Daily usage limit per IP                     | `60`                        |
-| `AI_DAILY_LIMIT_GLOBAL`         | Global daily usage limit                     | (unlimited)                 |
-| `AI_GROUP_DAILY_LIMIT_PER_USER` | Group search daily limit per user            | `50`                        |
-| `AI_GROUP_DAILY_LIMIT_PER_IP`   | Group search daily limit per IP              | `120`                       |
-| `AI_GROUP_DAILY_LIMIT_GLOBAL`   | Group search global daily limit              | (unlimited)                 |
-| `AI_CACHE_TTL_SECONDS`          | Search cache TTL                             | `1800`                      |
+| Variable                        | Description                              | Default                     |
+| ------------------------------- | ---------------------------------------- | --------------------------- |
+| `AI_FIND_ENABLED`               | Enable AI Find Assistant                 | `false`                     |
+| `AI_BASE_URL`                   | OpenAI-compatible API base URL           | `https://api.openai.com/v1` |
+| `AI_API_KEY`                    | Server-side API key                      | _(empty)_                   |
+| `AI_MODEL`                      | Model identifier                         | _(empty)_                   |
+| `AI_TEMPERATURE`                | Sampling temperature (`0`&ndash;`2`)     | `0.2`                       |
+| `AI_REQUEST_TIMEOUT_MS`         | Request timeout in ms                    | `20000`                     |
+| `AI_MAX_TOKENS`                 | Max response tokens                      | `800`                       |
+| `AI_THINKING_MODE`              | `auto`, `enabled`, or `disabled`         | `auto`                      |
+| `AI_MAX_RESULTS`                | Max candidate titles per query           | `5`                         |
+| `AI_MAX_TOOL_ROUNDS`            | Max tool-calling rounds (`0`&ndash;`8`)  | `4`                         |
+| `AI_WEB_SEARCH_ENABLED`         | Enable optional web-search tool          | `false`                     |
+| `AI_WEB_SEARCH_PROVIDER`        | Web-search provider identifier           | `none`                      |
+| `AI_WEB_SEARCH_ENDPOINT`        | Web-search tool endpoint                 | _(empty)_                   |
+| `AI_WEB_SEARCH_API_KEY`         | Web-search tool API key                  | _(empty)_                   |
+| `AI_DAILY_LIMIT_PER_USER`       | Daily AI queries per user                | `20`                        |
+| `AI_DAILY_LIMIT_PER_IP`         | Daily AI queries per IP                  | `60`                        |
+| `AI_DAILY_LIMIT_GLOBAL`         | Global daily AI query cap                | `500`                       |
+| `AI_GROUP_DAILY_LIMIT_PER_USER` | Daily candidate group searches per user  | `100`                       |
+| `AI_GROUP_DAILY_LIMIT_PER_IP`   | Daily candidate group searches per IP    | `300`                       |
+| `AI_GROUP_DAILY_LIMIT_GLOBAL`   | Global daily candidate group search cap  | `2500`                      |
+| `AI_CACHE_TTL_SECONDS`          | AI search cache TTL (seconds)            | `1800`                      |
+| `AI_FIND_DEBUG`                 | Enable server-side AI Find debug logging | `false`                     |
 
-### Cloudflare Source Ranking
+### Cloudflare Source Ranking & Telemetry
 
-| Variable                             | Description                                              | Default |
-| ------------------------------------ | -------------------------------------------------------- | ------- |
-| `SOURCE_RANKING_ENABLED`             | Enable source ranking                                    | `false` |
-| `NEXT_PUBLIC_SOURCE_RANKING_ENABLED` | Expose status to frontend                                | `false` |
-| `SOURCE_RANKING_FALLBACK_TO_LIVE`    | Fall back to live probe                                  | `true`  |
-| `SOURCE_RANKING_CRON_ENABLED`        | Enable cron health checks                                | `false` |
-| `SOURCE_RANKING_HAS_D1`              | Override D1 availability (test only)                     | `false` |
-| `CRON_API_TOKEN`                     | Required auth token for `/api/cron` when cron is enabled | (empty) |
+| Variable                             | Description                                             | Default   |
+| ------------------------------------ | ------------------------------------------------------- | --------- |
+| `SOURCE_RANKING_ENABLED`             | Enable D1 source ranking                                | `false`   |
+| `NEXT_PUBLIC_SOURCE_RANKING_ENABLED` | Expose ranking status to the frontend                   | `false`   |
+| `SOURCE_RANKING_FALLBACK_TO_LIVE`    | Fall back to live probing when D1 data is unavailable   | `true`    |
+| `SOURCE_RANKING_CRON_ENABLED`        | Enable `/api/cron` scheduled health checks              | `false`   |
+| `SOURCE_RANKING_EXPERIMENT_ENABLED`  | Enable Cron ranking A/B experiment on initial auto-pick | `false`   |
+| `SOURCE_RANKING_PLAYBACK_ORIGIN`     | Explicit playback origin used during Cron CORS checks   | _(empty)_ |
+| `CRON_API_TOKEN`                     | Required token for `/api/cron` when Cron is enabled     | _(empty)_ |
+| `NEXT_PUBLIC_PLAYBACK_RELEASE_ID`    | Build/commit label for playback quality baselines       | auto      |
+| `NEXT_PUBLIC_PLAYBACK_DEPLOYMENT`    | Deployment label (`production` / `preview` / `docker`)  | auto      |
 
 ### Verification
 
-After deployment, check `http://your-domain/api/server-config` for effective config, or view the admin panel at `/admin` (non-localstorage modes).
+After deployment, check `/api/server-config` to verify effective runtime settings, or sign in and visit `/admin` in non-`localstorage` deployments.
 
-## Admin Panel
+## TVBox & OrionTV
 
-Available for non-localstorage deployments. Set `USERNAME` and `PASSWORD` to create the owner account. Owners can promote users to admin.
+- **TVBox endpoints:**
+  - `GET /api/tvbox?format=json` &mdash; TVBox JSON configuration
+  - `GET /api/tvbox?format=base64` &mdash; Base64-encoded TVBox configuration
+  - `GET /api/parse?url=<video_url>` &mdash; Video URL parser
+  - Details: [TVBox Integration Spec](specs/features/2026-05-01-tvbox-integration.md)
+- **OrionTV (Android TV):** Point [OrionTV](https://github.com/zimplexing/OrionTV) at your deployment URL and password. API routes emit CORS headers out of the box.
 
-Visit `/admin` to:
+## Project Structure
 
-- Manage video sources (add, edit, delete, reorder, enable/disable)
-- Import/export source configs
-- Manage users
-- Configure site settings
-
-## TVBox Compatibility
-
-KatelyaTV exposes standard TVBox JSON config endpoints:
-
-- `GET /api/tvbox?format=json` &mdash; JSON format
-- `GET /api/tvbox?format=base64` &mdash; Base64-encoded format
-- `GET /api/parse?url=<video_url>` &mdash; Video URL parsing
-
-See [TVBox integration spec](specs/features/2026-05-01-tvbox-integration.md) for details.
-
-## Android TV (OrionTV)
-
-Use with [OrionTV](https://github.com/zimplexing/OrionTV) on Android TV. Configure OrionTV with your deployment URL and password. CORS headers are enabled on all API routes.
+```text
+src/
+  app/            Pages (/, /discover, /douban, /search, /play, /history, /settings, /admin, /login)
+                  and API routes (/api/*)
+  components/     Shared UI primitives, player chrome, HomeHero, AiFind, TV navigation, Admin modules
+  lib/            Playback session & recovery, HLS ad filter/skip, source probing/ranking,
+                  watch progress, TMDB/Douban clients, AI Find, storage adapters (D1/Redis/Kvrocks/Upstash)
+migrations/       Incremental Cloudflare D1 SQL migrations
+workers/          Companion Cloudflare Workers (source-ranking-cron)
+docs/             ADRs, specs, integration guides, and engineering playbooks
+specs/            Feature specifications, deployment notes, and security reviews
+```
 
 ## Documentation
 
-Detailed specs, notes, and design docs are in the [`specs/`](specs/) directory:
+- **Domain &amp; Architecture:** [GLOSSARY.md](GLOSSARY.md) &middot; [Architecture Decision Records (`docs/adr/`)](docs/adr/) &middot; [Quality Review Checklist (`REVIEW.md`)](REVIEW.md)
+- **Integrations &amp; Features:**
+  - [TMDB Integration &amp; `/discover`](docs/integrations/tmdb.md)
+  - [TV Playback Interaction Spec](docs/specs/tv-playback-interaction.md)
+  - [Play-Page Related Recommendations](docs/specs/play-related-recommendation.md)
+  - [AI Find Assistant](specs/features/2026-05-16-ai-find-assistant.md)
+  - [Cloudflare Source Ranking](specs/features/2026-05-09-cloudflare-source-ranking.md)
+  - [TVBox Integration](specs/features/2026-05-01-tvbox-integration.md)
+- **Operations &amp; Security:**
+  - [D1 Initialization SQL](docs/D1初始化.md) &middot; [D1 Migration Guide](specs/notes/2026-05-09-d1-migration.md)
+  - [Security Review](specs/notes/2026-05-11-security-review.md) &middot; [Auth Security Design](specs/research/2026-05-11-auth-security-hardening-design.md)
+  - [Deployment Compatibility](specs/notes/2026-01-01-deployment-compatibility.md) &middot; [Docker Troubleshooting](specs/notes/2025-09-03-docker-troubleshooting.md)
 
-```
-specs/
-  features/    Feature documentation (yyyy-mm-dd prefixed)
-  notes/       Migration guides, troubleshooting, security reviews
-  research/    Design specs and architectural decisions
-```
+## Security & Disclaimer
 
-Key docs:
-
-- [AI Find Assistant](specs/features/2026-05-16-ai-find-assistant.md)
-- [Cloudflare Source Ranking](specs/features/2026-05-09-cloudflare-source-ranking.md)
-- [TVBox Integration](specs/features/2026-05-01-tvbox-integration.md)
-- [D1 Migration Guide](specs/notes/2026-05-09-d1-migration.md)
-- [D1 Initialization SQL](specs/notes/2026-01-01-d1-initialization.md)
-- [Security Review (2026-05-11)](specs/notes/2026-05-11-security-review.md)
-- [Auth Security Design](specs/research/2026-05-11-auth-security-hardening-design.md)
-- [Deployment Compatibility](specs/notes/2026-01-01-deployment-compatibility.md)
-- [Docker Troubleshooting](specs/notes/2025-09-03-docker-troubleshooting.md)
-
-## Security
-
-- **Set a password.** Instances without `PASSWORD` are publicly accessible.
-- Use `AUTH_SIGNING_SECRET` for session signing in non-localstorage modes.
-- Session cookies are `httpOnly`, signed with HMAC-SHA256.
-- Passwords are stored as PBKDF2-SHA256 hashes (100,000 iterations).
-- Keep your instance private. Do not share the URL publicly.
-
-This project is for learning and personal use. Users are responsible for complying with local laws. The project developers assume no legal liability for users' actions.
+- Always set a strong `PASSWORD` (and a separate random `AUTH_SIGNING_SECRET` in multi-user modes).
+- Keep private instances private; do not expose personal deployments publicly without Turnstile and invite protection.
+- This project is intended for learning and personal use only. Users are solely responsible for configuring sources and complying with local laws.
+- _This product uses the TMDB API but is not endorsed or certified by TMDB._
 
 ## License
 
-[MIT](LICENSE) &copy; 2025 KatelyaTV & Contributors
+[MIT](LICENSE)
 
 ## Acknowledgments
 
-- [ts-nextjs-tailwind-starter](https://github.com/theodorusclarence/ts-nextjs-tailwind-starter) &mdash; original scaffold
-- [LibreTV](https://github.com/LibreSpark/LibreTV) &mdash; inspiration
 - [LunaTV (MoonTV)](https://github.com/MoonTechLab/LunaTV) &mdash; original project and community
-- [ArtPlayer](https://github.com/zhw2590582/ArtPlayer) &mdash; web video player
-- [HLS.js](https://github.com/video-dev/hls.js) &mdash; HLS playback in browsers
-- All providers of free video APIs
+- [LibreTV](https://github.com/LibreSpark/LibreTV) &mdash; inspiration
+- [ts-nextjs-tailwind-starter](https://github.com/theodorusclarence/ts-nextjs-tailwind-starter) &mdash; original scaffold
+- [ArtPlayer](https://github.com/zhw2590582/ArtPlayer) &amp; [HLS.js](https://github.com/video-dev/hls.js) &mdash; web playback stack
+- [TMDB](https://www.themoviedb.org/) &mdash; optional movie/TV metadata &amp; discovery API
