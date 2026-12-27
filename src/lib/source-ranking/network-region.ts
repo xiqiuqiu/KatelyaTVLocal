@@ -155,6 +155,19 @@ export function getSourceRouteProfile(
   sourceKeyOrSiteKey: string,
   playbackDomain?: string | null
 ): SourceRouteProfile {
+  const host = extractNormalizedPlaybackHost(playbackDomain);
+  if (host) {
+    if (matchesDomainSuffix(host, CN_DIRECT_DOMAIN_SUFFIXES)) {
+      return 'cn-direct';
+    }
+    if (matchesDomainSuffix(host, CN_HYBRID_DOMAIN_SUFFIXES)) {
+      return 'cn-hybrid';
+    }
+    if (matchesDomainSuffix(host, CN_GEOFENCED_DOMAIN_SUFFIXES)) {
+      return 'cn-geofenced';
+    }
+  }
+
   const siteKey =
     typeof sourceKeyOrSiteKey === 'string'
       ? extractSiteKeyPrefix(sourceKeyOrSiteKey)
@@ -168,19 +181,6 @@ export function getSourceRouteProfile(
       return 'cn-hybrid';
     }
     if (CN_GEOFENCED_SITE_KEYS.has(siteKey)) {
-      return 'cn-geofenced';
-    }
-  }
-
-  const host = extractNormalizedPlaybackHost(playbackDomain);
-  if (host) {
-    if (matchesDomainSuffix(host, CN_DIRECT_DOMAIN_SUFFIXES)) {
-      return 'cn-direct';
-    }
-    if (matchesDomainSuffix(host, CN_HYBRID_DOMAIN_SUFFIXES)) {
-      return 'cn-hybrid';
-    }
-    if (matchesDomainSuffix(host, CN_GEOFENCED_DOMAIN_SUFFIXES)) {
       return 'cn-geofenced';
     }
   }

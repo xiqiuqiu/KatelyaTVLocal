@@ -666,4 +666,122 @@ describe('local-media-route-memory', () => {
       }
     });
   });
+
+  describe('verifier regression edge cases', () => {
+    it('demotes a previously working domain when trailing samples fail (proxy switch or CDN death)', () => {
+      const t0 = 1_700_000_000_000;
+      recordLocalDomainOutcome({
+        domain: 'v.xluuss.com',
+        sourceKey: 'subo-1',
+        ok: true,
+        startupTimeMs: 900,
+        now: t0,
+      });
+      // Latest sample hits 403 -> immediate forceUnavailable despite prior ok
+      recordLocalDomainOutcome({
+        domain: 'v.xluuss.com',
+        sourceKey: 'subo-1',
+        ok: false,
+        httpStatus: 403,
+        now: t0 + 1000,
+      });
+      const after403 = getLocalDomainAdjustment('v.xluuss.com', t0 + 2000);
+      expect(after403.forceUnavailable).toBe(true);
+      expect(after403.scoreDelta).toBe(-55);
+
+      // Non-403 trailing 2 failures after a prior ok also forceUnavailable
+      recordLocalDomainOutcome({
+        domain: 'cdn.example.net',
+        sourceKey: 'g-1',
+        ok: true,
+        startupTimeMs: 1000,
+        now: t0,
+      });
+      recordLocalDomainOutcome({
+        domain: 'cdn.example.net',
+        sourceKey: 'g-1',
+        ok: false,
+        now: t0 + 1000,
+      });
+      expect(
+        getLocalDomainAdjustment('cdn.example.net', t0 + 1500).scoreDelta
+      ).toBe(-25);
+      recordLocalDomainOutcome({
+        domain: 'cdn.example.net',
+        sourceKey: 'g-1',
+        ok: false,
+        now: t0 + 2000,
+      });
+      expect(
+        getLocalDomainAdjustment('cdn.example.net', t0 + 2500)
+      ).toMatchObject({
+        forceUnavailable: true,
+        scoreDelta: -55,
+      });
+    });
+
+    it('projects local adjustments onto returned items, supports siteKey fallback, and handles empty domain strings', () => {
+      const t0 = 1_700_000_000_000;
+      recordLocalDomainOutcome({
+        domain: null,
+        sourceKey: 'subo-12',
+        ok: false,
+        httpStatus: 403,
+        now: t0,
+      });
+      recordLocalDomainOutcome({
+        domain: 'fast.example.net',
+        sourceKey: 'ikun-1',
+        ok: true,
+        startupTimeMs: 800,
+        now: t0,
+      });
+
+      const ordered = applyLocalDomainPreferenceOrdering(
+        [
+          {
+            sourceKey: 'subo-12',
+            kind: 'unknown' as const,
+            domain: '',
+            rankScore: 70,
+          },
+          {
+            sourceKey: 'ikun-1',
+            kind: 'unknown' as const,
+            domain: '',
+            rankScore: 60,
+          },
+          {
+            sourceKey: 'live-direct',
+            kind: 'direct' as const,
+            domain: 'other.example.net',
+            rankScore: undefined,
+          },
+          {
+            sourceKey: 'neg-unknown',
+            kind: 'unknown' as const,
+            domain: 'neg.example.net',
+            rankScore: -35,
+          },
+        ],
+        {
+          now: t0 + 1000,
+          networkRegion: 'cn',
+          resolveDomain: (item) =>
+            item.sourceKey === 'ikun-1' ? 'fast.example.net' : null,
+        }
+      );
+
+      expect(ordered.map((x) => x.sourceKey)).toEqual([
+        'ikun-1',
+        'live-direct',
+        'neg-unknown',
+        'subo-12',
+      ]);
+      // Server D1 rankScore stays unmodified while local forceUnavailable projects kind='unavailable'
+      expect(ordered[0].rankScore).toBe(60);
+      expect(ordered[3].kind).toBe('unavailable');
+      expect(ordered[3].rankScore).toBe(70);
+    });
+  });
 });

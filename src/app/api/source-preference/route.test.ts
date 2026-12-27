@@ -1533,4 +1533,68 @@ describe('source preference route', () => {
       orderedSourceKeys: ['zy360-1'],
     });
   });
+
+  it('ranks live-verified unranked direct above negative/evicted unavailable sources in CN mode', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'dead-cn-1',
+        kind: 'unavailable',
+        rankScore: -38.33,
+        reason: '近期失败',
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedProbeSourcePlaybackWithCache.mockImplementation(async (url) => {
+      if (url.includes('dead.example.com')) {
+        return {
+          kind: 'unavailable',
+          upstreamStatus: 404,
+          domain: 'dead.example.com',
+          reason: 'HTTP 404',
+        };
+      }
+      return {
+        kind: 'direct',
+        domain: 'fresh.example.com',
+      };
+    });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'CN',
+        },
+        body: JSON.stringify({
+          sources: [
+            {
+              sourceKey: 'dead-cn-1',
+              episodeUrl: 'https://dead.example.com/1.m3u8',
+            },
+            {
+              sourceKey: 'fresh-live-2',
+              episodeUrl: 'https://fresh.example.com/1.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    await expect(response.json()).resolves.toMatchObject({
+      networkRegion: 'cn',
+      orderedSourceKeys: ['fresh-live-2', 'dead-cn-1'],
+      results: [
+        expect.objectContaining({
+          sourceKey: 'fresh-live-2',
+          kind: 'direct',
+        }),
+        expect.objectContaining({
+          sourceKey: 'dead-cn-1',
+          kind: 'unavailable',
+          rankScore: -38.33,
+        }),
+      ],
+    });
+  });
 });

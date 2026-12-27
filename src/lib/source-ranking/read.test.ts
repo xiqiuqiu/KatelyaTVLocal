@@ -1337,4 +1337,146 @@ describe('source ranking read', () => {
       }),
     ]);
   });
+
+  it('evicts a source with 3 consecutive latest failures even after an older success in the 7-day window', async () => {
+    const now = 1_700_000_000_000;
+    const all = jest
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'ffzy-1',
+            playbackDomain: 'cdn.ffzy-ting.com',
+            finalScore: 50,
+            successRate: 50,
+            directRate: 50,
+            proxyRate: 0,
+            unavailableRate: 50,
+            updatedAt: now - 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'ffzy-1',
+            domain: 'cdn.ffzy-ting.com',
+            kind: 'unavailable',
+            reason: 'HTTP 403',
+            upstreamStatus: 403,
+            probeTimeMs: 100,
+            resolutionLabel: null,
+            firstSegmentLatencyMs: null,
+            firstSegmentSpeedKbps: null,
+            measuredAt: now - 500,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        results: [
+          // Latest 3 consecutive failures (recorded_at DESC), followed by 1 older success
+          {
+            sourceKey: 'ffzy-1',
+            playbackDomain: 'cdn.ffzy-ting.com',
+            startupSuccess: 0,
+            startupTimeMs: 4000,
+            browserQuality: null,
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: 'HTTP 403',
+            recordedAt: now - 100,
+          },
+          {
+            sourceKey: 'ffzy-1',
+            playbackDomain: 'cdn.ffzy-ting.com',
+            startupSuccess: 0,
+            startupTimeMs: 4000,
+            browserQuality: null,
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: 'HTTP 403',
+            recordedAt: now - 200,
+          },
+          {
+            sourceKey: 'ffzy-1',
+            playbackDomain: 'cdn.ffzy-ting.com',
+            startupSuccess: 0,
+            startupTimeMs: 4000,
+            browserQuality: null,
+            browserPingMs: null,
+            browserSpeedLabel: null,
+            sessionError: 'HTTP 403',
+            recordedAt: now - 300,
+          },
+          {
+            sourceKey: 'ffzy-1',
+            playbackDomain: 'cdn.ffzy-ting.com',
+            startupSuccess: 1,
+            startupTimeMs: 1200,
+            browserQuality: '1080p',
+            browserPingMs: 120,
+            browserSpeedLabel: '2.0 MB/s',
+            sessionError: null,
+            recordedAt: now - 5 * 24 * 60 * 60 * 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [] });
+
+    const prepare = jest.fn().mockReturnValue({ bind: () => ({ all }) });
+    const results = await readLatestSourceRanks(
+      { DB: { prepare } },
+      ['ffzy-1'],
+      '24h',
+      now,
+      { networkRegion: 'cn' }
+    );
+
+    expect(results[0]).toMatchObject({
+      sourceKey: 'ffzy-1',
+      kind: 'unavailable',
+    });
+    expect(results[0].rankScore).toBeLessThan(0);
+  });
+
+  it('does not leak legacy CN feedback rows into overseas bucket on unmigrated DBs', async () => {
+    const now = 1_700_000_000_000;
+    const all = jest
+      .fn()
+      .mockResolvedValueOnce({
+        results: [
+          {
+            sourceKey: 'zy360-1',
+            playbackDomain: 'cdn.maowushi.com',
+            finalScore: 55,
+            successRate: 80,
+            directRate: 80,
+            proxyRate: 0,
+            unavailableRate: 20,
+            updatedAt: now - 1000,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ results: [] })
+      .mockRejectedValueOnce(new Error('no such column: network_region'))
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [] });
+
+    const prepare = jest.fn().mockReturnValue({ bind: () => ({ all }) });
+    const results = await readLatestSourceRanks(
+      { DB: { prepare } },
+      ['zy360-1'],
+      '24h',
+      now,
+      { networkRegion: 'overseas' }
+    );
+
+    // Only 5 queries: snapshot, probe, failed regional feedback (no legacy fallback for overseas), qoe, dead-link
+    expect(all).toHaveBeenCalledTimes(5);
+    expect(results[0]).toMatchObject({
+      sourceKey: 'zy360-1',
+      speedLabel: null,
+    });
+  });
 });

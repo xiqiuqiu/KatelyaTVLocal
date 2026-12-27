@@ -120,14 +120,31 @@ interface FreshProbeEnv {
 }
 
 function getStatusPriority(
-  kind: SourcePreferenceResult['kind'],
+  result: Pick<SourcePreferenceResult, 'kind' | 'rankScore'>,
   networkRegion?: NetworkRegion
 ): number {
+  switch (result.kind) {
+    case 'direct':
+      return 0;
+    case 'unknown': {
+      const hasNonNegativeRank =
+        typeof result.rankScore === 'number' &&
+        Number.isFinite(result.rankScore) &&
+        result.rankScore >= 0;
+      return networkRegion === 'cn' && hasNonNegativeRank ? 0 : 1;
+    }
+    case 'unavailable':
+    default:
+      return 2;
+  }
+}
+
+function getRawKindPriority(kind: SourcePreferenceResult['kind']): number {
   switch (kind) {
     case 'direct':
       return 0;
     case 'unknown':
-      return networkRegion === 'cn' ? 0 : 1;
+      return 1;
     case 'unavailable':
     default:
       return 2;
@@ -140,20 +157,29 @@ function sortMergedSourcePreferenceResults(
 ): SourcePreferenceResult[] {
   return [...results].sort((a, b) => {
     const priorityGap =
-      getStatusPriority(a.kind, networkRegion) -
-      getStatusPriority(b.kind, networkRegion);
+      getStatusPriority(a, networkRegion) - getStatusPriority(b, networkRegion);
     if (priorityGap !== 0) {
       return priorityGap;
     }
 
-    const rankScoreA = a.rankScore ?? Number.NEGATIVE_INFINITY;
-    const rankScoreB = b.rankScore ?? Number.NEGATIVE_INFINITY;
+    const rankScoreA =
+      typeof a.rankScore === 'number' && Number.isFinite(a.rankScore)
+        ? a.rankScore
+        : a.kind === 'direct'
+        ? 0
+        : Number.NEGATIVE_INFINITY;
+    const rankScoreB =
+      typeof b.rankScore === 'number' && Number.isFinite(b.rankScore)
+        ? b.rankScore
+        : b.kind === 'direct'
+        ? 0
+        : Number.NEGATIVE_INFINITY;
     if (rankScoreA !== rankScoreB) {
       return rankScoreB - rankScoreA;
     }
 
     // Keep 'direct' preferred over 'unknown' on ties.
-    const rawKindGap = getStatusPriority(a.kind) - getStatusPriority(b.kind);
+    const rawKindGap = getRawKindPriority(a.kind) - getRawKindPriority(b.kind);
     if (rawKindGap !== 0) {
       return rawKindGap;
     }
@@ -767,11 +793,18 @@ async function buildSourcePreferenceResponse(
   const resultMap = new Map<string, SourcePreferenceResult>();
   rankedResults.forEach((result) => {
     if (result.sourceKey) {
-      // D1 ranks describe historical samples. They carry no episode + Origin proof.
+      // Preserve proven dead/evicted verdicts (negative rankScore from real
+      // bucket eviction or dead-domain penalty); ordinary historical ranks
+      // downgrade to 'unknown' until episode + Origin is verified.
+      const keepUnavailable =
+        result.kind === 'unavailable' &&
+        typeof result.rankScore === 'number' &&
+        Number.isFinite(result.rankScore) &&
+        result.rankScore < 0;
       resultMap.set(result.sourceKey, {
         ...result,
-        kind: 'unknown',
-        reason: undefined,
+        kind: keepUnavailable ? 'unavailable' : 'unknown',
+        reason: keepUnavailable ? result.reason : undefined,
       });
     }
   });

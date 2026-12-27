@@ -203,6 +203,13 @@ function summarizeFeedbackBucket(
   }
   const failureCount = sampleCount - successCount;
   const successRate = sampleCount > 0 ? successCount / sampleCount : 0;
+  // boundedRows is ordered recorded_at DESC; 3 consecutive latest failures
+  // evict a source even if it had an older success earlier in the 7-day window.
+  const latestConsecutiveFailed =
+    sampleCount >= REAL_BUCKET_DEAD_LINK_MIN_FAILURES &&
+    boundedRows
+      .slice(0, REAL_BUCKET_DEAD_LINK_MIN_FAILURES)
+      .every((row) => !row.startupSuccess);
 
   return {
     sampleCount,
@@ -210,8 +217,11 @@ function summarizeFeedbackBucket(
     failureCount,
     successRate,
     isProvenDead:
-      failureCount >= REAL_BUCKET_DEAD_LINK_MIN_FAILURES && successCount === 0,
+      (failureCount >= REAL_BUCKET_DEAD_LINK_MIN_FAILURES &&
+        successCount === 0) ||
+      latestConsecutiveFailed,
     isProvenPlayable:
+      !latestConsecutiveFailed &&
       successCount >= REAL_BUCKET_PLAYABLE_MIN_SUCCESSES &&
       successRate >= REAL_BUCKET_PLAYABLE_MIN_RATE,
   };
@@ -492,8 +502,19 @@ async function queryRecentFeedbackRows(
       .bind(...sourceKeys, cutoffTime)
       .all<PlaybackFeedbackRow>();
     return regionalResult?.results || [];
-  } catch {
-    // Gracefully tolerate unmigrated DBs or minimal test mocks lacking network_region.
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const isMissingRegionColumn =
+      /no such column|has no column named|network_region/i.test(message);
+    if (!isMissingRegionColumn) {
+      throw error;
+    }
+    // Unmigrated DB: legacy rows represent historical CN/mixed usage — serve them
+    // to 'cn' only, and return empty for 'overseas' so CN rows do not leak into
+    // the overseas bucket.
+    if (networkRegion !== 'cn') {
+      return [];
+    }
     const fallbackResult = await db
       .prepare(legacySql)
       .bind(...sourceKeys, cutoffTime)

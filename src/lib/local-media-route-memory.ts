@@ -478,10 +478,12 @@ export function recordLocalDomainOutcome(
 
 export function getLocalDomainAdjustment(
   domain?: string | null,
-  now: number = Date.now()
+  now: number = Date.now(),
+  sourceKey?: string | null
 ): LocalDomainAdjustment {
   const normalizedHost = normalizeLocalDomain(domain);
-  if (!normalizedHost) {
+  const siteFallbackKey = sourceKey ? `site:${extractSiteKey(sourceKey)}` : '';
+  if (!normalizedHost && !siteFallbackKey) {
     return {
       scoreDelta: 0,
       forceUnavailable: false,
@@ -493,7 +495,9 @@ export function getLocalDomainAdjustment(
   }
 
   const store = readStore();
-  const entry = store.domains[normalizedHost];
+  const entry =
+    (normalizedHost ? store.domains[normalizedHost] : undefined) ??
+    (siteFallbackKey ? store.domains[siteFallbackKey] : undefined);
   if (!entry) {
     return {
       scoreDelta: 0,
@@ -518,28 +522,38 @@ export function getLocalDomainAdjustment(
   }
 
   const stats = computeEntryStats(freshSamples);
+  const latestSample = freshSamples[freshSamples.length - 1];
+  const trailingTwoFailed =
+    freshSamples.length >= 2 &&
+    !freshSamples[freshSamples.length - 1].ok &&
+    !freshSamples[freshSamples.length - 2].ok;
+  const latestIsGeoBlock =
+    !latestSample.ok &&
+    (latestSample.httpStatus === 403 || latestSample.httpStatus === 444);
 
   if (
-    stats.okCount === 0 &&
-    (stats.failCount >= 2 || stats.hasConfirmedGeoBlock)
+    trailingTwoFailed ||
+    latestIsGeoBlock ||
+    (stats.okCount === 0 &&
+      (stats.failCount >= 2 || stats.hasConfirmedGeoBlock))
   ) {
     return {
       scoreDelta: -55,
       forceUnavailable: true,
-      okCount: 0,
+      okCount: stats.okCount,
       failCount: stats.failCount,
-      avgStartupMs: null,
+      avgStartupMs: stats.avgStartupMs,
       routeProfile: stats.routeProfile,
     };
   }
 
-  if (stats.okCount === 0 && stats.failCount === 1) {
+  if (!latestSample.ok) {
     return {
       scoreDelta: -25,
       forceUnavailable: false,
-      okCount: 0,
-      failCount: 1,
-      avgStartupMs: null,
+      okCount: stats.okCount,
+      failCount: stats.failCount,
+      avgStartupMs: stats.avgStartupMs,
       routeProfile: stats.routeProfile,
     };
   }
@@ -629,38 +643,56 @@ export function applyLocalDomainPreferenceOrdering<
       : inferLocalMediaNetworkRegion(now);
 
   const decorated = results.map((item) => {
-    const domain = item.domain ?? options?.resolveDomain?.(item) ?? null;
-    const adj = getLocalDomainAdjustment(domain, now);
+    const domain =
+      normalizeLocalDomain(item.domain) ??
+      normalizeLocalDomain(options?.resolveDomain?.(item)) ??
+      null;
+    const adj = getLocalDomainAdjustment(domain, now, item.sourceKey);
+
+    const hasRankScore =
+      typeof item.rankScore === 'number' && Number.isFinite(item.rankScore);
+    const hasNonNegativeRank = hasRankScore && (item.rankScore as number) >= 0;
 
     let priority: number;
     if (item.kind === 'unavailable' || adj.forceUnavailable) {
       priority = 2;
     } else if (item.kind === 'direct') {
       priority = 0;
-    } else if (adj.okCount >= 1 && !adj.forceUnavailable) {
+    } else if (
+      adj.okCount >= 1 &&
+      !adj.forceUnavailable &&
+      adj.scoreDelta >= 0
+    ) {
       priority = 0;
-    } else if (networkRegion === 'cn') {
+    } else if (networkRegion === 'cn' && hasNonNegativeRank) {
       priority = 0;
     } else {
       priority = 1;
     }
 
-    const hasRankScore =
-      typeof item.rankScore === 'number' && Number.isFinite(item.rankScore);
     const effectiveScore = hasRankScore
-      ? (item.rankScore as number) + adj.scoreDelta
-      : adj.okCount >= 1
-      ? 50 + adj.scoreDelta
+      ? roundTwo((item.rankScore as number) + adj.scoreDelta)
+      : adj.scoreDelta > 0
+      ? roundTwo(50 + adj.scoreDelta)
       : Number.NEGATIVE_INFINITY;
     const unrankedDelta = hasRankScore ? 0 : adj.scoreDelta;
     const ping = item.pingTimeMs ?? item.probeTimeMs ?? Number.MAX_SAFE_INTEGER;
 
+    // Project local forceUnavailable verdict onto returned result objects
+    // while keeping server D1 `rankScore` untouched for telemetry/observability.
+    const projectedItem: T = adj.forceUnavailable
+      ? {
+          ...item,
+          kind: 'unavailable',
+        }
+      : item;
+
     return {
-      item,
+      item: projectedItem,
       priority,
       effectiveScore,
       unrankedDelta,
-      kindTieBreaker: getKindTieBreaker(item.kind),
+      kindTieBreaker: getKindTieBreaker(projectedItem.kind),
       ping,
     };
   });
