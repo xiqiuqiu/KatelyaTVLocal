@@ -162,18 +162,37 @@ export function selectProgressiveSourceProbeCandidates({
     });
 
   const selected = rankedCandidates.slice(0, limit);
-  if (
-    limit >= 2 &&
-    allowCnExploration &&
-    !hasObservedCnRoute &&
-    rankedCandidates.length > limit &&
-    !selected.some(isCnExplorationCandidate)
-  ) {
-    const cnCandidate = rankedCandidates
-      .slice(limit)
-      .find(isCnExplorationCandidate);
-    if (cnCandidate) {
-      return [...rankedCandidates.slice(0, limit - 1), cnCandidate];
+  if (allowCnExploration && !hasObservedCnRoute) {
+    if (
+      limit >= 2 &&
+      rankedCandidates.length > limit &&
+      !selected.some(isCnExplorationCandidate)
+    ) {
+      const cnCandidate = rankedCandidates
+        .slice(limit)
+        .find(isCnExplorationCandidate);
+      if (cnCandidate) {
+        return [...rankedCandidates.slice(0, limit - 1), cnCandidate];
+      }
+    } else if (
+      limit === 1 &&
+      attemptedSourceKeys.size >= 1 &&
+      rankedCandidates.length > 1 &&
+      !selected.some(isCnExplorationCandidate)
+    ) {
+      const attemptedHasCn = sources.some(
+        (source) =>
+          attemptedSourceKeys.has(getSourceKey(source)) &&
+          isCnExplorationCandidate(source)
+      );
+      if (!attemptedHasCn) {
+        const cnCandidate = rankedCandidates
+          .slice(1)
+          .find(isCnExplorationCandidate);
+        if (cnCandidate) {
+          return [cnCandidate];
+        }
+      }
     }
   }
 

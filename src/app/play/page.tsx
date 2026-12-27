@@ -91,6 +91,10 @@ import {
   shouldAutoSkipIntro,
   writeSeriesIntroOutroConfig,
 } from '@/lib/intro-outro-skip';
+import {
+  inferLocalMediaNetworkRegion,
+  recordLocalDomainOutcome,
+} from '@/lib/local-media-route-memory';
 import { stopVideoElementLoading } from '@/lib/media-cleanup';
 import {
   type NetworkInformationLike,
@@ -243,6 +247,7 @@ import {
   SOURCE_RANKING_EXPERIMENT_POLICIES,
   sourceRankingExperimentPolicy,
 } from '@/lib/source-ranking/experiment';
+import { parseBrowserSpeedKbps } from '@/lib/source-ranking/network-region';
 import {
   buildSourceSelectionScores,
   SourceSelectionScore,
@@ -6089,7 +6094,31 @@ function usePlayPageSession() {
     return false;
   };
 
+  const extractHttpStatusFromFeedbackError = (
+    message?: string | null
+  ): number | null => {
+    if (!message) return null;
+    const match = message.match(/\b(403|404|410|444|451|5\d{2})\b/);
+    return match ? Number(match[1]) : null;
+  };
+
   const reportPlaybackFeedback = async (input: PlaybackFeedbackInput) => {
+    const previousInferredRegion = inferLocalMediaNetworkRegion();
+    recordLocalDomainOutcome({
+      domain: input.playbackDomain,
+      sourceKey: input.sourceKey,
+      ok: input.startupSuccess,
+      startupTimeMs: input.startupTimeMs ?? null,
+      speedKbps: parseBrowserSpeedKbps(input.browserSpeedLabel),
+      httpStatus: input.startupSuccess
+        ? 200
+        : extractHttpStatusFromFeedbackError(input.sessionError),
+    });
+    const resolvedNetworkRegion =
+      input.networkRegion ??
+      inferLocalMediaNetworkRegion() ??
+      previousInferredRegion ??
+      undefined;
     try {
       await fetch('/api/source-feedback', {
         method: 'POST',
@@ -6098,6 +6127,9 @@ function usePlayPageSession() {
         },
         body: JSON.stringify({
           ...input,
+          ...(resolvedNetworkRegion
+            ? { networkRegion: resolvedNetworkRegion }
+            : {}),
           testSession:
             new URLSearchParams(window.location.search).get('playbackTest') ===
             '1',
@@ -6578,6 +6610,7 @@ function usePlayPageSession() {
       currentEpisodeIndex: episodeIndex,
       limit: PROGRESSIVE_SOURCE_PROBE_LIMIT,
       getSourceKey: (source) => getSourceIdentityKey(source.source, source.id),
+      hasObservedCnRoute: inferLocalMediaNetworkRegion() !== null,
     });
     const candidate = candidates[0];
 
@@ -6785,6 +6818,14 @@ function usePlayPageSession() {
           browserSpeedLabel: testResult.loadSpeed,
           confidence: 'medium',
         });
+        recordLocalDomainOutcome({
+          domain,
+          sourceKey,
+          ok: true,
+          startupTimeMs: testResult.pingTime > 0 ? testResult.pingTime : null,
+          speedKbps: parseBrowserSpeedKbps(testResult.loadSpeed),
+          httpStatus: 200,
+        });
         emitPlaybackDebugLog(
           'progressive-source-probe-success',
           '候选源后台测速通过',
@@ -6851,6 +6892,12 @@ function usePlayPageSession() {
           episodeUrl,
           lastError: reason,
           confidence: 'low',
+        });
+        recordLocalDomainOutcome({
+          domain,
+          sourceKey,
+          ok: false,
+          httpStatus: extractHttpStatusFromFeedbackError(reason),
         });
         // Expected misses are common (CORS/timeout); keep them as soft probe
         // observations so admin monitors do not treat them as playback errors.

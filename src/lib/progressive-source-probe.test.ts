@@ -379,4 +379,70 @@ describe('CN exploration slot reservation', () => {
       }).map((s) => `${s.source}-${s.id}`)
     ).toEqual(['globalB-1', 'zy360-5']);
   });
+
+  it('explores one CN candidate on the second probe tick when limit is 1 and no CN route has been observed', () => {
+    const current = createSource('globalA', '0', [
+      'https://a.global.test/ep1.m3u8',
+    ]);
+    const global1 = createSource('globalB', '1', [
+      'https://b.global.test/ep1.m3u8',
+    ]);
+    const global2 = createSource('globalC', '2', [
+      'https://c.global.test/ep1.m3u8',
+    ]);
+    const cnCandidate = createSource('zy360', '3', [
+      'https://v.maowushi.com/ep1.m3u8',
+    ]);
+
+    const statuses = new Map<string, SourceStatus>([
+      ['globalB-1', { kind: 'direct' }],
+      ['globalC-2', { kind: 'direct' }],
+      ['zy360-3', { kind: 'idle' }],
+    ]);
+    const scores = new Map([
+      ['globalB-1', { score: 95 }],
+      ['globalC-2', { score: 90 }],
+      ['zy360-3', { score: 40 }],
+    ]);
+
+    // Tick 1: attempted empty -> top ranked alternate
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cnCandidate],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 1,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1']);
+
+    // Tick 2: 1 global already attempted, no CN attempted/observed yet -> explores CN candidate
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cnCandidate],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(['globalB-1']),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 1,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['zy360-3']);
+
+    // Once CN route is observed, returns to pure score ranking
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cnCandidate],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(['globalB-1']),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 1,
+        hasObservedCnRoute: true,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalC-2']);
+  });
 });
