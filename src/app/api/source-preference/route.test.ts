@@ -227,10 +227,11 @@ describe('source preference route', () => {
     expect(result).toBeDefined();
     await pending;
     expect(await result?.json()).toMatchObject({
+      networkRegion: 'cn',
       results: [
+        { sourceKey: 'slow', kind: 'unknown', rankScore: 99 },
         { sourceKey: 'alias', kind: 'direct' },
         { sourceKey: 'fast', kind: 'direct' },
-        { sourceKey: 'slow', kind: 'unknown', rankScore: 99 },
       ],
     });
     expect(slowSignal?.aborted).toBe(true);
@@ -256,7 +257,7 @@ describe('source preference route', () => {
             () =>
               resolve(
                 blocked
-                  ? { kind: 'unavailable', upstreamStatus: 403 }
+                  ? { kind: 'unavailable', upstreamStatus: 404 }
                   : { kind: 'direct', upstreamStatus: 200 }
               ),
             blocked ? 2000 : 2200
@@ -318,7 +319,7 @@ describe('source preference route', () => {
             slowSignal = options?.signal;
             return noResponse;
           }
-          return Promise.resolve({ kind: 'unavailable', upstreamStatus: 403 });
+          return Promise.resolve({ kind: 'unavailable', upstreamStatus: 404 });
         }
       );
       let result: MockResponse | undefined;
@@ -359,7 +360,7 @@ describe('source preference route', () => {
                 {
                   sourceKey: 'failed',
                   kind: 'unavailable',
-                  upstreamStatus: 403,
+                  upstreamStatus: 404,
                 },
               ],
       });
@@ -425,7 +426,10 @@ describe('source preference route', () => {
 
     expect(mockedReadLatestSourceRanks).toHaveBeenCalledWith(
       expect.any(Object),
-      ['alpha', 'beta', 'gamma']
+      ['alpha', 'beta', 'gamma'],
+      '24h',
+      expect.any(Number),
+      { networkRegion: 'cn' }
     );
     expect(mockedProbeSourcePlaybackWithCache).toHaveBeenCalledTimes(2);
     expect(mockedProbeSourcePlaybackWithCache).toHaveBeenCalledWith(
@@ -502,9 +506,10 @@ describe('source preference route', () => {
     expect(mockedProbeSourcePlaybackWithCache).toHaveBeenCalledTimes(2);
     expect(mockedPersistOfflineProbeResult).not.toHaveBeenCalled();
     await expect(response.json()).resolves.toMatchObject({
+      networkRegion: 'cn',
       results: [
-        { sourceKey: 'second', kind: 'direct', rankScore: 89 },
         { sourceKey: 'first', kind: 'unknown', rankScore: 90 },
+        { sourceKey: 'second', kind: 'direct', rankScore: 89 },
         { sourceKey: 'third', kind: 'unknown', rankScore: 88 },
       ],
     });
@@ -654,7 +659,10 @@ describe('source preference route', () => {
 
     expect(mockedReadLatestSourceRanks).toHaveBeenCalledWith(
       expect.any(Object),
-      ['maotaizy-132249']
+      ['maotaizy-132249'],
+      '24h',
+      expect.any(Number),
+      { networkRegion: 'cn' }
     );
     expect(mockedProbeSourcePlaybackWithCache).not.toHaveBeenCalled();
 
@@ -930,7 +938,7 @@ describe('source preference route', () => {
     );
     mockedReadCachedSourceProbe.mockResolvedValue(null);
     mockedProbeSourcePlaybackWithCache
-      .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 403 })
+      .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 410 })
       .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 404 })
       .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 503 })
       .mockResolvedValueOnce({ kind: 'direct', upstreamStatus: 200 });
@@ -1317,5 +1325,276 @@ describe('source preference route', () => {
         speedKbps: 8192,
       }),
     ]);
+  });
+
+  it('downgrades CF 403/444 live probes to unknown and lets high-ranked CN sources compete with direct US sources', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'ffzy-1',
+        kind: 'unknown',
+        rankScore: 86,
+        routeProfile: 'cn-geofenced',
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'subo-2',
+        kind: 'unknown',
+        rankScore: 70,
+        routeProfile: 'cn-geofenced',
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'us-slow',
+        kind: 'direct',
+        rankScore: 70,
+        routeProfile: 'global',
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'dead-404',
+        kind: 'direct',
+        rankScore: 95,
+        routeProfile: 'global',
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache.mockImplementation(async (url) => {
+      if (url.includes('ffzy')) {
+        return { kind: 'unavailable', upstreamStatus: 403, reason: 'HTTP 403' };
+      }
+      if (url.includes('subo')) {
+        return { kind: 'unavailable', upstreamStatus: 444, reason: 'HTTP 444' };
+      }
+      if (url.includes('dead')) {
+        return { kind: 'unavailable', upstreamStatus: 404, reason: 'HTTP 404' };
+      }
+      return { kind: 'direct', upstreamStatus: 200, reason: '可直连' };
+    });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'CN',
+        },
+        body: JSON.stringify({
+          sources: [
+            {
+              sourceKey: 'dead-404',
+              episodeUrl: 'https://dead.example/1.m3u8',
+            },
+            { sourceKey: 'ffzy-1', episodeUrl: 'https://ffzy.example/1.m3u8' },
+            { sourceKey: 'subo-2', episodeUrl: 'https://subo.example/1.m3u8' },
+            { sourceKey: 'us-slow', episodeUrl: 'https://us.example/1.m3u8' },
+          ],
+        }),
+      })
+    );
+
+    const payload = (await response.json()) as {
+      networkRegion: string;
+      orderedSourceKeys: string[];
+      results: Array<Record<string, unknown>>;
+    };
+
+    expect(payload.networkRegion).toBe('cn');
+    // ffzy-1 (unknown, 86) beats us-slow (direct, 70),
+    // us-slow (direct, 70) beats subo-2 (unknown, 70) on tie,
+    // dead-404 (unavailable, 95) sorts last.
+    expect(payload.orderedSourceKeys).toEqual([
+      'ffzy-1',
+      'us-slow',
+      'subo-2',
+      'dead-404',
+    ]);
+    expect(payload.results[0]).toMatchObject({
+      sourceKey: 'ffzy-1',
+      kind: 'unknown',
+      reason: '服务端节点受限，待本机验证',
+      upstreamStatus: 403,
+    });
+    expect(payload.results[2]).toMatchObject({
+      sourceKey: 'subo-2',
+      kind: 'unknown',
+      reason: '服务端节点受限，待本机验证',
+      upstreamStatus: 444,
+    });
+    expect(payload.results[3]).toMatchObject({
+      sourceKey: 'dead-404',
+      kind: 'unavailable',
+      upstreamStatus: 404,
+    });
+  });
+
+  it('S4 overseas mode prioritizes verified direct over unknown and passes overseas bucket to D1 read', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'ffzy-1',
+        kind: 'unknown',
+        rankScore: 90,
+        routeProfile: 'cn-geofenced',
+        rankingSource: 'd1',
+      },
+      {
+        sourceKey: 'global-us',
+        kind: 'direct',
+        rankScore: 60,
+        routeProfile: 'global',
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedReadCachedSourceProbe.mockResolvedValue(null);
+    mockedProbeSourcePlaybackWithCache
+      .mockResolvedValueOnce({ kind: 'unavailable', upstreamStatus: 403 })
+      .mockResolvedValueOnce({ kind: 'direct', upstreamStatus: 200 });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'US',
+        },
+        body: JSON.stringify({
+          sources: [
+            { sourceKey: 'ffzy-1', episodeUrl: 'https://ffzy.example/1.m3u8' },
+            {
+              sourceKey: 'global-us',
+              episodeUrl: 'https://global.example/1.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    expect(mockedReadLatestSourceRanks).toHaveBeenCalledWith(
+      expect.any(Object),
+      ['ffzy-1', 'global-us'],
+      '24h',
+      expect.any(Number),
+      { networkRegion: 'overseas' }
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      networkRegion: 'overseas',
+      orderedSourceKeys: ['global-us', 'ffzy-1'],
+      results: [
+        expect.objectContaining({ sourceKey: 'global-us', kind: 'direct' }),
+        expect.objectContaining({
+          sourceKey: 'ffzy-1',
+          kind: 'unknown',
+          reason: '服务端节点受限，待本机验证',
+        }),
+      ],
+    });
+  });
+
+  it('respects explicit payload networkRegion hint over cf-ipcountry header (rule-split user)', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'zy360-1',
+        kind: 'unknown',
+        rankScore: 82,
+        routeProfile: 'cn-direct',
+        rankingSource: 'd1',
+      },
+    ]);
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'US',
+        },
+        body: JSON.stringify({
+          networkRegion: 'cn',
+          allowLiveProbeFallback: false,
+          sources: [
+            {
+              sourceKey: 'zy360-1',
+              episodeUrl: 'https://cdn.maowushi.com/1.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    expect(mockedReadLatestSourceRanks).toHaveBeenCalledWith(
+      expect.any(Object),
+      ['zy360-1'],
+      '24h',
+      expect.any(Number),
+      { networkRegion: 'cn' }
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      networkRegion: 'cn',
+      orderedSourceKeys: ['zy360-1'],
+    });
+  });
+
+  it('ranks live-verified unranked direct above negative/evicted unavailable sources in CN mode', async () => {
+    mockedReadLatestSourceRanks.mockResolvedValue([
+      {
+        sourceKey: 'dead-cn-1',
+        kind: 'unavailable',
+        rankScore: -38.33,
+        reason: '近期失败',
+        rankingSource: 'd1',
+      },
+    ]);
+    mockedProbeSourcePlaybackWithCache.mockImplementation(async (url) => {
+      if (url.includes('dead.example.com')) {
+        return {
+          kind: 'unavailable',
+          upstreamStatus: 404,
+          domain: 'dead.example.com',
+          reason: 'HTTP 404',
+        };
+      }
+      return {
+        kind: 'direct',
+        domain: 'fresh.example.com',
+      };
+    });
+
+    const response = await POST(
+      new Request('https://app.example.com/api/source-preference', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'CN',
+        },
+        body: JSON.stringify({
+          sources: [
+            {
+              sourceKey: 'dead-cn-1',
+              episodeUrl: 'https://dead.example.com/1.m3u8',
+            },
+            {
+              sourceKey: 'fresh-live-2',
+              episodeUrl: 'https://fresh.example.com/1.m3u8',
+            },
+          ],
+        }),
+      })
+    );
+
+    await expect(response.json()).resolves.toMatchObject({
+      networkRegion: 'cn',
+      orderedSourceKeys: ['fresh-live-2', 'dead-cn-1'],
+      results: [
+        expect.objectContaining({
+          sourceKey: 'fresh-live-2',
+          kind: 'direct',
+        }),
+        expect.objectContaining({
+          sourceKey: 'dead-cn-1',
+          kind: 'unavailable',
+          rankScore: -38.33,
+        }),
+      ],
+    });
   });
 });

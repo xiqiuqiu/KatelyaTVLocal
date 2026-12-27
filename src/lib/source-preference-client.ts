@@ -1,4 +1,9 @@
 import {
+  type LocalNetworkRegion,
+  applyLocalDomainPreferenceOrdering,
+  inferLocalMediaNetworkRegion,
+} from './local-media-route-memory';
+import {
   SourcePreferenceRequest,
   SourcePreferenceResponse,
   SourcePreferenceResult,
@@ -8,9 +13,14 @@ const DEFAULT_SOURCE_PREFERENCE_BATCH_SIZE = 6;
 
 type Fetcher = typeof fetch;
 
-interface FetchSourcePreferencesOptions {
+type RegionalSourcePreferenceResponse = SourcePreferenceResponse & {
+  networkRegion?: LocalNetworkRegion;
+};
+
+export interface FetchSourcePreferencesOptions {
   allowLiveProbeFallback?: boolean;
   includeFreshProbeMetrics?: boolean;
+  networkRegion?: LocalNetworkRegion | null;
   fetcher?: Fetcher;
   batchSize?: number;
   endpoint?: string;
@@ -21,43 +31,6 @@ interface FetchSourcePreferencesOptions {
   onBatch?: (response: SourcePreferenceResponse) => void;
   /** Optional gate invoked before each batch (e.g. defer background batches during critical playback windows). */
   waitBeforeBatch?: (batchIndex: number, signal?: AbortSignal) => Promise<void>;
-}
-
-function getStatusPriority(kind: SourcePreferenceResult['kind']): number {
-  switch (kind) {
-    case 'direct':
-      return 0;
-    case 'unknown':
-      return 1;
-    case 'unavailable':
-    default:
-      return 2;
-  }
-}
-
-function sortPreferenceResults(
-  results: SourcePreferenceResult[]
-): SourcePreferenceResult[] {
-  return [...results].sort((a, b) => {
-    const priorityGap = getStatusPriority(a.kind) - getStatusPriority(b.kind);
-    if (priorityGap !== 0) {
-      return priorityGap;
-    }
-
-    const rankScoreA = a.rankScore ?? Number.NEGATIVE_INFINITY;
-    const rankScoreB = b.rankScore ?? Number.NEGATIVE_INFINITY;
-    if (rankScoreA !== rankScoreB) {
-      return rankScoreB - rankScoreA;
-    }
-
-    const pingA = a.pingTimeMs ?? a.probeTimeMs ?? Number.MAX_SAFE_INTEGER;
-    const pingB = b.pingTimeMs ?? b.probeTimeMs ?? Number.MAX_SAFE_INTEGER;
-    if (pingA !== pingB) {
-      return pingA - pingB;
-    }
-
-    return a.sourceKey.localeCompare(b.sourceKey);
-  });
 }
 
 function getRankingSource(
@@ -79,6 +52,18 @@ function getRankingSource(
   return 'live';
 }
 
+function getResponseNetworkRegion(
+  responses: RegionalSourcePreferenceResponse[]
+): LocalNetworkRegion | null {
+  for (let i = responses.length - 1; i >= 0; i -= 1) {
+    const region = responses[i]?.networkRegion;
+    if (region === 'cn' || region === 'overseas') {
+      return region;
+    }
+  }
+  return null;
+}
+
 export async function fetchSourcePreferencesInBatches(
   sources: SourcePreferenceRequest['sources'],
   options: FetchSourcePreferencesOptions = {}
@@ -89,7 +74,15 @@ export async function fetchSourcePreferencesInBatches(
     1,
     Math.floor(options.batchSize || DEFAULT_SOURCE_PREFERENCE_BATCH_SIZE)
   );
-  const responses: SourcePreferenceResponse[] = [];
+  const inferredRegion =
+    options.networkRegion ?? inferLocalMediaNetworkRegion();
+  const sourceUrlMap = new Map<string, string>();
+  sources.forEach((source) => {
+    if (source.sourceKey && source.episodeUrl) {
+      sourceUrlMap.set(source.sourceKey, source.episodeUrl);
+    }
+  });
+  const responses: RegionalSourcePreferenceResponse[] = [];
 
   const mergedResponse = (): SourcePreferenceResponse => {
     const resultMap = new Map<string, SourcePreferenceResult>();
@@ -105,10 +98,15 @@ export async function fetchSourcePreferencesInBatches(
         }
       });
     });
-    const orderedResults = sortPreferenceResults(
-      Array.from(resultMap.values())
+    const responseNetworkRegion = getResponseNetworkRegion(responses);
+    const orderedResults = applyLocalDomainPreferenceOrdering(
+      Array.from(resultMap.values()),
+      {
+        networkRegion: inferredRegion ?? responseNetworkRegion,
+        resolveDomain: (item) => sourceUrlMap.get(item.sourceKey),
+      }
     );
-    return {
+    const merged: RegionalSourcePreferenceResponse = {
       orderedSourceKeys: orderedResults.map((result) => result.sourceKey),
       results: orderedResults,
       generatedAt: Date.now(),
@@ -116,7 +114,11 @@ export async function fetchSourcePreferencesInBatches(
       confidence: responses.some((response) => response.confidence === 'medium')
         ? 'medium'
         : 'low',
+      ...(responseNetworkRegion
+        ? { networkRegion: responseNetworkRegion }
+        : {}),
     };
+    return merged;
   };
 
   for (
@@ -155,6 +157,7 @@ export async function fetchSourcePreferencesInBatches(
         signal: options.signal,
         body: JSON.stringify({
           sources: batch,
+          ...(inferredRegion ? { networkRegion: inferredRegion } : {}),
           ...(checksStartupAvailability ? { startupProbe: true } : {}),
           ...(start > 0 &&
           !checksStartupAvailability &&
@@ -180,7 +183,7 @@ export async function fetchSourcePreferencesInBatches(
       continue;
     }
 
-    responses.push((await response.json()) as SourcePreferenceResponse);
+    responses.push((await response.json()) as RegionalSourcePreferenceResponse);
     options.onBatch?.(mergedResponse());
   }
 

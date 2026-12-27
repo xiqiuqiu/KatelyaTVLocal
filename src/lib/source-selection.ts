@@ -1,3 +1,4 @@
+import { getLocalDomainAdjustment } from '@/lib/local-media-route-memory';
 import {
   SearchResult,
   SourceStatus,
@@ -238,6 +239,16 @@ export function buildSourceSelectionScores({
     }
     if (status?.fromMemory) {
       score += status.localConfidence === 'low' ? 25 : 55;
+    }
+    const localAdj = getLocalDomainAdjustment(
+      status?.domain || episodeUrl || null,
+      undefined,
+      sourceKey
+    );
+    if (localAdj.forceUnavailable && status?.kind !== 'unavailable') {
+      score -= 120;
+    } else if (localAdj.scoreDelta !== 0) {
+      score += Number((localAdj.scoreDelta * 0.6).toFixed(2));
     }
     if (!hasCurrentEpisode) {
       score -= 220;
