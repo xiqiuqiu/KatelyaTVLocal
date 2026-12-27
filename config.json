@@ -1,169 +1,100 @@
 {
   "cache_time": 7200,
   "api_site": {
-    "dyttzy": {
-      "api": "http://caiji.dyttzyapi.com/api.php/provide/vod",
-      "name": "电影天堂资源",
-      "detail": "http://caiji.dyttzyapi.com"
+    "zy360": {
+      "api": "https://360zyzz.com/api.php/provide/vod",
+      "name": "360资源",
+      "detail": "https://360zy.com"
     },
-    "heimuer": {
-      "api": "https://json.heimuer.xyz/api.php/provide/vod",
-      "name": "黑木耳",
-      "detail": "https://heimuer.tv"
+    "aqy": {
+      "api": "https://iqiyizyapi.com/api.php/provide/vod",
+      "name": "爱奇艺资源"
+    },
+    "lzi": {
+      "api": "https://cj.lzcaiji.com/api.php/provide/vod",
+      "name": "量子资源"
+    },
+    "ffzy": {
+      "api": "https://api.ffzyapi.com/api.php/provide/vod",
+      "name": "非凡影视",
+      "detail": "https://cj.ffzyapi.com"
     },
     "ruyi": {
       "api": "https://cj.rycjapi.com/api.php/provide/vod",
       "name": "如意资源"
     },
+    "ikun": {
+      "api": "https://ikunzyapi.com/api.php/provide/vod",
+      "name": "iKun资源"
+    },
+    "mdzy": {
+      "api": "https://www.mdzyapi.com/api.php/provide/vod",
+      "name": "魔都资源"
+    },
     "bfzy": {
       "api": "https://bfzyapi.com/api.php/provide/vod",
       "name": "暴风资源"
     },
-    "tyyszy": {
-      "api": "https://tyyszy.com/api.php/provide/vod",
-      "name": "天涯资源"
+    "dyttzy": {
+      "api": "http://caiji.dyttzyapi.com/api.php/provide/vod",
+      "name": "电影天堂资源",
+      "detail": "http://caiji.dyttzyapi.com"
     },
-    "ffzy": {
-      "api": "http://ffzy5.tv/api.php/provide/vod",
-      "name": "非凡影视",
-      "detail": "http://ffzy5.tv"
+    "1080zyku": {
+      "api": "https://api.1080zyku.com/inc/apijson.php",
+      "name": "优质1080资源"
     },
-    "zy360": {
-      "api": "https://360zy.com/api.php/provide/vod",
-      "name": "360资源"
+    "jinyingzy": {
+      "api": "https://jyzyapi.com/provide/vod",
+      "name": "金鹰资源",
+      "detail": "https://jinyingzy.com"
     },
-    "maotaizy": {
-      "api": "https://caiji.maotaizy.cc/api.php/provide/vod",
-      "name": "茅台资源"
+    "hongniuzy2": {
+      "api": "https://www.hongniuzy2.com/api.php/provide/vod",
+      "name": "红牛资源"
     },
-    "wolong": {
-      "api": "https://wolongzyw.com/api.php/provide/vod",
-      "name": "卧龙资源"
+    "wujin": {
+      "api": "https://api.wujinapi.me/api.php/provide/vod",
+      "name": "无尽资源"
+    },
+    "zuid": {
+      "api": "https://api.zuidapi.com/api.php/provide/vod",
+      "name": "最大资源"
     },
     "jisu": {
       "api": "https://jszyapi.com/api.php/provide/vod",
       "name": "极速资源",
       "detail": "https://jszyapi.com"
     },
-    "dbzy": {
-      "api": "https://dbzy.tv/api.php/provide/vod",
-      "name": "豆瓣资源"
-    },
-    "aqy": {
-      "api": "https://iqiyizyapi.com/api.php/provide/vod",
-      "name": "爱奇艺资源"
-    },
-    "mdzy": {
-      "api": "https://www.mdzyapi.com/api.php/provide/vod",
-      "name": "魔都资源"
-    },
-    "zuid": {
-      "api": "https://api.zuidapi.com/api.php/provide/vod",
-      "name": "最大资源"
-    },
-    "yinghua": {
-      "api": "https://m3u8.apiyhzy.com/api.php/provide/vod",
-      "name": "樱花资源"
-    },
-    "wujin": {
-      "api": "https://api.wujinapi.me/api.php/provide/vod",
-      "name": "无尽资源"
-    },
-    "wwzy": {
-      "api": "https://wwzy.tv/api.php/provide/vod",
-      "name": "旺旺短剧"
-    },
-    "ikun": {
-      "api": "https://ikunzyapi.com/api.php/provide/vod",
-      "name": "iKun资源"
-    },
-    "lzi": {
-      "api": "https://cj.lziapi.com/api.php/provide/vod",
-      "name": "量子资源站"
-    },
     "subo": {
-      "api": "https://www.subocaiji.com/api.php/provide/vod",
-      "name": "速播"
-    },
-    "maotai": {
-      "api": "https://tyyszyapi.com/api.php/provide/vod/",
-      "name": "天涯影视"
-    },
-    "1080zyku": {
-      "api": "https://api.1080zyku.com/inc/apijson.php",
-      "name": "1080zyku"
-    },
-    "wujinapi_cc": {
-      "api": "https://api.wujinapi.cc/api.php/provide/vod",
-      "name": "wujinapi_cc"
+      "api": "https://subocaiji.com/api.php/provide/vod",
+      "name": "速播资源"
     },
     "guangsuapi": {
       "api": "https://api.guangsuapi.com/api.php/provide/vod",
-      "name": "guangsuapi"
-    },
-    "wujinapi_com": {
-      "api": "https://api.wujinapi.com/api.php/provide/vod",
-      "name": "wujinapi_com"
-    },
-    "wujinapi_net": {
-      "api": "https://api.wujinapi.net/api.php/provide/vod",
-      "name": "wujinapi_net"
-    },
-    "wwzy_api": {
-      "api": "https://api.wwzy.tv/api.php/provide/vod",
-      "name": "wwzy_api"
-    },
-    "zuidazy": {
-      "api": "http://zuidazy.me/api.php/provide/vod",
-      "name": "zuidazy"
-    },
-    "apibdzy": {
-      "api": "https://api.apibdzy.com/api.php/provide/vod",
-      "name": "apibdzy"
-    },
-    "hongniuzy2": {
-      "api": "https://www.hongniuzy2.com/api.php/provide/vod",
-      "name": "hongniuzy2"
+      "name": "光速资源"
     },
     "huyaapi": {
       "api": "https://www.huyaapi.com/api.php/provide/vod",
-      "name": "huyaapi"
+      "name": "虎牙资源"
     },
     "hhzyapi": {
       "api": "https://hhzyapi.com/api.php/provide/vod",
-      "name": "hhzyapi"
+      "name": "豪华资源"
     },
-    "subocaiji": {
-      "api": "https://subocaiji.com/api.php/provide/vod",
-      "name": "subocaiji"
+    "ukuzy": {
+      "api": "https://api.ukuapi88.com/api.php/provide/vod",
+      "name": "U酷影视",
+      "detail": "https://www.ukuzy.com"
     },
-    "jinyingzy": {
-      "api": "https://jinyingzy.com/api.php/provide/vod",
-      "name": "jinyingzy"
+    "xinlang": {
+      "api": "https://api.xinlangapi.com/xinlangapi.php/provide/vod",
+      "name": "新浪资源",
+      "detail": "https://xinlangapi.com"
     },
-    "jyzyapi": {
-      "api": "https://jyzyapi.com/api.php/provide/vod",
-      "name": "jyzyapi"
-    },
-    "ffzyapi": {
-      "api": "https://cj.ffzyapi.com/api.php/provide/vod",
-      "name": "ffzyapi"
-    },
-    "moduapi": {
-      "api": "https://caiji.moduapi.cc/api.php/provide/vod",
-      "name": "moduapi"
-    },
-    "ffzynew": {
-      "api": "https://api.ffzyapi.com/api.php/provide/vod",
-      "name": "ffzynew"
-    },
-    "hongniuzy3": {
-      "api": "https://www.hongniuzy3.com/api.php/provide/vod",
-      "name": "hongniuzy3"
-    },
-    "jyzyapi_provide": {
-      "api": "https://jyzyapi.com/provide/vod",
-      "name": "jyzyapi_provide"
+    "dzzy": {
+      "api": "https://cdn.dzzyapi.com/api.php/provide/vod",
+      "name": "大众资源"
     }
   }
 }
