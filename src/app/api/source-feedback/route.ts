@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { savePlaybackFeedback } from '@/lib/source-ranking/feedback';
+import { resolveRequestNetworkRegion } from '@/lib/source-ranking/network-region';
 import { getSourceRankingRuntime } from '@/lib/source-ranking/runtime';
 
 export const runtime = 'edge';
@@ -16,6 +17,7 @@ const playbackFeedbackSchema = z
     platform: z
       .enum(['apple-hlsjs', 'android-hlsjs', 'desktop-hlsjs'])
       .optional(),
+    networkRegion: z.enum(['cn', 'overseas']).optional(),
     playbackDomain: z.string().trim().max(255).nullable().optional(),
     title: z.string().trim().max(256).optional(),
     playbackMode: z.literal('direct'),
@@ -29,10 +31,9 @@ const playbackFeedbackSchema = z
   })
   .strict();
 
-function resolveSourceRankingEnv(): RuntimeSource | undefined {
+function resolveSourceRankingContext() {
   try {
-    const requestContext = getOptionalRequestContext();
-    return requestContext?.env as RuntimeSource | undefined;
+    return getOptionalRequestContext();
   } catch {
     return undefined;
   }
@@ -67,7 +68,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ saved: false, skipped: true }, { status: 202 });
   }
 
-  const rankingEnv = resolveSourceRankingEnv();
+  const requestContext = resolveSourceRankingContext();
+  const rankingEnv = requestContext?.env as RuntimeSource | undefined;
   const runtimeState = getSourceRankingRuntime(
     rankingEnv || (process.env as unknown as RuntimeSource)
   );
@@ -82,11 +84,23 @@ export async function POST(request: Request) {
     );
   }
 
+  const contextCf = requestContext?.cf as { country?: unknown } | undefined;
+  const regionRequest =
+    !(request as { cf?: { country?: unknown } }).cf?.country &&
+    contextCf?.country
+      ? ({ cf: contextCf, headers: request.headers } as unknown as Request)
+      : request;
+  const networkRegion = resolveRequestNetworkRegion(
+    regionRequest,
+    payload.networkRegion
+  );
+
   try {
     const saved = await savePlaybackFeedback(
       rankingEnv || (process.env as unknown as RuntimeSource),
       {
         ...payload,
+        networkRegion,
         playbackMode: 'direct',
       }
     );

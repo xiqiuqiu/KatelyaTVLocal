@@ -253,6 +253,7 @@ export interface SourcePreferenceResult
   rankingSource?: 'd1' | 'live';
   rankScore?: number;
   rankScoreWithoutCron?: number;
+  routeProfile?: 'cn-direct' | 'cn-hybrid' | 'cn-geofenced' | 'global';
 }
 
 export interface SourcePreferenceRequest {
@@ -260,6 +261,7 @@ export interface SourcePreferenceRequest {
   allowLiveProbeFallback?: boolean;
   checkRankedAvailability?: boolean;
   includeFreshProbeMetrics?: boolean;
+  networkRegion?: 'cn' | 'overseas';
   sources: Array<{
     sourceKey: string;
     episodeUrl: string | null;
@@ -274,11 +276,13 @@ export interface SourcePreferenceResponse {
   generatedAt: number;
   rankingSource?: 'd1' | 'live' | 'mixed';
   confidence?: 'low' | 'medium';
+  networkRegion?: 'cn' | 'overseas';
 }
 
 export interface PlaybackFeedbackInput {
   sourceKey: string;
   platform?: 'apple-hlsjs' | 'android-hlsjs' | 'desktop-hlsjs';
+  networkRegion?: 'cn' | 'overseas';
   playbackDomain?: string | null;
   title?: string;
   playbackMode: SourcePlaybackMode;
