@@ -71,6 +71,8 @@ describe('parseDoubanRexxarRecommendations', () => {
           'https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2932866148.jpg',
         rate: '8.4',
         year: '2026',
+        regions: ['韩国'],
+        genres: ['真人秀'],
       },
       {
         id: '1292720',
@@ -79,6 +81,46 @@ describe('parseDoubanRexxarRecommendations', () => {
           'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2500944103.jpg',
         rate: '9.5',
         year: '',
+      },
+    ]);
+  });
+
+  it('attaches regions and genres from full and yearless card_subtitle values', () => {
+    expect(
+      parseDoubanRexxarRecommendations([
+        {
+          id: '35235425',
+          title: '凡人修仙传',
+          pic: { normal: 'https://img.example/fanren.jpg' },
+          rating: { value: 9.5 },
+          card_subtitle: '2020 / 中国大陆 / 动作 动画 奇幻 / 王裕仁 / 钱文青',
+        },
+        {
+          id: '35555555',
+          title: '仙逆',
+          pic: { normal: 'https://img.example/xianni.jpg' },
+          rating: { value: 8.6 },
+          card_subtitle: '中国大陆 / 动画 奇幻 / 导演',
+        },
+      ])
+    ).toEqual([
+      {
+        id: '35235425',
+        title: '凡人修仙传',
+        poster: 'https://img.example/fanren.jpg',
+        rate: '9.5',
+        year: '2020',
+        regions: ['中国大陆'],
+        genres: ['动作', '动画', '奇幻'],
+      },
+      {
+        id: '35555555',
+        title: '仙逆',
+        poster: 'https://img.example/xianni.jpg',
+        rate: '8.6',
+        year: '',
+        regions: ['中国大陆'],
+        genres: ['动画', '奇幻'],
       },
     ]);
   });
@@ -118,9 +160,9 @@ describe('parseDoubanAlsoLiked', () => {
   });
 
   it('returns [] when the also-liked block is missing or markup changed', () => {
-    expect(parseDoubanAlsoLiked('<html><body>no recommendations</body></html>')).toEqual(
-      []
-    );
+    expect(
+      parseDoubanAlsoLiked('<html><body>no recommendations</body></html>')
+    ).toEqual([]);
     expect(
       parseDoubanAlsoLiked(
         '<div class="recommendations-bd"><p>unexpected markup</p></div>'

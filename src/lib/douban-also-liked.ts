@@ -1,3 +1,4 @@
+import { parseDoubanCardSubtitle } from '@/lib/douban-subtitle';
 import type { DoubanItem } from '@/lib/types';
 
 /**
@@ -44,20 +45,21 @@ export function parseDoubanRexxarRecommendations(
       typeof rateValue === 'number' && Number.isFinite(rateValue)
         ? rateValue.toFixed(1)
         : typeof rateValue === 'string'
-          ? rateValue.trim()
-          : '';
+        ? rateValue.trim()
+        : '';
 
-    const yearMatch =
-      typeof raw.card_subtitle === 'string'
-        ? raw.card_subtitle.match(/(\d{4})/)
-        : null;
+    const subtitle = parseDoubanCardSubtitle(
+      typeof raw.card_subtitle === 'string' ? raw.card_subtitle : ''
+    );
 
     items.push({
       id,
       title,
       poster,
       rate,
-      year: yearMatch?.[1] || '',
+      year: subtitle.year,
+      ...(subtitle.regions.length > 0 ? { regions: subtitle.regions } : {}),
+      ...(subtitle.genres.length > 0 ? { genres: subtitle.genres } : {}),
     });
   }
 

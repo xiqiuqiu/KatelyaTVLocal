@@ -301,6 +301,8 @@ export interface DoubanItem {
   poster: string;
   rate: string;
   year: string;
+  regions?: string[];
+  genres?: string[];
 }
 
 export interface DoubanResult {

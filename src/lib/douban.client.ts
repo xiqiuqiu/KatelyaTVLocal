@@ -1,3 +1,7 @@
+import {
+  type DoubanResolvedSubject,
+  parseDoubanCardSubtitle,
+} from './douban-subtitle';
 import { DoubanItem, DoubanResult } from './types';
 import { getDoubanProxyUrl } from './utils';
 
@@ -105,13 +109,18 @@ export async function fetchDoubanCategories(
     const doubanData: DoubanCategoryApiResponse = await response.json();
 
     // 转换数据格式
-    const list: DoubanItem[] = doubanData.items.map((item) => ({
-      id: item.id,
-      title: item.title,
-      poster: item.pic?.normal || item.pic?.large || '',
-      rate: item.rating?.value ? item.rating.value.toFixed(1) : '',
-      year: item.card_subtitle?.match(/(\d{4})/)?.[1] || '',
-    }));
+    const list: DoubanItem[] = doubanData.items.map((item) => {
+      const subtitle = parseDoubanCardSubtitle(item.card_subtitle);
+      return {
+        id: item.id,
+        title: item.title,
+        poster: item.pic?.normal || item.pic?.large || '',
+        rate: item.rating?.value ? item.rating.value.toFixed(1) : '',
+        year: subtitle.year,
+        ...(subtitle.regions.length > 0 ? { regions: subtitle.regions } : {}),
+        ...(subtitle.genres.length > 0 ? { genres: subtitle.genres } : {}),
+      };
+    });
 
     return {
       code: 200,
@@ -152,10 +161,12 @@ export type DoubanRecommendsClientResult = {
   message: string;
   alsoLiked: DoubanItem[];
   genreFallback: DoubanItem[];
+  resolvedSubject?: DoubanResolvedSubject;
 };
 
 export type DoubanRecommendsParams = {
   title: string;
+  year?: string;
   class?: string;
   type?: 'movie' | 'tv';
   doubanId?: number;
@@ -170,6 +181,9 @@ export async function getDoubanRecommends(
 ): Promise<DoubanRecommendsClientResult> {
   const search = new URLSearchParams();
   search.set('title', params.title);
+  if (params.year?.trim()) {
+    search.set('year', params.year.trim());
+  }
   if (params.class?.trim()) {
     search.set('class', params.class.trim());
   }
