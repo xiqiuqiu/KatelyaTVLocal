@@ -61,15 +61,19 @@ import {
   getInitialHlsBandwidthEstimate,
   isTerminalDeadHttpStatus,
   isTransientTimeoutErrorDetails,
+  RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS,
   resolveHlsPlaybackPolicy,
+  resolveRecoverySeekSettleDeadlineMs,
 } from '@/lib/hls-playback-policy';
 import {
   type HlsRecoveryAction,
+  classifyVideoSeekedOwnership,
   getHlsPlaybackNudgeTime,
   getHlsRecoveryGuardPlaybackUrl,
   getHlsRecoveryPlan,
   getHlsRecoveryProgressUpdate,
   isCollapsedMediaTimeline,
+  resolveHlsRecoveryIsSeeking,
   resolveHlsRestartLoadPosition,
   resolveRememberedPlayhead,
   shouldResetHlsStallWindowAfterProgress,
@@ -186,11 +190,15 @@ import {
   shouldIgnoreSourceChangeTimeout,
 } from '@/lib/playback-source-switch';
 import {
+  type EmpiricalVideoBitrateState,
   CHRONIC_STUTTER_NETWORK_SLOW_COOLDOWN_MS,
   CHRONIC_STUTTER_NETWORK_SLOW_MESSAGE,
+  createEmpiricalVideoBitrateState,
   createPlaybackStarvationState,
   evaluateChronicStutterSwitchCandidate,
+  getEmpiricalVideoBitrateBps,
   getForwardBufferSeconds,
+  recordEmpiricalVideoBitrateSample,
   resetPlaybackStarvationForR2Seek,
   resetPlaybackStarvationForVisibilityHidden,
   samplePlaybackStarvation,
@@ -320,7 +328,6 @@ const PROGRESSIVE_SOURCE_PROBE_SOFT_TIMEOUT_MS = 3500;
 const PROGRESSIVE_SOURCE_PROBE_MAX_TIMEOUT_MS = 6500;
 const RECOVERY_SOURCE_PROBE_TIMEOUT_MS = RECOVERY_PROBE_DEFAULT_TIMEOUT_MS;
 const PROGRESSIVE_SOURCE_PROBE_BUFFER_SECONDS = 5;
-const RECOVERY_SEEK_SETTLE_TIMEOUT_MS = 3500;
 const KEY_SEEK_DEBOUNCE_MS = 120;
 const HLS_RESUME_GRACE_PREVIEW_MS = Number(
   process.env.NEXT_PUBLIC_HLS_RESUME_GRACE_PREVIEW_MS
@@ -1695,8 +1702,17 @@ function usePlayPageSession() {
     })
   );
   const playbackQualityRef = useLazyRef(() => createPlaybackQualityReporter());
+  const networkSuspectActiveRef = useRef(false);
   const playbackQoeRef = useLazyRef(() =>
     createPlaybackQoeObserver((record, event) => {
+      if (record.attribution === 'network_suspect') {
+        networkSuspectActiveRef.current = true;
+      } else if (
+        event === 'qoe.uninterrupted' ||
+        record.attribution === 'source_fault'
+      ) {
+        networkSuspectActiveRef.current = false;
+      }
       playbackQualityRef.current.visit(record);
       if (playbackDebugEnabledRef.current) {
         emitPlaybackDebugLog(
@@ -1731,6 +1747,7 @@ function usePlayPageSession() {
     },
     onWatched?: () => void
   ) => {
+    networkSuspectActiveRef.current = false;
     (playbackQoeRef.current as PlaybackQoeObserverWithSource).start(
       input,
       onWatched
@@ -1745,6 +1762,7 @@ function usePlayPageSession() {
     return false;
   };
   const advancePlaybackQoeEpisode = (sourceKey?: string | null) => {
+    networkSuspectActiveRef.current = false;
     (playbackQoeRef.current as PlaybackQoeObserverWithSource).nextEpisode(
       sourceKey
     );
@@ -2781,6 +2799,11 @@ function usePlayPageSession() {
     })
   );
   const systemSeekInFlightRef = useRef(false);
+  /**
+   * Stays true even after `RECOVERY_SEEK_SETTLE_*` clears `systemSeekInFlightRef`
+   * until `video.seeked` arrives or a confirmed user seek takes ownership (D2).
+   */
+  const systemSeekResidualRef = useRef(false);
   const systemSeekTimeoutTimerRef = useRef<number | null>(null);
   const adSkipSeekInFlightWindowKeyRef = useRef<string | null>(null);
   const pendingUserSeekGestureUntilRef = useRef(0);
@@ -2794,11 +2817,13 @@ function usePlayPageSession() {
     activeFragZeroBytes: boolean;
     activeFragSn: number | string | null;
     activeFrag: { stats?: { loaded?: number } } | null;
+    empiricalBitrate: EmpiricalVideoBitrateState;
   }>({
     recentFragmentBitrateBps: null,
     activeFragZeroBytes: false,
     activeFragSn: null,
     activeFrag: null,
+    empiricalBitrate: createEmpiricalVideoBitrateState(),
   });
   const activeMediaAttemptHandlersRef = useRef<{
     onTimeupdate: (video: HTMLVideoElement) => boolean;
@@ -3947,8 +3972,11 @@ function usePlayPageSession() {
     }
   };
 
-  const clearSystemSeekInFlight = () => {
+  const clearSystemSeekInFlight = (options?: { keepResidual?: boolean }) => {
     systemSeekInFlightRef.current = false;
+    if (!options?.keepResidual) {
+      systemSeekResidualRef.current = false;
+    }
     adSkipSeekInFlightWindowKeyRef.current = null;
     if (
       typeof window !== 'undefined' &&
@@ -3964,6 +3992,7 @@ function usePlayPageSession() {
     kind?: 'R1' | 'R2' | 'resume';
   }) => {
     systemSeekInFlightRef.current = true;
+    systemSeekResidualRef.current = true;
     if (
       typeof window !== 'undefined' &&
       systemSeekTimeoutTimerRef.current !== null
@@ -3976,35 +4005,62 @@ function usePlayPageSession() {
     }
     const timeoutSessionId = hlsRecoveryStateRef.current.playbackSessionId;
     const timeoutKind = options.kind;
-    systemSeekTimeoutTimerRef.current = window.setTimeout(() => {
-      systemSeekTimeoutTimerRef.current = null;
-      if (hlsRecoveryStateRef.current.playbackSessionId !== timeoutSessionId) {
-        return;
-      }
-      systemSeekInFlightRef.current = false;
-      const inFlight = playbackSessionStateRef.current.recoveryInFlight;
-      if (inFlight !== 'R1' && inFlight !== 'R2' && inFlight !== 'resume') {
-        return;
-      }
-      const timeoutResult = dispatchPlaybackSessionEvent({
-        type: 'recovery.seekTimeout',
-        kind: timeoutKind,
-        snapshot: getCurrentVideoSnapshot(),
-        nowMs: Date.now(),
-      });
-      const switchEffect = timeoutResult.effects.find(
-        (
-          effect
-        ): effect is Extract<PlaybackSessionEffect, { type: 'switchSource' }> =>
-          effect.type === 'switchSource'
-      );
-      if (switchEffect) {
-        void runAutoRecoverySourceSwitch(
-          switchEffect,
-          '恢复定位超时，自动切换播放源'
+    const seekStartedAtMs = Date.now();
+    const scheduleSeekSettleCheck = (delayMs: number) => {
+      systemSeekTimeoutTimerRef.current = window.setTimeout(() => {
+        systemSeekTimeoutTimerRef.current = null;
+        if (
+          hlsRecoveryStateRef.current.playbackSessionId !== timeoutSessionId
+        ) {
+          return;
+        }
+        const inFlight = playbackSessionStateRef.current.recoveryInFlight;
+        if (inFlight !== 'R1' && inFlight !== 'R2' && inFlight !== 'resume') {
+          systemSeekInFlightRef.current = false;
+          return;
+        }
+        const throughput = hlsThroughputRef.current;
+        const activeFragLoaded = throughput.activeFrag?.stats?.loaded ?? 0;
+        const hasActiveFragProgress = Boolean(
+          throughput.activeFrag
+            ? activeFragLoaded > 0
+            : !throughput.activeFragZeroBytes && throughput.activeFragSn != null
         );
-      }
-    }, RECOVERY_SEEK_SETTLE_TIMEOUT_MS);
+        const deadline = resolveRecoverySeekSettleDeadlineMs({
+          startedAtMs: seekStartedAtMs,
+          nowMs: Date.now(),
+          hasActiveFragProgress,
+        });
+        if (!deadline.expired && deadline.remainingMs > 0) {
+          scheduleSeekSettleCheck(deadline.remainingMs);
+          return;
+        }
+        // Keep `systemSeekResidualRef` true until `video.seeked` arrives or
+        // a confirmed user seek takes ownership (D2).
+        systemSeekInFlightRef.current = false;
+        const timeoutResult = dispatchPlaybackSessionEvent({
+          type: 'recovery.seekTimeout',
+          kind: timeoutKind,
+          snapshot: getCurrentVideoSnapshot(),
+          nowMs: Date.now(),
+        });
+        const switchEffect = timeoutResult.effects.find(
+          (
+            effect
+          ): effect is Extract<
+            PlaybackSessionEffect,
+            { type: 'switchSource' }
+          > => effect.type === 'switchSource'
+        );
+        if (switchEffect) {
+          void runAutoRecoverySourceSwitch(
+            switchEffect,
+            '恢复定位超时，自动切换播放源'
+          );
+        }
+      }, delayMs);
+    };
+    scheduleSeekSettleCheck(RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS);
   };
 
   const rememberCurrentPlaybackBadPoint = (
@@ -4107,12 +4163,24 @@ function usePlayPageSession() {
         : -1;
     const activeLevel =
       currentLevelIndex >= 0 ? hls?.levels?.[currentLevelIndex] : undefined;
-    const videoBitrateBps =
+    const manifestBitrateBps =
       activeLevel?.averageBitrate || activeLevel?.bitrate || null;
     const throughput = hlsThroughputRef.current;
+    const videoBitrateBps =
+      manifestBitrateBps ??
+      getEmpiricalVideoBitrateBps(throughput.empiricalBitrate);
     const activeFragZeroBytes = throughput.activeFrag
       ? (throughput.activeFrag.stats?.loaded ?? 0) === 0
       : throughput.activeFragZeroBytes;
+    const activeFragInFlight = Boolean(
+      throughput.activeFrag || throughput.activeFragZeroBytes
+    );
+    const effectiveSeeking = resolveHlsRecoveryIsSeeking({
+      authorityMode: getPlaybackIntentAuthorityMode(),
+      sessionPlaybackIntent: playbackSessionStateRef.current.playbackIntent,
+      legacyIsSeeking: hlsRecoveryStateRef.current.isSeeking,
+      videoSeeking: video.seeking,
+    });
     const forwardBufferSeconds = getForwardBufferSecondsFromVideo(video);
     const sample = samplePlaybackStarvation(playbackStarvationRef.current, {
       nowMs: Date.now(),
@@ -4120,14 +4188,18 @@ function usePlayPageSession() {
       forwardBufferSeconds,
       playbackRate: video.playbackRate,
       paused: video.paused,
-      seeking: video.seeking || hlsRecoveryStateRef.current.isSeeking,
+      seeking: effectiveSeeking,
       ended: video.ended,
       isWaiting:
-        video.readyState < 3 && !video.paused && !video.seeking && !video.ended,
+        video.readyState < 3 &&
+        !video.paused &&
+        !effectiveSeeking &&
+        !video.ended,
       throughputGate: {
         recentFragmentBitrateBps: throughput.recentFragmentBitrateBps,
         videoBitrateBps,
         activeFragZeroBytes,
+        activeFragInFlight,
         r2AttemptedInEpisode:
           playbackSessionStateRef.current.r2AttemptCount > 0,
       },
@@ -4468,16 +4540,33 @@ function usePlayPageSession() {
       historyIntentVersionRef.current += 1;
       episodeHistoryPendingRef.current = false;
     }
+    if (
+      event.type === 'user.switchSource' ||
+      event.type === 'user.switchEpisode'
+    ) {
+      networkSuspectActiveRef.current = false;
+    }
     const previousProbe =
       playbackSessionStateRef.current.deferredSourceRecovery?.probe;
     const previousStartup = playbackSessionStateRef.current.startup;
     const previousBadPoints = playbackSessionStateRef.current.badPoints;
+    const previousRecoveryInFlight =
+      playbackSessionStateRef.current.recoveryInFlight;
     const result = reducePlaybackSession(
       playbackSessionStateRef.current,
       event,
       getResumeStartupProgress()
     );
     playbackSessionStateRef.current = result.state;
+    if (
+      (previousRecoveryInFlight === 'R1' ||
+        previousRecoveryInFlight === 'R2' ||
+        previousRecoveryInFlight === 'resume') &&
+      result.state.recoveryInFlight === null &&
+      !adSkipSeekInFlightWindowKeyRef.current
+    ) {
+      clearSystemSeekInFlight({ keepResidual: true });
+    }
     if (
       previousProbe &&
       previousProbe !== result.state.deferredSourceRecovery?.probe
@@ -4552,6 +4641,14 @@ function usePlayPageSession() {
       },
       onEmitDebugEvent: (effect) => {
         emitPlaybackDebugLog(effect.eventType, effect.message, effect.details);
+        if (effect.eventType === 'recovery.network-suspect-hold') {
+          const nowMs = Date.now();
+          if (nowMs >= chronicStutterCooldownUntilRef.current) {
+            chronicStutterCooldownUntilRef.current =
+              nowMs + CHRONIC_STUTTER_NETWORK_SLOW_COOLDOWN_MS;
+            showNetworkSlowNotice(CHRONIC_STUTTER_NETWORK_SLOW_MESSAGE);
+          }
+        }
       },
       onSkipAdWindow: (effect) => {
         // 全平台统一：Ad Skip Window 一律通过 seek 跳过（退役物理删分片）。
@@ -5200,6 +5297,7 @@ function usePlayPageSession() {
       activeFragZeroBytes: false,
       activeFragSn: null,
       activeFrag: null,
+      empiricalBitrate: createEmpiricalVideoBitrateState(),
     };
     hlsRecoveryStateRef.current.stallCount = 0;
     hlsRecoveryStateRef.current.stallWindowStartedAt = 0;
@@ -5233,6 +5331,7 @@ function usePlayPageSession() {
       activeFragZeroBytes: false,
       activeFragSn: null,
       activeFrag: null,
+      empiricalBitrate: createEmpiricalVideoBitrateState(),
     };
     const state = hlsRecoveryStateRef.current;
     state.playbackSessionId += 1;
@@ -5623,6 +5722,7 @@ function usePlayPageSession() {
       }
     }
     activeMediaAttemptHandlersRef.current?.onUserSeek();
+    clearSystemSeekInFlight();
     dispatchPlaybackSessionEvent({
       type: 'user.seekStarted',
       nowMs: now,
@@ -5827,6 +5927,7 @@ function usePlayPageSession() {
         platform: getPlaybackRuntimePlatform(),
         stallCandidate: true,
         starved: true,
+        networkSuspect: networkSuspectActiveRef.current,
       },
     });
     const switchEffect = sessionResult.effects.find(
@@ -5946,6 +6047,7 @@ function usePlayPageSession() {
       badPoints: playbackSessionStateRef.current.badPoints,
       sourceKey: getCurrentSourceKey(),
       mode: 'same-source',
+      preferExistingWithoutRewind: true,
     });
     if (escape.action === 'skip-forward' && escape.resumeTime != null) {
       if (escape.recordBadPointAt != null) {
@@ -10868,6 +10970,7 @@ function usePlayPageSession() {
             activeFragZeroBytes: false,
             activeFragSn: null,
             activeFrag: null,
+            empiricalBitrate: createEmpiricalVideoBitrateState(),
           };
           const qualityAttemptId = sourceChangeAttemptIdRef.current;
           const qualitySessionId =
@@ -11115,17 +11218,58 @@ function usePlayPageSession() {
               }
             });
           }
+          const clearActiveFragTracking = (frag?: {
+            type?: string;
+            sn?: number | string;
+          }) => {
+            if (
+              frag &&
+              (frag.type !== 'main' ||
+                frag.sn === 'initSegment' ||
+                (hlsThroughputRef.current.activeFragSn !== null &&
+                  frag.sn !== undefined &&
+                  frag.sn !== hlsThroughputRef.current.activeFragSn))
+            ) {
+              return;
+            }
+            hlsThroughputRef.current.activeFragZeroBytes = false;
+            hlsThroughputRef.current.activeFragSn = null;
+            hlsThroughputRef.current.activeFrag = null;
+          };
           const fragLoadProgressEvent = (
             Hls.Events as unknown as Record<string, string | undefined>
           ).FRAG_LOAD_PROGRESS;
           if (fragLoadProgressEvent) {
             hls.on(fragLoadProgressEvent as any, (_event: any, data: any) => {
               if (!isCurrentMedia()) return;
-              const loaded = data?.frag?.stats?.loaded ?? 0;
+              const frag = data?.frag;
+              if (
+                frag &&
+                (frag.type !== 'main' ||
+                  frag.sn === 'initSegment' ||
+                  (hlsThroughputRef.current.activeFragSn !== null &&
+                    frag.sn !== undefined &&
+                    frag.sn !== hlsThroughputRef.current.activeFragSn))
+              ) {
+                return;
+              }
+              const loaded = frag?.stats?.loaded ?? 0;
               if (loaded > 0) {
                 hlsThroughputRef.current.activeFragZeroBytes = false;
               }
             });
+          }
+          const fragLoadEmergencyAbortedEvent = (
+            Hls.Events as unknown as Record<string, string | undefined>
+          ).FRAG_LOAD_EMERGENCY_ABORTED;
+          if (fragLoadEmergencyAbortedEvent) {
+            hls.on(
+              fragLoadEmergencyAbortedEvent as any,
+              (_event: any, data: any) => {
+                if (!isCurrentMedia()) return;
+                clearActiveFragTracking(data?.frag);
+              }
+            );
           }
           if (Hls.Events.FRAG_LOADED) {
             hls.on(Hls.Events.FRAG_LOADED, (_event: any, data: any) => {
@@ -11138,7 +11282,7 @@ function usePlayPageSession() {
               const loaded = stats?.loaded ?? 0;
               const loading = stats?.loading;
               const elapsedMs = loading
-                ? (loading.end ?? 0) - (loading.first || loading.start || 0)
+                ? (loading.end ?? 0) - (loading.start || loading.first || 0)
                 : 0;
               if (
                 Number.isFinite(loaded) &&
@@ -11149,7 +11293,15 @@ function usePlayPageSession() {
                 hlsThroughputRef.current.recentFragmentBitrateBps =
                   (loaded * 8 * 1000) / elapsedMs;
               }
+              const durationSeconds =
+                typeof frag.duration === 'number' ? frag.duration : 0;
+              hlsThroughputRef.current.empiricalBitrate =
+                recordEmpiricalVideoBitrateSample(
+                  hlsThroughputRef.current.empiricalBitrate,
+                  { loadedBytes: loaded, durationSeconds }
+                );
               hlsThroughputRef.current.activeFragZeroBytes = false;
+              hlsThroughputRef.current.activeFragSn = null;
               hlsThroughputRef.current.activeFrag = null;
             });
           }
@@ -11302,9 +11454,14 @@ function usePlayPageSession() {
               isSameVideoElement: artPlayerRef.current?.video === hlsVideo,
               isEnded: video.ended,
               isUserPaused: useLegacyGuard ? legacyIsUserPaused : false,
-              isSeeking: useLegacyGuard
-                ? state.isSeeking || video.seeking
-                : video.seeking && !fatal,
+              isSeeking: resolveHlsRecoveryIsSeeking({
+                authorityMode: getPlaybackIntentAuthorityMode(),
+                sessionPlaybackIntent:
+                  playbackSessionStateRef.current.playbackIntent,
+                legacyIsSeeking: state.isSeeking,
+                videoSeeking: video.seeking,
+                fatal,
+              }),
               nowMs: now,
               manualInteractionUntilMs: useLegacyGuard
                 ? state.manualInteractionUntil
@@ -11387,6 +11544,18 @@ function usePlayPageSession() {
                   (video.currentTime || 0) >= 1)
             );
 
+            const isWaitingTimeout = errorDetails === 'waitingTimeout';
+            const isTransientTimeout = Boolean(options?.transientTimeout);
+            const confirmedFault =
+              !isWaitingTimeout &&
+              !isTransientTimeout &&
+              Boolean(
+                singleSegmentFault ||
+                  errorClass === 'media' ||
+                  fatal ||
+                  errorDetails === 'fragLoadError'
+              );
+
             // Session recovery authority: HLS feeds evidence only; no private R ladder.
             if (isPlaybackRecoverySessionAuthorityEnabled()) {
               syncPlaybackSessionSources();
@@ -11400,6 +11569,8 @@ function usePlayPageSession() {
                   hardFailure: fatal,
                   errorClass,
                   singleSegmentFault,
+                  confirmedFault,
+                  networkSuspect: networkSuspectActiveRef.current,
                   transientTimeout: Boolean(options?.transientTimeout),
                   terminalHttpDead: Boolean(options?.terminalHttpDead),
                   faultFragmentEndSeconds:
@@ -11781,9 +11952,13 @@ function usePlayPageSession() {
                     artPlayerRef.current?.video === timerVideo,
                   isEnded: video.ended,
                   isUserPaused: useLegacyGuard ? legacyIsUserPaused : false,
-                  isSeeking: useLegacyGuard
-                    ? state.isSeeking || video.seeking
-                    : video.seeking,
+                  isSeeking: resolveHlsRecoveryIsSeeking({
+                    authorityMode: getPlaybackIntentAuthorityMode(),
+                    sessionPlaybackIntent:
+                      playbackSessionStateRef.current.playbackIntent,
+                    legacyIsSeeking: state.isSeeking,
+                    videoSeeking: video.seeking,
+                  }),
                   nowMs: now,
                   manualInteractionUntilMs: useLegacyGuard
                     ? state.manualInteractionUntil
@@ -11888,7 +12063,13 @@ function usePlayPageSession() {
               hls.config.startPosition === startPosition &&
               resumeTimeRef.current === startPosition &&
               Math.abs(video.currentTime - startPosition) <= 0.05;
-            if (systemSeekInFlightRef.current || initialHlsSeek) {
+            const hasConfirmedUserSeekGesture =
+              scrubberDragActiveRef.current ||
+              Date.now() <= pendingUserSeekGestureUntilRef.current;
+            if (
+              initialHlsSeek ||
+              (systemSeekInFlightRef.current && !hasConfirmedUserSeekGesture)
+            ) {
               return;
             }
             markHlsUserSeeking(video.currentTime || 0);
@@ -11896,7 +12077,12 @@ function usePlayPageSession() {
 
           const handleVideoSeeked = () => {
             resetProgressiveSourceProbeStability();
-            if (systemSeekInFlightRef.current) {
+            const ownership = classifyVideoSeekedOwnership({
+              systemSeekInFlight: systemSeekInFlightRef.current,
+              systemSeekResidual: systemSeekResidualRef.current,
+              initialHlsSeek,
+            });
+            if (ownership === 'system-in-flight') {
               const settledAdSkipKey = adSkipSeekInFlightWindowKeyRef.current;
               clearSystemSeekInFlight();
               if (settledAdSkipKey) {
@@ -11916,7 +12102,18 @@ function usePlayPageSession() {
               }
               return;
             }
-            if (initialHlsSeek) {
+            if (ownership === 'system-residual') {
+              systemSeekResidualRef.current = false;
+              if (
+                playbackSessionStateRef.current.playbackIntent !==
+                  'user-paused' &&
+                video.paused
+              ) {
+                void video.play().catch(() => undefined);
+              }
+              return;
+            }
+            if (ownership === 'initial-hls') {
               initialHlsSeek = false;
               return;
             }
@@ -12005,6 +12202,14 @@ function usePlayPageSession() {
             const fatal = Boolean(data?.fatal);
             const errorType = data?.type as string | undefined;
             const errorDetails = data?.details as string | undefined;
+
+            if (
+              errorDetails === 'fragLoadError' ||
+              errorDetails === 'fragLoadTimeOut' ||
+              errorDetails === 'fragLoadAborted'
+            ) {
+              clearActiveFragTracking(data?.frag);
+            }
 
             // Track HTTP 401/403 auth failures so alternate tokenized sources
             // on the same episodeMediaKey remain eligible in recovery selection.

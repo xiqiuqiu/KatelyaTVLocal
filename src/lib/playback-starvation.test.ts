@@ -2,9 +2,18 @@ import {
   CHRONIC_STUTTER_NETWORK_SLOW_COOLDOWN_MS,
   CHRONIC_STUTTER_NETWORK_SLOW_MESSAGE,
   CHRONIC_STUTTER_WINDOW_MS,
+  createEmpiricalVideoBitrateState,
   createPlaybackStarvationState,
+  EMPIRICAL_BITRATE_MAX_BPS,
+  EMPIRICAL_BITRATE_MIN_BPS,
+  EMPIRICAL_BITRATE_MIN_BYTES,
+  EMPIRICAL_BITRATE_MIN_DURATION_SECONDS,
+  EMPIRICAL_BITRATE_MIN_SAMPLES,
+  EMPIRICAL_BITRATE_WINDOW_SIZE,
   evaluateChronicStutterSwitchCandidate,
+  getEmpiricalVideoBitrateBps,
   getForwardBufferSeconds,
+  recordEmpiricalVideoBitrateSample,
   resetPlaybackStarvationForR2Seek,
   resetPlaybackStarvationForVisibilityHidden,
   samplePlaybackStarvation,
@@ -363,6 +372,475 @@ describe('playback starvation', () => {
     it('provides a clean reset helper for R2 seek initiation', () => {
       const reset = resetPlaybackStarvationForR2Seek();
       expect(reset).toEqual(createPlaybackStarvationState());
+    });
+
+    it('does not snap back from 12s to 6s when activeFragZeroBytes flips false while activeFragInFlight stays true', () => {
+      let state = createPlaybackStarvationState();
+      const baseGate = {
+        recentFragmentBitrateBps: 4_500_000,
+        videoBitrateBps: 2_500_000, // 1.8x >= 1.5x
+        r2AttemptedInEpisode: false,
+      };
+
+      // t = 0s: runway enters starvation while waiting on slow TTFB (0 bytes received)
+      state = samplePlaybackStarvation(state, {
+        nowMs: 10_000,
+        currentTime: 60,
+        forwardBufferSeconds: 0.1,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: true,
+          activeFragInFlight: true,
+        },
+      }).state;
+
+      // t = 6.5s: TTFB resolves and body begins streaming -> activeFragZeroBytes flips false,
+      // while activeFragInFlight remains true. Must stay deferred instead of snapping back to 6s.
+      const streamingAt6500 = samplePlaybackStarvation(state, {
+        nowMs: 16_500,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: false,
+          activeFragInFlight: true,
+        },
+      });
+      expect(streamingAt6500.starved).toBe(false);
+      expect(streamingAt6500.deferredByThroughputGate).toBe(true);
+
+      // t = 7.0s: still streaming body -> still deferred
+      const streamingAt7000 = samplePlaybackStarvation(streamingAt6500.state, {
+        nowMs: 17_000,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: false,
+          activeFragInFlight: true,
+        },
+      });
+      expect(streamingAt7000.starved).toBe(false);
+      expect(streamingAt7000.deferredByThroughputGate).toBe(true);
+
+      // t = 8.5s: segment completes and rebuilds forward buffer -> no premature starvation-switch
+      const completedAt8500 = samplePlaybackStarvation(streamingAt7000.state, {
+        nowMs: 18_500,
+        currentTime: 60.2,
+        forwardBufferSeconds: 6.0,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: false,
+          activeFragInFlight: false,
+        },
+      });
+      expect(completedAt8500.starved).toBe(false);
+      expect(completedAt8500.reason).toBeNull();
+      expect(completedAt8500.state.runwayStarvingSinceMs).toBeNull();
+    });
+
+    it('still fires low-buffer at 12.0s cap if an in-flight streaming segment never completes', () => {
+      let state = createPlaybackStarvationState();
+      const baseGate = {
+        recentFragmentBitrateBps: 4_500_000,
+        videoBitrateBps: 2_500_000,
+        r2AttemptedInEpisode: false,
+        maxDeferMs: 20_000, // must still remain capped at 12,000ms
+      };
+
+      state = samplePlaybackStarvation(state, {
+        nowMs: 20_000,
+        currentTime: 120,
+        forwardBufferSeconds: 0.1,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: true,
+          activeFragInFlight: true,
+        },
+      }).state;
+
+      // Body starts streaming at +6.5s, stays in flight past 11.5s
+      const at11500 = samplePlaybackStarvation(state, {
+        nowMs: 31_500,
+        currentTime: 120,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: false,
+          activeFragInFlight: true,
+        },
+      });
+      expect(at11500.starved).toBe(false);
+      expect(at11500.deferredByThroughputGate).toBe(true);
+
+      // At +12.0s cap -> starves with low-buffer even though fragment is still in flight
+      const at12000 = samplePlaybackStarvation(at11500.state, {
+        nowMs: 20_000 + STARVATION_THROUGHPUT_DEFER_MAX_MS,
+        currentTime: 120,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          ...baseGate,
+          activeFragZeroBytes: false,
+          activeFragInFlight: true,
+        },
+      });
+      expect(at12000.starved).toBe(true);
+      expect(at12000.reason).toBe('low-buffer');
+    });
+
+    it('still enforces 6000ms R3 when activeFragInFlight is false/omitted or R2 attempted or >1 rebuffer', () => {
+      const start = samplePlaybackStarvation(createPlaybackStarvationState(), {
+        nowMs: 1_000,
+        currentTime: 60,
+        forwardBufferSeconds: 0.1,
+        throughputGate: {
+          recentFragmentBitrateBps: 4_500_000,
+          videoBitrateBps: 2_500_000,
+          activeFragZeroBytes: false,
+          activeFragInFlight: false,
+          r2AttemptedInEpisode: false,
+        },
+      }).state;
+
+      const noInFlight = samplePlaybackStarvation(start, {
+        nowMs: 1_000 + STARVATION_SUSTAIN_MS,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          recentFragmentBitrateBps: 4_500_000,
+          videoBitrateBps: 2_500_000,
+          activeFragZeroBytes: false,
+          activeFragInFlight: false,
+          r2AttemptedInEpisode: false,
+        },
+      });
+      expect(noInFlight.starved).toBe(true);
+      expect(noInFlight.reason).toBe('low-buffer');
+
+      const afterR2 = samplePlaybackStarvation(start, {
+        nowMs: 1_000 + STARVATION_SUSTAIN_MS,
+        currentTime: 60,
+        forwardBufferSeconds: 0,
+        throughputGate: {
+          recentFragmentBitrateBps: 4_500_000,
+          videoBitrateBps: 2_500_000,
+          activeFragZeroBytes: false,
+          activeFragInFlight: true,
+          r2AttemptedInEpisode: true,
+        },
+      });
+      expect(afterR2.starved).toBe(true);
+
+      const multiRebuffer = samplePlaybackStarvation(
+        { ...start, rebufferTimesMs: [500, 900] },
+        {
+          nowMs: 1_000 + STARVATION_SUSTAIN_MS,
+          currentTime: 60,
+          forwardBufferSeconds: 0,
+          throughputGate: {
+            recentFragmentBitrateBps: 4_500_000,
+            videoBitrateBps: 2_500_000,
+            activeFragZeroBytes: false,
+            activeFragInFlight: true,
+            r2AttemptedInEpisode: false,
+          },
+        }
+      );
+      expect(multiRebuffer.starved).toBe(true);
+    });
+  });
+
+  describe('empirical video bitrate estimator for single-variant playlists', () => {
+    it('exports expected constants and requires at least 2 valid samples', () => {
+      expect(EMPIRICAL_BITRATE_WINDOW_SIZE).toBe(5);
+      expect(EMPIRICAL_BITRATE_MIN_SAMPLES).toBe(2);
+      expect(EMPIRICAL_BITRATE_MIN_DURATION_SECONDS).toBe(1);
+      expect(EMPIRICAL_BITRATE_MIN_BYTES).toBe(16 * 1024);
+      expect(EMPIRICAL_BITRATE_MIN_BPS).toBe(200_000);
+      expect(EMPIRICAL_BITRATE_MAX_BPS).toBe(25_000_000);
+
+      const initial = createEmpiricalVideoBitrateState();
+      expect(initial.samplesBps).toEqual([]);
+      expect(getEmpiricalVideoBitrateBps(initial)).toBeNull();
+
+      const afterOne = recordEmpiricalVideoBitrateSample(initial, {
+        loadedBytes: 1_500_000, // 2.0 Mbps over 6s
+        durationSeconds: 6,
+      });
+      expect(initial.samplesBps).toEqual([]); // pure / immutable
+      expect(afterOne.samplesBps).toEqual([2_000_000]);
+      expect(getEmpiricalVideoBitrateBps(afterOne)).toBeNull();
+
+      const afterTwo = recordEmpiricalVideoBitrateSample(afterOne, {
+        loadedBytes: 2_250_000, // 3.0 Mbps over 6s
+        durationSeconds: 6,
+      });
+      expect(afterTwo.samplesBps).toEqual([2_000_000, 3_000_000]);
+      expect(getEmpiricalVideoBitrateBps(afterTwo)).toBe(2_500_000);
+    });
+
+    it('ignores short splice/tail segments (<1s or <16KB) and non-finite inputs', () => {
+      let state = createEmpiricalVideoBitrateState();
+      const invalidSamples = [
+        { loadedBytes: 500_000, durationSeconds: 0.45 }, // IDR splice < 1s
+        { loadedBytes: 500_000, durationSeconds: 0.99 },
+        { loadedBytes: 500_000, durationSeconds: 0 },
+        { loadedBytes: 500_000, durationSeconds: -2 },
+        { loadedBytes: 16 * 1024 - 1, durationSeconds: 4 }, // tiny tail < 16KB
+        { loadedBytes: 0, durationSeconds: 4 },
+        { loadedBytes: -100_000, durationSeconds: 4 },
+        { loadedBytes: Number.NaN, durationSeconds: 6 },
+        { loadedBytes: 1_500_000, durationSeconds: Number.NaN },
+        { loadedBytes: Number.POSITIVE_INFINITY, durationSeconds: 6 },
+        { loadedBytes: 1_500_000, durationSeconds: Number.POSITIVE_INFINITY },
+      ];
+
+      for (const sample of invalidSamples) {
+        state = recordEmpiricalVideoBitrateSample(state, sample);
+      }
+
+      expect(state.samplesBps).toEqual([]);
+      expect(getEmpiricalVideoBitrateBps(state)).toBeNull();
+    });
+
+    it('clamps extreme bitrates to [200_000, 25_000_000] and retains a rolling window of 5', () => {
+      let state = createEmpiricalVideoBitrateState();
+
+      // Low extreme: 16KB over 10s = 13,107.2 bps -> clamped to 200,000
+      state = recordEmpiricalVideoBitrateSample(state, {
+        loadedBytes: 16 * 1024,
+        durationSeconds: 10,
+      });
+      // High extreme: 40MB over 1s = 320,000,000 bps -> clamped to 25,000,000
+      state = recordEmpiricalVideoBitrateSample(state, {
+        loadedBytes: 40_000_000,
+        durationSeconds: 1,
+      });
+      expect(state.samplesBps).toEqual([200_000, 25_000_000]);
+      expect(getEmpiricalVideoBitrateBps(state)).toBe(12_600_000);
+
+      // Push 5 normal 3 Mbps samples so both extremes are evicted from the 5-sample window
+      for (let i = 0; i < 5; i += 1) {
+        state = recordEmpiricalVideoBitrateSample(state, {
+          loadedBytes: 2_250_000,
+          durationSeconds: 6,
+        });
+      }
+      expect(state.samplesBps).toHaveLength(5);
+      expect(getEmpiricalVideoBitrateBps(state)).toBe(3_000_000);
+    });
+
+    it('stays within ~5% on VBR quiet->action bursts with a 0.45s IDR splice', () => {
+      const nominalBps = 3_000_000;
+      let state = createEmpiricalVideoBitrateState();
+
+      const segments: Array<{ loadedBytes: number; durationSeconds: number }> =
+        [
+          // Quiet intro segments (~2.85–3.00 Mbps)
+          { loadedBytes: (2_850_000 * 6) / 8, durationSeconds: 6 },
+          { loadedBytes: (2_950_000 * 6) / 8, durationSeconds: 6 },
+          // 0.45s IDR splice (huge instantaneous 12 Mbps bitrate) -> must be ignored
+          { loadedBytes: (12_000_000 * 0.45) / 8, durationSeconds: 0.45 },
+          // Nominal segment (3.00 Mbps)
+          { loadedBytes: (3_000_000 * 6) / 8, durationSeconds: 6 },
+          // Action burst segments (4.60 Mbps, 4.90 Mbps)
+          { loadedBytes: (4_600_000 * 6) / 8, durationSeconds: 6 },
+          { loadedBytes: (4_900_000 * 6) / 8, durationSeconds: 6 },
+          // Returns to near nominal (3.10 Mbps) -> window holds [2.95M, 3.00M, 4.60M, 4.90M, 3.10M]
+          { loadedBytes: (3_100_000 * 6) / 8, durationSeconds: 6 },
+        ];
+
+      for (const seg of segments) {
+        state = recordEmpiricalVideoBitrateSample(state, seg);
+      }
+
+      const estimated = getEmpiricalVideoBitrateBps(state);
+      expect(estimated).not.toBeNull();
+      // Sorted window: [2.95M, 3.00M, 3.10M, 4.60M, 4.90M] -> median 3.10M (+3.33%)
+      expect(Math.abs((estimated ?? 0) - nominalBps) / nominalBps).toBeLessThan(
+        0.05
+      );
+    });
+
+    it('detects chronic-sub-realtime on a single-variant 0.65x slow CDN using empirical bitrate', () => {
+      let starvationState = createPlaybackStarvationState();
+      let empiricalState = createEmpiricalVideoBitrateState();
+      const baseNowMs = 1_700_000_000_000;
+
+      // Single-variant playlist: manifest/level video bitrate is missing (0/null),
+      // actual stream is ~3.0 Mbps VBR 6s segments, CDN serves at 0.65x (1.95 Mbps).
+      const segmentBitratesBps = [
+        2_950_000, 3_050_000, 2_900_000, 3_100_000, 3_000_000,
+      ];
+      const segDurSec = 6.0;
+      const cdnThroughputBps = 1_950_000; // 0.65x of 3.0 Mbps
+
+      let segIndex = 0;
+      let playhead = 0;
+      let bufferEnd = 12.0; // 2 segments buffered at startup
+      // Seed startup completed segments into empirical estimator (as real FRAG_LOADED does)
+      for (let i = 0; i < 2; i += 1) {
+        const bps = segmentBitratesBps[segIndex % segmentBitratesBps.length];
+        segIndex += 1;
+        empiricalState = recordEmpiricalVideoBitrateSample(empiricalState, {
+          loadedBytes: (bps * segDurSec) / 8,
+          durationSeconds: segDurSec,
+        });
+      }
+
+      let segInFlightRemBits = 0;
+      let segInFlightTotalBytes = 0;
+      let segInFlightStartMs = 0;
+      let recentFragmentBitrateBps: number | null = cdnThroughputBps;
+      let inWaiting = false;
+      let triggered: ReturnType<typeof samplePlaybackStarvation> | null = null;
+
+      for (let elapsedMs = 250; elapsedMs <= 120_000; elapsedMs += 250) {
+        const fwdBuf = Math.max(0, bufferEnd - playhead);
+        if (fwdBuf < 30) {
+          if (segInFlightRemBits <= 0) {
+            const segBps =
+              segmentBitratesBps[segIndex % segmentBitratesBps.length];
+            segIndex += 1;
+            segInFlightRemBits = segBps * segDurSec;
+            segInFlightTotalBytes = segInFlightRemBits / 8;
+            segInFlightStartMs = elapsedMs;
+          }
+          segInFlightRemBits -= cdnThroughputBps * 0.25;
+          if (segInFlightRemBits <= 0) {
+            bufferEnd += segDurSec;
+            const dlSec = Math.max(
+              0.05,
+              (elapsedMs - segInFlightStartMs) / 1000
+            );
+            recentFragmentBitrateBps = (segInFlightTotalBytes * 8) / dlSec;
+            empiricalState = recordEmpiricalVideoBitrateSample(empiricalState, {
+              loadedBytes: segInFlightTotalBytes,
+              durationSeconds: segDurSec,
+            });
+            segInFlightRemBits = 0;
+          }
+        }
+
+        const curBuf = Math.max(0, bufferEnd - playhead);
+        if (!inWaiting) {
+          if (curBuf <= 0.05) inWaiting = true;
+          else playhead += 0.25;
+        } else if (curBuf >= 2.2) {
+          inWaiting = false;
+          playhead += 0.25;
+        }
+
+        const empiricalVideoBitrateBps =
+          getEmpiricalVideoBitrateBps(empiricalState);
+        const res = samplePlaybackStarvation(starvationState, {
+          nowMs: baseNowMs + elapsedMs,
+          currentTime: playhead,
+          forwardBufferSeconds: Math.max(0, bufferEnd - playhead),
+          isWaiting: inWaiting,
+          throughputGate: {
+            recentFragmentBitrateBps,
+            videoBitrateBps: empiricalVideoBitrateBps,
+          },
+        });
+        starvationState = res.state;
+
+        if (res.starved) {
+          triggered = res;
+          break;
+        }
+      }
+
+      expect(triggered).not.toBeNull();
+      expect(triggered?.reason).toBe('chronic-sub-realtime');
+      expect(triggered?.isChronicStutter).toBe(true);
+      const finalEmpiricalBps = getEmpiricalVideoBitrateBps(empiricalState);
+      expect(finalEmpiricalBps).not.toBeNull();
+      expect(
+        (triggered?.ewmaFragmentBitrateBps ?? Infinity) /
+          (finalEmpiricalBps ?? 1)
+      ).toBeLessThan(0.92);
+    });
+
+    it('produces 0 false alarms on a healthy single-variant 1.6x VBR CDN', () => {
+      let starvationState = createPlaybackStarvationState();
+      let empiricalState = createEmpiricalVideoBitrateState();
+      const baseNowMs = 1_700_000_000_000;
+
+      // VBR 3.0 Mbps average with quiet scenes, action bursts, and an occasional 0.45s IDR splice
+      const vbrSegments: Array<{ bps: number; durSec: number }> = [
+        { bps: 2_600_000, durSec: 6.0 },
+        { bps: 2_900_000, durSec: 6.0 },
+        { bps: 11_000_000, durSec: 0.45 }, // short splice ignored
+        { bps: 4_500_000, durSec: 6.0 }, // action burst
+        { bps: 3_100_000, durSec: 6.0 },
+        { bps: 2_800_000, durSec: 6.0 },
+        { bps: 4_200_000, durSec: 6.0 },
+        { bps: 3_000_000, durSec: 6.0 },
+      ];
+      const cdnThroughputBps = 4_800_000; // 1.6x of 3.0 Mbps nominal
+
+      let segIndex = 0;
+      let playhead = 0;
+      let bufferEnd = 12.0;
+      let segInFlightRemBits = 0;
+      let segInFlightTotalBytes = 0;
+      let segInFlightDurSec = 0;
+      let segInFlightStartMs = 0;
+      let recentFragmentBitrateBps: number | null = cdnThroughputBps;
+      let inWaiting = false;
+
+      for (let elapsedMs = 250; elapsedMs <= 180_000; elapsedMs += 250) {
+        const fwdBuf = Math.max(0, bufferEnd - playhead);
+        if (fwdBuf < 30) {
+          if (segInFlightRemBits <= 0) {
+            const seg = vbrSegments[segIndex % vbrSegments.length];
+            segIndex += 1;
+            segInFlightDurSec = seg.durSec;
+            segInFlightRemBits = seg.bps * seg.durSec;
+            segInFlightTotalBytes = segInFlightRemBits / 8;
+            segInFlightStartMs = elapsedMs;
+          }
+          segInFlightRemBits -= cdnThroughputBps * 0.25;
+          if (segInFlightRemBits <= 0) {
+            bufferEnd += segInFlightDurSec;
+            const dlSec = Math.max(
+              0.05,
+              (elapsedMs - segInFlightStartMs) / 1000
+            );
+            recentFragmentBitrateBps = (segInFlightTotalBytes * 8) / dlSec;
+            empiricalState = recordEmpiricalVideoBitrateSample(empiricalState, {
+              loadedBytes: segInFlightTotalBytes,
+              durationSeconds: segInFlightDurSec,
+            });
+            segInFlightRemBits = 0;
+          }
+        }
+
+        const curBuf = Math.max(0, bufferEnd - playhead);
+        if (!inWaiting) {
+          if (curBuf <= 0.05) inWaiting = true;
+          else playhead += 0.25;
+        } else if (curBuf >= 2.2) {
+          inWaiting = false;
+          playhead += 0.25;
+        }
+
+        const res = samplePlaybackStarvation(starvationState, {
+          nowMs: baseNowMs + elapsedMs,
+          currentTime: playhead,
+          forwardBufferSeconds: Math.max(0, bufferEnd - playhead),
+          isWaiting: inWaiting,
+          throughputGate: {
+            recentFragmentBitrateBps,
+            videoBitrateBps: getEmpiricalVideoBitrateBps(empiricalState),
+          },
+        });
+        starvationState = res.state;
+        expect(res.starved).toBe(false);
+      }
+
+      expect(getEmpiricalVideoBitrateBps(empiricalState)).not.toBeNull();
     });
   });
 

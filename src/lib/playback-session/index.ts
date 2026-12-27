@@ -21,6 +21,7 @@ export {
 export { allowsAutomaticEffect, getAutomaticEffectGate } from './intent';
 export {
   badPointScopeKey,
+  isConfirmedBadPointFault,
   isRecoveryInFlightBlockingAdSkip,
   isResumePendingBlockingAdSkip,
   isSingleSegmentRecoverableFault,

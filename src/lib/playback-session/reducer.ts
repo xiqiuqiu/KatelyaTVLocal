@@ -199,7 +199,12 @@ function shouldAllowUnverifiedRecoveryFallback(
   // Sustained starvation and a mid-play hard failure share the evidence gap:
   // preference batches can still be in flight, so every alternate stays unknown.
   // One unverified try is recorded on recoveredSourceKeys and is not repeated.
-  if (isStarvationSwitch(evidence) || evidence?.hardFailure) {
+  if (
+    isStarvationSwitch(evidence) ||
+    evidence?.hardFailure ||
+    evidence?.hls?.fatal ||
+    evidence?.terminalHttpDead
+  ) {
     return true;
   }
   return (snapshot.currentTime || 0) < 1;
@@ -324,15 +329,57 @@ function createRecoverySwitchEffect(
   };
 }
 
+function isSoftNetworkSuspect(
+  evidence: RecoveryRuntimeEvidence | null | undefined,
+  hardFailure?: boolean
+): boolean {
+  return (
+    evidence?.networkSuspect === true &&
+    !hardFailure &&
+    !evidence.hardFailure &&
+    !evidence.hls?.fatal &&
+    !evidence.terminalHttpDead
+  );
+}
+
 function tryEmitR3(
   state: PlaybackSessionState,
   snapshot: VideoSnapshot,
   nowMs: number,
   reason: 'auto-recovery' | 'source-timeout',
-  evidence?: RecoveryRuntimeEvidence | null
+  evidence?: RecoveryRuntimeEvidence | null,
+  hardFailure?: boolean
 ): PlaybackSessionResult {
+  // D4-A: exhausted is strictly sticky — never re-emit recovery-exhausted or
+  // showInPlayerFailure until an explicit reset or 30s sustained healthy run.
+  if (state.recoveryStage === 'exhausted') {
+    return { state, effects: [] };
+  }
+
   if (!allowsAutomaticEffect(state, 'auto-source-switch', nowMs)) {
     return { state, effects: [] };
+  }
+
+  // Decision 1A: when local network slowdown is suspected on a non-fatal stall,
+  // hold the current slow source and emit a notice instead of switching blindly.
+  if (isSoftNetworkSuspect(evidence, hardFailure)) {
+    return {
+      state,
+      effects: [
+        {
+          type: 'emitDebugEvent',
+          eventType: 'recovery.network-suspect-hold',
+          message:
+            'Held current source during suspected local network slowdown',
+          details: {
+            sourceKey: state.currentSourceKey,
+            reason,
+            starved: Boolean(evidence?.starved),
+            stage: state.recoveryStage,
+          },
+        },
+      ],
+    };
   }
 
   if (state.deferredSourceRecovery?.probe) return { state, effects: [] };
@@ -498,6 +545,19 @@ function handleStallCandidate(
   // A stall breaks any continuous healthy run.
   state = breakHealthyProgressContinuity(state);
 
+  // D4-A: Once exhausted, subsequent stalls/starvations must NOT re-enter R0
+  // or re-emit recovery-exhausted / showInPlayerFailure.
+  if (state.recoveryStage === 'exhausted') {
+    return { state, effects: [] };
+  }
+
+  const effectiveHardFailure = Boolean(
+    options.hardFailure ||
+      options.evidence?.hardFailure ||
+      options.evidence?.hls?.fatal ||
+      options.evidence?.terminalHttpDead
+  );
+
   // The post-switch settle window filters noisy soft callbacks only. A fatal
   // media error or source-change timeout must still be able to leave a broken
   // source immediately, while all user-intent gates remain in force.
@@ -505,7 +565,7 @@ function handleStallCandidate(
     options.forceR3Evaluation || options.starvationSwitch
   );
   const gateState =
-    options.hardFailure || immediateSwitch
+    effectiveHardFailure || immediateSwitch
       ? { ...state, sourceSwitchSettledUntilMs: null }
       : state;
   const sameSourceGate = allowsAutomaticEffect(
@@ -524,7 +584,7 @@ function handleStallCandidate(
     if (
       (state.playbackIntent === 'user-paused' ||
         state.resumeIntentAfterSeek === 'user-paused') &&
-      options.hardFailure &&
+      effectiveHardFailure &&
       !state.sourceDiscoveryPending
     ) {
       disclosureEffects.push({
@@ -557,7 +617,11 @@ function handleStallCandidate(
 
   state = gateState;
 
+  const fatalDuringInFlightR2 =
+    state.recoveryInFlight === 'R2' && effectiveHardFailure;
+
   const singleSegmentR2 =
+    !fatalDuringInFlightR2 &&
     !options.forceR3Evaluation &&
     !options.starvationSwitch &&
     isSingleSegmentRecoverableFault(state, snapshot, options.evidence);
@@ -565,7 +629,7 @@ function handleStallCandidate(
   if (
     immediateSwitch ||
     (!singleSegmentR2 &&
-      options.hardFailure &&
+      effectiveHardFailure &&
       !sameSourceGate &&
       autoSwitchGate)
   ) {
@@ -573,11 +637,12 @@ function handleStallCandidate(
       return { state, effects: [] };
     }
     return tryEmitR3(
-      state,
+      fatalDuringInFlightR2 ? { ...state, recoveryInFlight: null } : state,
       snapshot,
       nowMs,
       options.r3Reason || 'auto-recovery',
-      options.evidence
+      options.evidence,
+      effectiveHardFailure
     );
   }
 
@@ -598,7 +663,7 @@ function handleStallCandidate(
     snapshot,
     nowMs,
     evidence: options.evidence,
-    hardFailure: options.hardFailure,
+    hardFailure: effectiveHardFailure,
     forceR3Evaluation: options.forceR3Evaluation,
     suppressSkipForward,
     singleSegmentR2,
@@ -606,11 +671,11 @@ function handleStallCandidate(
 
   if (
     shouldEvaluateR3AfterLadder(ladder, {
-      hardFailure: options.hardFailure,
+      hardFailure: effectiveHardFailure,
       forceR3Evaluation: options.forceR3Evaluation,
     }) ||
     options.forceR3Evaluation ||
-    options.hardFailure
+    effectiveHardFailure
   ) {
     // Same-source effects already emitted (if any) take precedence this tick
     // unless we are on a hard/forced R3 path with no same-source effect.
@@ -637,7 +702,8 @@ function handleStallCandidate(
         snapshot,
         nowMs,
         options.r3Reason || 'auto-recovery',
-        options.evidence
+        options.evidence,
+        effectiveHardFailure
       );
       return {
         state: r3.state,
@@ -1140,9 +1206,14 @@ export function reducePlaybackSession(
       const sourceChanged = event.currentSourceKey !== state.currentSourceKey;
       const rebased =
         sourceChanged && !titleChanged && !episodeChanged
-          ? breakRecoveryBudgetHealthyContinuity(
-              clearAdSkipWindows(resetEscapeBudget(scoped))
-            )
+          ? {
+              ...breakRecoveryBudgetHealthyContinuity(
+                clearAdSkipWindows(resetEscapeBudget(scoped))
+              ),
+              ...(scoped.recoveryStage === 'exhausted'
+                ? { recoveryStage: 'idle' as const }
+                : {}),
+            }
           : scoped;
 
       return {
@@ -1611,6 +1682,13 @@ export function reducePlaybackSession(
       return {
         state: {
           ...state,
+          ...(state.recoveryStage === 'exhausted'
+            ? {
+                recoveryStage: 'idle' as const,
+                healthyProgressAnchorMs: null,
+                healthyProgressAnchorTime: null,
+              }
+            : {}),
           recoveredSourceKeys: new Set<string>(),
           unverifiedRecoveryAttempts: 0,
           lastUnverifiedSwitchSourceKey: null,
@@ -2045,6 +2123,13 @@ export function reducePlaybackSession(
         event.nowMs
       );
 
+      // D4-A: While exhausted, a short 3.5s healthy beat MUST NOT clear
+      // exhausted to idle (stops 3.5s/10s recovery-exhausted thrash loops).
+      // Only a full 30s continuous healthy run (`sustainedReset`) resets it.
+      if (state.recoveryStage === 'exhausted' && !healthy.sustainedReset) {
+        return { state: healthy.state, effects: decayEffects };
+      }
+
       if (!healthy.episodeEnded) {
         return { state: healthy.state, effects: decayEffects };
       }
@@ -2172,11 +2257,17 @@ export function reducePlaybackSession(
                 platform: 'hlsjs',
                 hardFailure: true,
                 stallCandidate: true,
+                confirmedFault: false,
               },
             }
           : {
               hardFailure: false,
               r3Reason: 'auto-recovery',
+              evidence: {
+                platform: 'hlsjs',
+                stallCandidate: true,
+                confirmedFault: false,
+              },
             }
       );
       return {
@@ -2189,7 +2280,9 @@ export function reducePlaybackSession(
       return handleStallCandidate(state, event.snapshot, event.nowMs, {
         evidence: event.evidence,
         hardFailure: Boolean(
-          event.evidence.hardFailure || event.evidence.hls?.fatal
+          event.evidence.hardFailure ||
+            event.evidence.hls?.fatal ||
+            event.evidence.terminalHttpDead
         ),
         starvationSwitch: isStarvationSwitch(event.evidence),
         r3Reason: 'auto-recovery',

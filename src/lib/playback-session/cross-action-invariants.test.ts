@@ -1443,7 +1443,8 @@ describe('Cross-Action Targeted Adversarial Scenarios', () => {
       });
 
       // Case A: Remaining buffer allows playback to keep advancing (healthy progress)
-      // Must NOT crash or emit bogus switches; sustained progress clears exhaustion cleanly.
+      // Must NOT crash or emit bogus switches; a brief 5s healthy beat keeps
+      // exhausted sticky (D4-A), while 30s continuous healthy progress clears it.
       let bufferedState = exhausted.state;
       for (let i = 1; i <= 10; i += 1) {
         const tick = reducePlaybackSession(bufferedState, {
@@ -1454,18 +1455,27 @@ describe('Cross-Action Targeted Adversarial Scenarios', () => {
         expect(tick.effects.some((e) => e.type === 'switchSource')).toBe(false);
         bufferedState = tick.state;
       }
-      expect(bufferedState.recoveryStage).toBe('idle');
+      expect(bufferedState.recoveryStage).toBe('exhausted');
+
+      const sustained = reducePlaybackSession(bufferedState, {
+        type: 'recovery.progressHealthy',
+        nowMs: 10_500 + 30_000,
+        snapshot: { currentTime: 40.5 + 30, duration: 600 },
+      });
+      expect(sustained.effects.some((e) => e.type === 'switchSource')).toBe(
+        false
+      );
+      expect(sustained.state.recoveryStage).toBe('idle');
 
       // Case B: No remaining buffer (repeated waiting/stalled at same spot)
-      // Must not emit switchSource or crash.
+      // Must not emit switchSource, re-enter R0, or crash.
       const unbufferedWaiting = reducePlaybackSession(exhausted.state, {
         type: 'video.waiting',
         nowMs: 11_000,
         snapshot: { currentTime: 40, duration: 600 },
       });
-      expect(
-        unbufferedWaiting.effects.some((e) => e.type === 'switchSource')
-      ).toBe(false);
+      expect(unbufferedWaiting.state.recoveryStage).toBe('exhausted');
+      expect(unbufferedWaiting.effects).toEqual([]);
     });
   });
 

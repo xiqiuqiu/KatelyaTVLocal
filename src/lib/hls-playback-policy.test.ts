@@ -8,8 +8,11 @@ import {
   HLS_TUNED_RECOVERY_CONFIG,
   isTerminalDeadHttpStatus,
   isTransientTimeoutErrorDetails,
+  RECOVERY_SEEK_SETTLE_STREAMING_TIMEOUT_MS,
+  RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS,
   resolveHlsBufferProfile,
   resolveHlsPlaybackPolicy,
+  resolveRecoverySeekSettleDeadlineMs,
   TERMINAL_DEAD_HTTP_STATUSES,
 } from './hls-playback-policy';
 
@@ -393,5 +396,140 @@ describe('getVideoQualityLabel', () => {
     expect(getVideoQualityLabel(0, 1920)).toBeNull();
     expect(getVideoQualityLabel(-720, 1280)).toBeNull();
     expect(getVideoQualityLabel(Number.NaN, 1920)).toBeNull();
+  });
+});
+
+describe('progress-coupled recovery seek-settle timeout policy (D1-C)', () => {
+  it('derives TTFB and streaming settle timeouts directly from HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy', () => {
+    const { maxTimeToFirstByteMs, maxLoadTimeMs } =
+      HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy.default;
+
+    expect(RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS).toBe(
+      maxTimeToFirstByteMs + 1000
+    );
+    expect(RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS).toBe(8500);
+    expect(RECOVERY_SEEK_SETTLE_STREAMING_TIMEOUT_MS).toBe(
+      maxLoadTimeMs + 2000
+    );
+    expect(RECOVERY_SEEK_SETTLE_STREAMING_TIMEOUT_MS).toBe(14000);
+  });
+
+  it('does not prematurely expire at 3500ms while waiting for first byte', () => {
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 4500,
+        hasActiveFragProgress: false,
+      })
+    ).toEqual({
+      expired: false,
+      remainingMs: 5000,
+      limitMs: 8500,
+    });
+  });
+
+  it('expires at 8500ms when 0 fragment bytes have been received', () => {
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 9499,
+        hasActiveFragProgress: false,
+      })
+    ).toEqual({
+      expired: false,
+      remainingMs: 1,
+      limitMs: 8500,
+    });
+
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 9500,
+        hasActiveFragProgress: false,
+      })
+    ).toEqual({
+      expired: true,
+      remainingMs: 0,
+      limitMs: 8500,
+    });
+  });
+
+  it('extends the settle deadline to 14000ms when active fragment progress is observed', () => {
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 9500,
+        hasActiveFragProgress: true,
+      })
+    ).toEqual({
+      expired: false,
+      remainingMs: 5500,
+      limitMs: 14000,
+    });
+
+    // 5s TTFB + 5.5s body transfer = 10.5s finishes cleanly without premature timeout
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 11500,
+        hasActiveFragProgress: true,
+      })
+    ).toEqual({
+      expired: false,
+      remainingMs: 3500,
+      limitMs: 14000,
+    });
+  });
+
+  it('enforces the 14000ms hard cap even when active fragment progress is true', () => {
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 14999,
+        hasActiveFragProgress: true,
+      })
+    ).toEqual({
+      expired: false,
+      remainingMs: 1,
+      limitMs: 14000,
+    });
+
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 15000,
+        hasActiveFragProgress: true,
+      })
+    ).toEqual({
+      expired: true,
+      remainingMs: 0,
+      limitMs: 14000,
+    });
+
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 1000,
+        nowMs: 25000,
+        hasActiveFragProgress: true,
+      })
+    ).toEqual({
+      expired: true,
+      remainingMs: 0,
+      limitMs: 14000,
+    });
+  });
+
+  it('clamps remainingMs to limitMs when nowMs precedes startedAtMs', () => {
+    expect(
+      resolveRecoverySeekSettleDeadlineMs({
+        startedAtMs: 5000,
+        nowMs: 4000,
+        hasActiveFragProgress: false,
+      })
+    ).toEqual({
+      expired: false,
+      remainingMs: 8500,
+      limitMs: 8500,
+    });
   });
 });

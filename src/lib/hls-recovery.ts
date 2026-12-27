@@ -195,6 +195,74 @@ export interface HlsRecoveryGuardPlaybackUrlInput {
   fallbackUrl?: string | null;
 }
 
+export type HlsRecoveryAuthorityMode = 'legacy' | 'session';
+
+export type HlsRecoverySessionPlaybackIntent =
+  | 'playing'
+  | 'user-paused'
+  | 'seeking'
+  | 'seek-settled';
+
+export interface ResolveHlsRecoveryIsSeekingInput {
+  authorityMode: HlsRecoveryAuthorityMode;
+  sessionPlaybackIntent: HlsRecoverySessionPlaybackIntent;
+  legacyIsSeeking: boolean;
+  videoSeeking: boolean;
+  fatal?: boolean;
+}
+
+export type VideoSeekedOwnership =
+  | 'system-in-flight'
+  | 'system-residual'
+  | 'initial-hls'
+  | 'user';
+
+export interface ClassifyVideoSeekedOwnershipInput {
+  systemSeekInFlight: boolean;
+  systemSeekResidual: boolean;
+  initialHlsSeek: boolean;
+}
+
+/**
+ * Resolve whether HLS recovery/stall guards should treat the element as
+ * user-seeking (Decision D2).
+ *
+ * In `session` mode, Playback Intent is the single authority — raw
+ * `video.seeking` is NEVER trusted because a timed-out R1/R2/resume system
+ * seek leaves `<video>.seeking === true` until the delayed fragment lands.
+ * Fatal errors still bypass this pre-guard so `PlaybackSession` can enforce
+ * its own `seeking` intent gate and disclose paused-seek failures.
+ */
+export function resolveHlsRecoveryIsSeeking(
+  input: ResolveHlsRecoveryIsSeekingInput
+): boolean {
+  if (input.authorityMode === 'session') {
+    return input.sessionPlaybackIntent === 'seeking' && !input.fatal;
+  }
+
+  return input.legacyIsSeeking || input.videoSeeking;
+}
+
+/**
+ * Classify ownership of a native `<video>` `seeked` event so a late `seeked`
+ * arriving after a recovery seek timeout clears residual state without falling
+ * through to `markHlsUserSeeked()` (Decision D2).
+ */
+export function classifyVideoSeekedOwnership(
+  input: ClassifyVideoSeekedOwnershipInput
+): VideoSeekedOwnership {
+  if (input.systemSeekInFlight) {
+    return 'system-in-flight';
+  }
+  if (input.systemSeekResidual) {
+    return 'system-residual';
+  }
+  if (input.initialHlsSeek) {
+    return 'initial-hls';
+  }
+  return 'user';
+}
+
 export function getHlsRecoveryProgressUpdate({
   currentTime,
   now,

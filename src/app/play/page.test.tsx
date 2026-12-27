@@ -6428,7 +6428,7 @@ describe('PlayPage Wave 2 playback core integrations', () => {
     expect(order[0].slice(5)).toBe(order[1].slice(10));
   });
 
-  it('breaks R2 seek deadlock via 3.5s bounded seek timeout and escalates to R3', async () => {
+  it('breaks R2 seek deadlock via fragLoadPolicy-coupled 8.5s TTFB timeout (not premature 3.5s) and escalates to R3', async () => {
     const player = await mountAndReady();
     player.currentTime = 45;
     player.video.currentTime = 45;
@@ -6437,7 +6437,7 @@ describe('PlayPage Wave 2 playback core integrations', () => {
       buffered: { length: 1, start: () => 0, end: () => 45.5 },
     });
 
-    // Single-segment fatal triggers silent R2 escape seek, which arms the 3.5s timeout.
+    // Single-segment fatal triggers silent R2 escape seek, which arms the 8.5s TTFB timeout.
     await act(async () => {
       mockHlsErrorHandlers.at(-1)?.('error', {
         fatal: true,
@@ -6446,14 +6446,23 @@ describe('PlayPage Wave 2 playback core integrations', () => {
       });
       await Promise.resolve();
     });
-    // Still on primary while R2 seek is in flight (never firing `seeked`).
     expect(new URL(window.location.href).searchParams.get('source')).toBe(
       'primary'
     );
 
-    // Advance 3.5s without `seeked`: recovery.seekTimeout escalates to R3 -> backup!
+    // At 3.5s (old premature timeout), must STILL stay on primary waiting for TTFB.
     await act(async () => {
       jest.advanceTimersByTime(3_500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'primary'
+    );
+
+    // Advance remaining 5.0s (total 8.5s) with 0 bytes loaded: recovery.seekTimeout escalates to R3 -> backup!
+    await act(async () => {
+      jest.advanceTimersByTime(5_000);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -6461,6 +6470,377 @@ describe('PlayPage Wave 2 playback core integrations', () => {
       'backup'
     );
     expect(mockSessionFailedSourceKeys?.has('primary-1')).toBe(true);
+  });
+
+  it('extends R2 seek settle timeout up to 14s while active fragment bytes are streaming, and short-circuits immediately on fatal target error (D1-C)', async () => {
+    const player = await mountAndReady();
+    const activeHls = mockCreatedHlsInstances.at(-1) as unknown as {
+      on: jest.Mock;
+    };
+    const fragLoadingHandler = activeHls?.on.mock.calls.find(
+      ([ev]: [string]) => ev === 'fragLoading'
+    )?.[1];
+    const fragProgressHandler = activeHls?.on.mock.calls.find(
+      ([ev]: [string]) => ev === 'fragLoadProgress'
+    )?.[1];
+
+    player.currentTime = 45;
+    player.video.currentTime = 45;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 45.5 },
+    });
+
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+      });
+      await Promise.resolve();
+    });
+
+    // Simulate slow TTFB (5s) then active byte streaming via FRAG_LOAD_PROGRESS.
+    const activeFrag = {
+      type: 'main',
+      sn: 13,
+      duration: 4,
+      stats: { loaded: 0 },
+    };
+    act(() => {
+      fragLoadingHandler?.('fragLoading', { frag: activeFrag });
+      jest.advanceTimersByTime(5_000);
+      activeFrag.stats.loaded = 64 * 1024;
+      fragProgressHandler?.('fragLoadProgress', { frag: activeFrag });
+    });
+
+    // Crossing 8.5s while actively downloading bytes MUST NOT prematurely switch source!
+    await act(async () => {
+      jest.advanceTimersByTime(4_500); // total 9.5s
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'primary'
+    );
+
+    // If the target segment suddenly emits a fatal 404 before 14s, short-circuit immediately to backup!
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+        response: { code: 404 },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'backup'
+    );
+  });
+
+  it('isolates residual system <video>.seeking from user-seeking in Session mode and absorbs late seeked (D2)', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 45;
+    player.video.currentTime = 45;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 45.5 },
+    });
+
+    // Start system R2 seek; native <video>.seeking becomes true.
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+      });
+      await Promise.resolve();
+    });
+    Object.defineProperty(player.video, 'seeking', {
+      value: true,
+      configurable: true,
+    });
+    const emitVideoEvent = (name: string) => {
+      const calls = (player.video.addEventListener as jest.Mock).mock.calls;
+      for (const [evName, handler] of calls) {
+        if (evName === name && typeof handler === 'function') {
+          handler();
+        }
+      }
+    };
+    act(() => {
+      emitVideoEvent('seeking');
+    });
+
+    // Clear systemSeekInFlight via R2 timeout while keeping source alive (mock backup fail or check reducer calls)
+    const reduceMock = jest.mocked(reducePlaybackSession);
+    reduceMock.mockClear();
+
+    // Even while native video.seeking === true (system seek, NOT user drag),
+    // non-fatal fragLoadTimeOut must NOT be ignored as user-seeking!
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: false,
+        type: 'networkError',
+        details: 'fragLoadTimeOut',
+      });
+      await Promise.resolve();
+    });
+    const evidenceCalls = reduceMock.mock.calls.filter(
+      ([, ev]) => ev.type === 'recovery.runtimeEvidence'
+    );
+    expect(evidenceCalls.length).toBeGreaterThanOrEqual(1);
+    expect(evidenceCalls[0][1]).toMatchObject({
+      type: 'recovery.runtimeEvidence',
+      evidence: expect.objectContaining({
+        confirmedFault: false,
+      }),
+    });
+
+    // Late `seeked` after system seek settles must NOT dispatch user.seekSettled.
+    reduceMock.mockClear();
+    Object.defineProperty(player.video, 'seeking', {
+      value: false,
+      configurable: true,
+    });
+    act(() => {
+      emitVideoEvent('seeked');
+    });
+    expect(
+      reduceMock.mock.calls.some(([, ev]) => ev.type === 'user.seekSettled')
+    ).toBe(false);
+  });
+
+  it('uses single-variant empirical bitrate from FRAG_LOADED and prevents Exp 1B snap-back during active download (D3-D)', async () => {
+    const player = await mountAndReady();
+    const activeHls = mockCreatedHlsInstances.at(-1) as unknown as {
+      on: jest.Mock;
+      currentLevel?: number;
+      levels?: Array<{ bitrate?: number }>;
+    };
+    // Single-variant m3u8 has bitrate = 0 (previously caused videoBitrateBps: null).
+    activeHls.currentLevel = 0;
+    activeHls.levels = [{ bitrate: 0 }];
+
+    const fragLoadingHandler = activeHls.on.mock.calls.find(
+      ([ev]) => ev === 'fragLoading'
+    )?.[1];
+    const fragProgressHandler = activeHls.on.mock.calls.find(
+      ([ev]) => ev === 'fragLoadProgress'
+    )?.[1];
+    const fragLoadedHandler = activeHls.on.mock.calls.find(
+      ([ev]) => ev === 'fragLoaded'
+    )?.[1];
+
+    // Feed 3 healthy 4s segments (~2.2 Mbps encoded, downloaded at ~5.5 Mbps end-to-end).
+    for (let sn = 1; sn <= 3; sn++) {
+      act(() => {
+        fragLoadedHandler?.('fragLoaded', {
+          frag: {
+            type: 'main',
+            sn,
+            duration: 4,
+            stats: {
+              loaded: 1_100_000,
+              loading: { start: 1000, first: 1300, end: 2600 },
+            },
+          },
+        });
+      });
+    }
+
+    // Playhead approaches empty buffer while next segment experiences slow 6.5s TTFB then streams bytes.
+    player.currentTime = 50;
+    player.video.currentTime = 50;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 50.5 },
+      readyState: 2,
+    });
+
+    const slowFrag = {
+      type: 'main',
+      sn: 14,
+      duration: 4,
+      stats: { loaded: 0 },
+    };
+    act(() => {
+      fragLoadingHandler?.('fragLoading', { frag: slowFrag });
+      const calls = (player.video.addEventListener as jest.Mock).mock.calls;
+      for (const [evName, handler] of calls) {
+        if (evName === 'waiting' && typeof handler === 'function') {
+          handler();
+        }
+      }
+    });
+
+    // Advance 6.2s (past 6s STARVATION_SUSTAIN_MS while 0 bytes): Exp 1B defers using empirical bitrate!
+    await act(async () => {
+      jest.advanceTimersByTime(6_200);
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'primary'
+    );
+
+    // At 6.5s, first byte arrives (activeFragZeroBytes flips false, activeFragInFlight stays true):
+    // MUST NOT snap back to 6s and abort the active download at 7.5s!
+    await act(async () => {
+      slowFrag.stats.loaded = 128 * 1024;
+      fragProgressHandler?.('fragLoadProgress', { frag: slowFrag });
+      jest.advanceTimersByTime(1_500); // total 7.7s
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'primary'
+    );
+  });
+
+  it('does not pollute Bad Points on R1 soft waitingTimeout or nudge (Decision 3A)', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 48;
+    player.video.currentTime = 48;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 50 },
+      readyState: 2,
+    });
+
+    const reduceMock = jest.mocked(reducePlaybackSession);
+    reduceMock.mockClear();
+
+    // Trigger waiting -> 4s waitingTimeout -> R0 -> R1 nudge-playback.
+    const emitVideoEvent = (name: string) => {
+      const calls = (player.video.addEventListener as jest.Mock).mock.calls;
+      for (const [evName, handler] of calls) {
+        if (evName === name && typeof handler === 'function') {
+          handler();
+        }
+      }
+    };
+    act(() => {
+      emitVideoEvent('waiting');
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(4_200);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(3_000);
+      await Promise.resolve();
+    });
+
+    const latestState = reduceMock.mock.results.at(-1)?.value?.state;
+    expect(latestState?.badPoints ?? []).toEqual([]);
+    expect(
+      reduceMock.mock.calls.some(([, ev]) => ev.type === 'badPoints.remember')
+    ).toBe(false);
+  });
+
+  it('allows confirmed user seek to preempt an in-flight 8.5s R2 seek and cancels the R2 timeout timer (ADR 0007/0009)', async () => {
+    const player = await mountAndReady();
+    player.currentTime = 45;
+    player.video.currentTime = 45;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 45.5 },
+    });
+
+    // Start in-flight R2 seek (8.5s TTFB timer armed).
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+      });
+      await Promise.resolve();
+    });
+
+    // User presses ArrowRight (stamps pendingUserSeekGestureUntilRef) and seeks during R2!
+    player.duration = 1200;
+    const reduceMock = jest.mocked(reducePlaybackSession);
+    reduceMock.mockClear();
+    const emitVideoEvent = (name: string) => {
+      const calls = (player.video.addEventListener as jest.Mock).mock.calls;
+      for (const [evName, handler] of calls) {
+        if (evName === name && typeof handler === 'function') {
+          handler();
+        }
+      }
+    };
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      );
+      jest.advanceTimersByTime(150);
+      emitVideoEvent('seeking');
+    });
+
+    expect(
+      reduceMock.mock.calls.some(
+        ([, ev]) =>
+          ev.type === 'user.seekStarted' && ev.confirmedUserGesture === true
+      )
+    ).toBe(true);
+
+    // Advancing past 8.5s must NOT fire stale recovery.seekTimeout or auto-switch!
+    await act(async () => {
+      jest.advanceTimersByTime(10_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'primary'
+    );
+  });
+
+  it('clears stale activeFrag on fragLoadError so R2 timeout does not falsely extend to 14s', async () => {
+    const player = await mountAndReady();
+    const activeHls = mockCreatedHlsInstances.at(-1) as unknown as {
+      on: jest.Mock;
+    };
+    const fragLoadingHandler = activeHls?.on.mock.calls.find(
+      ([ev]: [string]) => ev === 'fragLoading'
+    )?.[1];
+
+    player.currentTime = 45;
+    player.video.currentTime = 45;
+    Object.assign(player.video, {
+      buffered: { length: 1, start: () => 0, end: () => 45.5 },
+    });
+
+    // Start R2 seek, load partial bytes, then non-fatal fragLoadError aborts the fragment.
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadError',
+      });
+      await Promise.resolve();
+    });
+    const staleFrag = {
+      type: 'main',
+      sn: 13,
+      duration: 4,
+      stats: { loaded: 64 * 1024 },
+    };
+    act(() => {
+      fragLoadingHandler?.('fragLoading', { frag: staleFrag });
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: false,
+        type: 'networkError',
+        details: 'fragLoadError',
+        frag: staleFrag,
+      });
+    });
+
+    // Because staleFrag was cleared on error, R2 seek MUST time out at 8.5s (not 14s)!
+    await act(async () => {
+      jest.advanceTimersByTime(8_600);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(new URL(window.location.href).searchParams.get('source')).toBe(
+      'backup'
+    );
   });
 
   it('explicitly drives video.play() after Pause -> Episode Switch (ADR 0009) and Pause -> Manual Source Switch (Decision 3A)', async () => {

@@ -111,6 +111,20 @@ export interface RecoveryRuntimeEvidence {
    * Distinct from a single hard stall, which still climbs the R ladder.
    */
   starved?: boolean;
+  /**
+   * Decision 3A: Explicitly indicates whether this stall/fault is a confirmed
+   * content/segment defect eligible to record a Bad Point. When `false` (e.g.
+   * slow TTFB, waiting timeout, recovery seekTimeout), R2 escape will NOT
+   * poison Bad Points.
+   */
+  confirmedFault?: boolean;
+  /**
+   * Decision 1A: Adapter detected likely local/client network slowdown rather
+   * than a broken CDN source. Soft starvation / soft R3 holds the current slow
+   * source (`recovery.network-suspect-hold`) instead of switching blindly,
+   * while hard/terminal source failures still switch immediately.
+   */
+  networkSuspect?: boolean;
   hls?: {
     stallCount: number;
     /** 30s window counter from the HLS adapter; max(stallCount, this) drives R3. */
