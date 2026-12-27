@@ -1,3 +1,4 @@
+import { normalizeDoubanFranchiseTitle } from '@/lib/douban-subtitle';
 import type { HomeHeroMediaType } from '@/lib/home-hero';
 import type { SearchCategory } from '@/lib/search-category';
 import type { DoubanItem } from '@/lib/types';
@@ -31,11 +32,21 @@ export const CATEGORY_TO_TYPE: Record<
   variety: 'show',
 };
 
+const SPACE_SEPARATED_SPINOFF_RE =
+  /^(.{2,}?)\s+\S*(?:番外|特别篇|前传|剧场版|篇).*$/u;
+
 function normalizeTitle(value: string): string {
   return value
     .toLowerCase()
     .replace(/\s/g, '')
     .replace(/[·・:：\-_[\]【】()（）]/g, '');
+}
+
+function normalizeFranchise(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const withoutSpaceSpinoff = trimmed.replace(SPACE_SEPARATED_SPINOFF_RE, '$1');
+  return normalizeDoubanFranchiseTitle(withoutSpaceSpinoff);
 }
 
 function hasPoster(item: DoubanItem): boolean {
@@ -66,15 +77,19 @@ export function collectHeavilyWatchedTitles(
   records: Record<string, HeavilyWatchedPlayRecord>
 ): string[] {
   const titles: string[] = [];
-  const seen = new Set<string>();
+  const seenTitles = new Set<string>();
+  const seenFranchises = new Set<string>();
 
   for (const record of Object.values(records)) {
     if (!isHeavilyWatched(record)) continue;
     const title = recordDisplayTitle(record);
     if (!title) continue;
     const key = normalizeTitle(title);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const franchiseKey = normalizeFranchise(title);
+    if (seenTitles.has(key)) continue;
+    if (franchiseKey && seenFranchises.has(franchiseKey)) continue;
+    seenTitles.add(key);
+    if (franchiseKey) seenFranchises.add(franchiseKey);
     titles.push(title);
   }
 
@@ -84,9 +99,10 @@ export function collectHeavilyWatchedTitles(
 /**
  * Ranks Related Recommendation candidates for the play page.
  * Also-liked first, then genre fallback; drops poster-less items; excludes the
- * current title and heavily-watched titles; de-duplicates by Douban id /
- * normalized title; caps at limit. Favorites are never excluded here — the
- * caller must keep them out of `watchedTitles`.
+ * current title and heavily-watched titles (exact and franchise-level);
+ * de-duplicates by Douban id / normalized title / franchise; caps at limit.
+ * Favorites are never excluded here — the caller must keep them out of
+ * `watchedTitles`.
  */
 export function selectPlayRecommendations({
   alsoLiked,
@@ -102,30 +118,41 @@ export function selectPlayRecommendations({
   limit?: number;
 }): DoubanItem[] {
   const excludedNormalized = new Set<string>();
-  if (excludeTitle?.trim()) {
-    excludedNormalized.add(normalizeTitle(excludeTitle));
-  }
-  for (const watched of watchedTitles) {
-    if (watched?.trim()) {
-      excludedNormalized.add(normalizeTitle(watched));
+  const excludedFranchises = new Set<string>();
+  const addExcluded = (rawTitle?: string) => {
+    if (!rawTitle?.trim()) return;
+    excludedNormalized.add(normalizeTitle(rawTitle));
+    const franchise = normalizeFranchise(rawTitle);
+    if (franchise) {
+      excludedFranchises.add(franchise);
     }
+  };
+
+  addExcluded(excludeTitle);
+  for (const watched of watchedTitles) {
+    addExcluded(watched);
   }
 
   const selected: DoubanItem[] = [];
   const seenIds = new Set<string>();
   const seenTitles = new Set<string>();
+  const seenFranchises = new Set<string>();
 
   for (const entry of [...alsoLiked, ...genreFallback]) {
     if (selected.length >= limit) break;
     if (!hasPoster(entry)) continue;
 
     const normalized = normalizeTitle(entry.title);
+    const franchise = normalizeFranchise(entry.title);
     if (excludedNormalized.has(normalized)) continue;
+    if (franchise && excludedFranchises.has(franchise)) continue;
     if (entry.id && seenIds.has(entry.id)) continue;
     if (seenTitles.has(normalized)) continue;
+    if (franchise && seenFranchises.has(franchise)) continue;
 
     if (entry.id) seenIds.add(entry.id);
     seenTitles.add(normalized);
+    if (franchise) seenFranchises.add(franchise);
     selected.push(entry);
   }
 

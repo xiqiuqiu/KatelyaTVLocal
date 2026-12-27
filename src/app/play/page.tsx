@@ -81,6 +81,7 @@ import {
 } from '@/lib/hls-recovery';
 import { createHlsResumeFragmentLoader } from '@/lib/hls-resume-fragment-loader';
 import { takeBannerClick } from '@/lib/home-banner.client';
+import { recordPlayTasteMetadata } from '@/lib/home-taste-cache';
 import {
   type SeriesIntroOutroConfig,
   clearSeriesIntroOutroConfig,
@@ -1433,6 +1434,39 @@ function recordSeriesUpdateBaseline(params: {
     },
     params.totalEpisodes
   );
+}
+
+function recordPlayDetailTasteMetadata(
+  detail: SearchResult | null | undefined,
+  searchTitle?: string,
+  fallbackTitle?: string,
+  fallbackYear?: string
+): void {
+  if (!detail) return;
+  const primaryTitle = detail.title?.trim() || fallbackTitle?.trim() || '';
+  const normalizedSearchTitle = searchTitle?.trim() || '';
+  const year = detail.year?.trim() || fallbackYear?.trim() || undefined;
+  const doubanId =
+    detail.douban_id && detail.douban_id > 0 ? detail.douban_id : undefined;
+
+  if (primaryTitle) {
+    recordPlayTasteMetadata({
+      title: primaryTitle,
+      year,
+      typeName: detail.type_name,
+      vodClass: detail.class,
+      doubanId,
+    });
+  }
+  if (normalizedSearchTitle && normalizedSearchTitle !== primaryTitle) {
+    recordPlayTasteMetadata({
+      title: normalizedSearchTitle,
+      year,
+      typeName: detail.type_name,
+      vodClass: detail.class,
+      doubanId,
+    });
+  }
 }
 
 function PlayPageClient() {
@@ -9097,6 +9131,12 @@ function usePlayPageSession() {
             year: detailData.year || urlYear || videoYearRef.current,
             totalEpisodes: detailData.episodes.length,
           });
+          recordPlayDetailTasteMetadata(
+            detailData,
+            urlSearchTitle || searchTitleRef.current,
+            urlTitle || videoTitleRef.current,
+            urlYear || videoYearRef.current
+          );
 
           if (restoredEpisodeIndex != null) {
             setCurrentEpisodeIndex(restoredEpisodeIndex);
@@ -9567,6 +9607,12 @@ function usePlayPageSession() {
         year: newDetail.year || videoYearRef.current,
         totalEpisodes: newDetail.episodes.length,
       });
+      recordPlayDetailTasteMetadata(
+        newDetail,
+        searchTitleRef.current,
+        switchedTitle || newTitle,
+        videoYearRef.current
+      );
       if (isSameLogicalEpisode && targetIndex !== activeEpisodeIndex) {
         preserveRecoveryScopeOnAlignedIndexShiftRef.current = true;
       }
@@ -10396,6 +10442,7 @@ function usePlayPageSession() {
     const playbackSessionId = hlsRecoveryStateRef.current.playbackSessionId;
     const source = currentSourceRef.current;
     const id = currentIdRef.current;
+    const currentDetail = detailRef.current;
     const playbackUrl = videoUrlRef.current;
     const rewindGeneration = userRewoundRef.current
       ? userRewoundGenerationRef.current
@@ -10419,6 +10466,12 @@ function usePlayPageSession() {
         contentKey,
         totalEpisodes: record.total_episodes,
       });
+      recordPlayDetailTasteMetadata(
+        currentDetail,
+        record.search_title,
+        record.title,
+        record.year
+      );
 
       if (getPlaybackContentKey() === contentKey) {
         updateContentPlayRecord(contentKey, writePlan.primaryKey, record);

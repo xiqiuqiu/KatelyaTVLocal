@@ -1,3 +1,4 @@
+import { stripDoubanQuerySuffix } from '@/lib/douban-subtitle';
 import type { TmdbMediaKind, TmdbSearchResult } from '@/lib/tmdb/matching';
 import { pickTmdbMatch } from '@/lib/tmdb/matching';
 
@@ -77,10 +78,23 @@ export async function enrichTmdbHero(
           else params.first_air_date_year = seed.year;
         }
         const searchPayload = await fetchJson(`search/${media}`, params);
-        const match = pickTmdbMatch(
+        let match = pickTmdbMatch(
           { title: seed.title, year: seed.year, kind: media },
           readResultList(searchPayload)
         );
+        if (!match && media === 'tv') {
+          // 豆瓣多季剧集/国漫常带「第二季 / 第3季 / 年番」与分季年份，TMDB 剧集条目则以主剧名 + 首季年份建档
+          const baseTitle = stripDoubanQuerySuffix(seed.title);
+          if (baseTitle && baseTitle !== seed.title) {
+            const fallbackPayload = await fetchJson('search/tv', {
+              query: baseTitle,
+            });
+            match = pickTmdbMatch(
+              { title: baseTitle, kind: 'tv' },
+              readResultList(fallbackPayload)
+            );
+          }
+        }
         if (!match) return base;
 
         const detail = ((await fetchJson(`${media}/${match.result.id}`)) ??

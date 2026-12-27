@@ -176,7 +176,9 @@ describe('douban recommends route', () => {
 
   it('populates alsoLiked from rexxar recommendations when doubanId is provided', async () => {
     (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
-      if (String(url).includes('/rexxar/api/v2/movie/1292052/recommendations')) {
+      if (
+        String(url).includes('/rexxar/api/v2/movie/1292052/recommendations')
+      ) {
         return {
           ok: true,
           json: async () => [
@@ -296,6 +298,8 @@ describe('douban recommends route', () => {
           poster: 'https://img.example/doudou.webp',
           rate: '8.4',
           year: '2026',
+          regions: ['韩国'],
+          genres: ['真人秀'],
         },
       ],
       genreFallback: [
@@ -436,9 +440,7 @@ describe('douban recommends route', () => {
       ],
     });
     expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'https://movie.douban.com/j/subject_suggest?q='
-      ),
+      expect.stringContaining('https://movie.douban.com/j/subject_suggest?q='),
       expect.any(Object)
     );
     expect(global.fetch).toHaveBeenCalledWith(
@@ -449,7 +451,9 @@ describe('douban recommends route', () => {
 
   it('skips subject_suggest when doubanId is already provided', async () => {
     (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
-      if (String(url).includes('/rexxar/api/v2/movie/1292052/recommendations')) {
+      if (
+        String(url).includes('/rexxar/api/v2/movie/1292052/recommendations')
+      ) {
         return {
           ok: true,
           json: async () => [
@@ -475,6 +479,255 @@ describe('douban recommends route', () => {
     );
 
     expect(global.fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('/j/subject_suggest'),
+      expect.any(Object)
+    );
+  });
+
+  it('resolves subject metadata via rexxar search/subjects without calling subject_suggest', async () => {
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      const href = String(url);
+      if (href.includes('/rexxar/api/v2/search/subjects')) {
+        return {
+          ok: true,
+          json: async () => ({
+            subjects: {
+              items: [
+                {
+                  target_type: 'tv',
+                  type_name: '电视剧',
+                  target: {
+                    id: '35235425',
+                    title: '凡人修仙传',
+                    type: 'tv',
+                    year: '2020',
+                    card_subtitle:
+                      '2020 / 中国大陆 / 动作 动画 奇幻 / 王裕仁 / 钱文青',
+                    pic: { normal: 'https://img.example/fanren.jpg' },
+                    rating: { value: 9.5 },
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (href.includes('/rexxar/api/v2/tv/35235425/recommendations')) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: '35555555',
+              title: '仙逆',
+              pic: { normal: 'https://img.example/xianni.jpg' },
+              rating: { value: 8.6 },
+              card_subtitle: '2023 / 中国大陆 / 动作 动画 奇幻',
+            },
+          ],
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ subjects: [] }),
+      };
+    });
+
+    const response = await GET(
+      new MockRequest(
+        'https://example.com/api/douban/recommends?title=%E5%87%A1%E4%BA%BA%E4%BF%AE%E4%BB%99%E4%BC%A0%20%E5%B9%B4%E7%95%AA4&type=tv'
+      ) as unknown as Request
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      code: 200,
+      message: '获取成功',
+      resolvedSubject: {
+        id: '35235425',
+        title: '凡人修仙传',
+        kind: 'tv',
+        year: '2020',
+        rate: '9.5',
+        poster: 'https://img.example/fanren.jpg',
+        regions: ['中国大陆'],
+        genres: ['动作', '动画', '奇幻'],
+      },
+      alsoLiked: [
+        {
+          id: '35555555',
+          title: '仙逆',
+          poster: 'https://img.example/xianni.jpg',
+          rate: '8.6',
+          year: '2023',
+          regions: ['中国大陆'],
+          genres: ['动作', '动画', '奇幻'],
+        },
+      ],
+      genreFallback: [],
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      `https://m.douban.com/rexxar/api/v2/search/subjects?q=${encodeURIComponent(
+        '凡人修仙传'
+      )}&type=movie&start=0&count=6`,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Origin: 'https://movie.douban.com',
+        }),
+      })
+    );
+    expect(global.fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('/j/subject_suggest'),
+      expect.any(Object)
+    );
+  });
+
+  it('uses year query parameter to disambiguate rexxar search candidates', async () => {
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      const href = String(url);
+      if (href.includes('/rexxar/api/v2/search/subjects')) {
+        return {
+          ok: true,
+          json: async () => ({
+            subjects: {
+              items: [
+                {
+                  target_type: 'tv',
+                  target: {
+                    id: '36999999',
+                    title: '剑来',
+                    type: 'tv',
+                    year: '2027',
+                    card_subtitle: '2027 / 中国大陆 / 剧情 古装',
+                    rating: { value: 0 },
+                    is_released: false,
+                  },
+                },
+                {
+                  target_type: 'tv',
+                  target: {
+                    id: '35377050',
+                    title: '剑来',
+                    type: 'tv',
+                    year: '2024',
+                    card_subtitle: '2024 / 中国大陆 / 动画 奇幻 武侠',
+                    pic: { normal: 'https://img.example/jianlai.jpg' },
+                    rating: { value: 8.2 },
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (href.includes('/rexxar/api/v2/tv/35377050/recommendations')) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: '35235425',
+              title: '凡人修仙传',
+              pic: { normal: 'https://img.example/fanren.jpg' },
+              rating: { value: 9.5 },
+              card_subtitle: '2020 / 中国大陆 / 动作 动画 奇幻',
+            },
+          ],
+        };
+      }
+      return { ok: true, json: async () => ({ subjects: [] }) };
+    });
+
+    const response = await GET(
+      new MockRequest(
+        'https://example.com/api/douban/recommends?title=%E5%89%91%E6%9D%A5&year=2024&type=tv'
+      ) as unknown as Request
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      resolvedSubject?: { id: string; year: string; genres: string[] };
+      alsoLiked: Array<{ id: string; regions?: string[]; genres?: string[] }>;
+    };
+    expect(body.resolvedSubject?.id).toBe('35377050');
+    expect(body.resolvedSubject?.year).toBe('2024');
+    expect(body.resolvedSubject?.genres).toEqual(['动画', '奇幻', '武侠']);
+    expect(body.alsoLiked).toEqual([
+      {
+        id: '35235425',
+        title: '凡人修仙传',
+        poster: 'https://img.example/fanren.jpg',
+        rate: '9.5',
+        year: '2020',
+        regions: ['中国大陆'],
+        genres: ['动作', '动画', '奇幻'],
+      },
+    ]);
+  });
+
+  it('falls back to subject_suggest when rexxar search returns non-ok', async () => {
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      const href = String(url);
+      if (href.includes('/rexxar/api/v2/search/subjects')) {
+        return { ok: false, status: 403, json: async () => ({}) };
+      }
+      if (href.includes('/j/subject_suggest')) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              title: '肖申克的救赎',
+              type: 'movie',
+              year: '1994',
+              id: '1292052',
+            },
+          ],
+        };
+      }
+      if (href.includes('/rexxar/api/v2/movie/1292052/recommendations')) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: '1292720',
+              title: '阿甘正传',
+              pic: { normal: 'https://img.example/forrest.webp' },
+              rating: { value: 9.5 },
+              card_subtitle: '1994 / 美国 / 剧情 爱情',
+            },
+          ],
+        };
+      }
+      return { ok: true, json: async () => ({ subjects: [] }) };
+    });
+
+    const response = await GET(
+      new MockRequest(
+        'https://example.com/api/douban/recommends?title=%E8%82%96%E7%94%B3%E5%85%8B%E7%9A%84%E6%95%91%E8%B5%8E&type=movie'
+      ) as unknown as Request
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      code: 200,
+      message: '获取成功',
+      alsoLiked: [
+        {
+          id: '1292720',
+          title: '阿甘正传',
+          poster: 'https://img.example/forrest.webp',
+          rate: '9.5',
+          year: '1994',
+          regions: ['美国'],
+          genres: ['剧情', '爱情'],
+        },
+      ],
+      genreFallback: [],
+    });
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/rexxar/api/v2/search/subjects'),
+      expect.any(Object)
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
       expect.stringContaining('/j/subject_suggest'),
       expect.any(Object)
     );
