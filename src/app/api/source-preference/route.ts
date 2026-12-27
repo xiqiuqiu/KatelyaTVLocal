@@ -11,6 +11,13 @@ import {
 } from '@/lib/source-preference';
 import { formatSourceSpeedKbps } from '@/lib/source-preference-video-info';
 import {
+  type NetworkRegion,
+  getSourceRouteProfile,
+  isCfDatacenterGeoBlockStatus,
+  normalizeNetworkRegion,
+  resolveRequestNetworkRegion,
+} from '@/lib/source-ranking/network-region';
+import {
   isPlatformProbeFailure,
   persistOfflineProbeResult,
   probePlaybackForRanking,
@@ -40,6 +47,7 @@ const FRESH_PROBE_METRICS_LIMIT = 8;
 const FRESH_PROBE_METRICS_CONCURRENCY = 2;
 const FRESH_PROBE_SPEED_TTL_MS = 6 * 60 * 60 * 1000;
 const LOW_DECLARED_QUALITY_MAX_RANK = getQualityTierRank('480p');
+const CF_GEOBLOCK_DOWNGRADED_REASON = '服务端节点受限，待本机验证';
 type RuntimeSource = Record<string, unknown>;
 
 function mergeQualityLabel(
@@ -98,6 +106,7 @@ function mergeLiveWithRankedResult(
     updatedAt: result.updatedAt ?? ranked.updatedAt,
     rankScore: ranked.rankScore,
     rankScoreWithoutCron: ranked.rankScoreWithoutCron,
+    routeProfile: result.routeProfile ?? ranked.routeProfile,
   };
 }
 interface FreshProbeEnv {
@@ -110,12 +119,15 @@ interface FreshProbeEnv {
   };
 }
 
-function getStatusPriority(kind: SourcePreferenceResult['kind']): number {
+function getStatusPriority(
+  kind: SourcePreferenceResult['kind'],
+  networkRegion?: NetworkRegion
+): number {
   switch (kind) {
     case 'direct':
       return 0;
     case 'unknown':
-      return 1;
+      return networkRegion === 'cn' ? 0 : 1;
     case 'unavailable':
     default:
       return 2;
@@ -123,10 +135,13 @@ function getStatusPriority(kind: SourcePreferenceResult['kind']): number {
 }
 
 function sortMergedSourcePreferenceResults(
-  results: SourcePreferenceResult[]
+  results: SourcePreferenceResult[],
+  networkRegion?: NetworkRegion
 ): SourcePreferenceResult[] {
   return [...results].sort((a, b) => {
-    const priorityGap = getStatusPriority(a.kind) - getStatusPriority(b.kind);
+    const priorityGap =
+      getStatusPriority(a.kind, networkRegion) -
+      getStatusPriority(b.kind, networkRegion);
     if (priorityGap !== 0) {
       return priorityGap;
     }
@@ -135,6 +150,12 @@ function sortMergedSourcePreferenceResults(
     const rankScoreB = b.rankScore ?? Number.NEGATIVE_INFINITY;
     if (rankScoreA !== rankScoreB) {
       return rankScoreB - rankScoreA;
+    }
+
+    // Keep 'direct' preferred over 'unknown' on ties.
+    const rawKindGap = getStatusPriority(a.kind) - getStatusPriority(b.kind);
+    if (rawKindGap !== 0) {
+      return rawKindGap;
     }
 
     const pingA = a.pingTimeMs ?? a.probeTimeMs ?? Number.MAX_SAFE_INTEGER;
@@ -314,6 +335,17 @@ async function probeSourcesLive(
           probeResult.upstreamStatus == null))
     )
       probeResult = null;
+    if (
+      probeResult &&
+      probeResult.kind === 'unavailable' &&
+      isCfDatacenterGeoBlockStatus(probeResult.upstreamStatus)
+    ) {
+      probeResult = {
+        ...probeResult,
+        kind: 'unknown',
+        reason: CF_GEOBLOCK_DOWNGRADED_REASON,
+      };
+    }
     resolveProbe(probeResult);
     return probeResult;
   };
@@ -453,11 +485,21 @@ async function probeFreshMetricsForVisibleSources({
           ranked?.qualityLabel
         );
 
+        const isCfGeoBlocked =
+          result.kind === 'unavailable' &&
+          isCfDatacenterGeoBlockStatus(result.upstreamStatus);
+        const resolvedKind: SourcePreferenceResult['kind'] = isCfGeoBlocked
+          ? 'unknown'
+          : result.kind;
+        const resolvedReason = isCfGeoBlocked
+          ? CF_GEOBLOCK_DOWNGRADED_REASON
+          : result.reason || existing?.reason;
+
         return {
           ...(existing || {}),
           sourceKey: source.sourceKey,
-          kind: result.kind,
-          reason: result.reason || existing?.reason,
+          kind: resolvedKind,
+          reason: resolvedReason,
           domain: result.domain || existing?.domain || null,
           upstreamStatus: result.upstreamStatus,
           probeTimeMs: result.probeTimeMs ?? existing?.probeTimeMs,
@@ -571,6 +613,7 @@ export async function POST(request: Request) {
   }
   try {
     const responseBody = await buildSourcePreferenceResponse(
+      request,
       payload,
       origin,
       startup
@@ -586,12 +629,23 @@ export async function POST(request: Request) {
 }
 
 async function buildSourcePreferenceResponse(
+  request: Request,
   payload: SourcePreferenceRequest,
   origin: string,
   startup: AbortController | undefined
 ): Promise<SourcePreferenceResponse> {
   const context = getSourceRankingContext();
   const rankingEnv = context?.env as RuntimeSource | undefined;
+  const contextCf = context?.cf as { country?: unknown } | undefined;
+  const regionRequest =
+    !(request as { cf?: { country?: unknown } }).cf?.country &&
+    contextCf?.country
+      ? ({ cf: contextCf, headers: request.headers } as unknown as Request)
+      : request;
+  const networkRegion = resolveRequestNetworkRegion(
+    regionRequest,
+    normalizeNetworkRegion(payload.networkRegion)
+  );
   const runtime = getSourceRankingRuntime(
     rankingEnv || (process.env as unknown as RuntimeSource)
   );
@@ -601,7 +655,13 @@ async function buildSourcePreferenceResponse(
   const rankedResults =
     runtime.enabled && runtime.hasD1 && !startup?.signal.aborted
       ? await untilProbeAborts(
-          readLatestSourceRanks(rankingEnv, validSourceKeys).catch(() => []),
+          readLatestSourceRanks(
+            rankingEnv,
+            validSourceKeys,
+            '24h',
+            Date.now(),
+            { networkRegion }
+          ).catch(() => []),
           startup?.signal,
           []
         )
@@ -717,10 +777,16 @@ async function buildSourcePreferenceResponse(
   });
   liveResults.forEach((result) => {
     if (result.sourceKey) {
-      resultMap.set(
-        result.sourceKey,
-        mergeLiveWithRankedResult(result, rankedByKey.get(result.sourceKey))
+      const merged = mergeLiveWithRankedResult(
+        result,
+        rankedByKey.get(result.sourceKey)
       );
+      resultMap.set(result.sourceKey, {
+        ...merged,
+        routeProfile:
+          merged.routeProfile ??
+          getSourceRouteProfile(merged.sourceKey, merged.domain),
+      });
     }
   });
 
@@ -743,7 +809,8 @@ async function buildSourcePreferenceResponse(
   }
 
   const orderedResults = sortMergedSourcePreferenceResults(
-    Array.from(resultMap.values())
+    Array.from(resultMap.values()),
+    networkRegion
   );
   const rankingSource =
     rankedResults.length > 0 && liveResults.length > 0
@@ -762,5 +829,6 @@ async function buildSourcePreferenceResponse(
     generatedAt: Date.now(),
     rankingSource,
     confidence: rankedResults.length > 0 ? 'medium' : 'low',
+    networkRegion,
   };
 }

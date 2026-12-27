@@ -311,4 +311,77 @@ describe('source feedback route', () => {
       error: 'feedback-persist-failed',
     });
   });
+
+  it('resolves networkRegion from payload hint or cf-ipcountry header and rejects invalid region', async () => {
+    mockedGetSourceRankingRuntime.mockReturnValue({
+      enabled: true,
+      hasD1: true,
+      fallbackToLive: true,
+    });
+    mockedSavePlaybackFeedback.mockResolvedValue(true);
+
+    // Explicit client hint overrides US header (rule-split user)
+    const hintedResponse = await POST(
+      new Request('https://app.example.com/api/source-feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'US',
+        },
+        body: JSON.stringify({
+          sourceKey: 'ffzy-1',
+          networkRegion: 'cn',
+          playbackMode: 'direct',
+          startupSuccess: true,
+        }),
+      })
+    );
+    expect(hintedResponse.status).toBe(200);
+    expect(mockedSavePlaybackFeedback).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        sourceKey: 'ffzy-1',
+        networkRegion: 'cn',
+      })
+    );
+
+    // Header cf-ipcountry resolves overseas when no hint
+    const overseasResponse = await POST(
+      new Request('https://app.example.com/api/source-feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-ipcountry': 'US',
+        },
+        body: JSON.stringify({
+          sourceKey: 'ffzy-1',
+          playbackMode: 'direct',
+          startupSuccess: false,
+        }),
+      })
+    );
+    expect(overseasResponse.status).toBe(200);
+    expect(mockedSavePlaybackFeedback).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        sourceKey: 'ffzy-1',
+        networkRegion: 'overseas',
+      })
+    );
+
+    // Invalid networkRegion is rejected with 400
+    const invalidResponse = await POST(
+      new Request('https://app.example.com/api/source-feedback', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sourceKey: 'ffzy-1',
+          networkRegion: 'mars',
+          playbackMode: 'direct',
+          startupSuccess: true,
+        }),
+      })
+    );
+    expect(invalidResponse.status).toBe(400);
+  });
 });

@@ -1,6 +1,13 @@
-import { TERMINAL_DEAD_HTTP_STATUSES } from '@/lib/hls-playback-policy';
 import { extractNormalizedPlaybackHost } from '@/lib/session-domain-health';
 import { formatSourceSpeedKbps } from '@/lib/source-preference-video-info';
+import {
+  type NetworkRegion,
+  CF_TRUE_DEAD_HTTP_STATUSES,
+  computeDecayingCnPriorBoost,
+  getSourceRouteProfile,
+  isCfDatacenterGeoBlockStatus,
+  parseBrowserSpeedKbps,
+} from '@/lib/source-ranking/network-region';
 import {
   SOURCE_CORS_BLOCKED_REASON,
   SourcePreferenceResult,
@@ -28,6 +35,10 @@ interface D1DatabaseLike {
 
 type RuntimeSource = Record<string, unknown>;
 
+export interface ReadLatestSourceRanksOptions {
+  networkRegion?: NetworkRegion;
+}
+
 interface SourceRankSnapshotRow {
   sourceKey: string;
   playbackDomain: string | null;
@@ -45,6 +56,7 @@ interface SourceProbeRow {
   domain: string | null;
   kind: string;
   reason: string | null;
+  upstreamStatus?: number | null;
   probeTimeMs: number | null;
   resolutionLabel: string | null;
   firstSegmentLatencyMs: number | null;
@@ -79,14 +91,32 @@ export interface DomainDeadLinkStats {
   deadCount: number;
 }
 
+interface FeedbackBucketSummary {
+  sampleCount: number;
+  successCount: number;
+  failureCount: number;
+  successRate: number;
+  isProvenDead: boolean;
+  isProvenPlayable: boolean;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SNAPSHOT_LOOKBACK_MS = 7 * DAY_MS;
 const FEEDBACK_ONLY_BASE_RANK_SCORE = 50;
 const MAX_FEEDBACK_SAMPLES_PER_SOURCE = 20;
 const MIN_FEEDBACK_RANK_ADJUSTMENT = -40;
 const MAX_FEEDBACK_RANK_ADJUSTMENT = 20;
+const MAX_REGIONAL_FEEDBACK_RANK_ADJUSTMENT = 30;
 const MIN_STABILITY_RANK_ADJUSTMENT = -20;
 const MAX_STABILITY_RANK_ADJUSTMENT = 8;
+
+const REAL_BUCKET_DEAD_LINK_MIN_FAILURES = 3;
+const REAL_BUCKET_DEAD_LINK_PENALTY = 55;
+const REAL_BUCKET_PLAYABLE_MIN_SUCCESSES = 2;
+const REAL_BUCKET_PLAYABLE_MIN_RATE = 0.65;
+const REAL_BUCKET_SNAPSHOT_COMPRESSION_MIN_SAMPLES = 3;
+const REAL_BUCKET_SNAPSHOT_WEIGHT = 0.2;
+const CF_GEOBLOCK_DOWNGRADED_REASON = '服务端节点受限，待本机验证';
 
 export const DOMAIN_DEAD_LINK_MIN_SAMPLES = 3;
 export const DOMAIN_DEAD_LINK_MIN_RATE = 0.75;
@@ -134,7 +164,63 @@ function dedupeLatestByKey<T extends { sourceKey: string }>(
   return latestByKey;
 }
 
-function getFeedbackRankAdjustment(rows: PlaybackFeedbackRow[]): number {
+function getValidBrowserSpeedLabel(label?: string | null): string | null {
+  if (parseBrowserSpeedKbps(label) === null) {
+    return null;
+  }
+  return label?.trim() || null;
+}
+
+function findLatestValidBrowserSpeedRow(
+  rows: PlaybackFeedbackRow[]
+): { label: string; speedKBps: number; recordedAt: number } | null {
+  for (const row of rows) {
+    if (!row.startupSuccess) {
+      continue;
+    }
+    const speedKBps = parseBrowserSpeedKbps(row.browserSpeedLabel);
+    if (speedKBps !== null && row.browserSpeedLabel) {
+      return {
+        label: row.browserSpeedLabel.trim(),
+        speedKBps,
+        recordedAt: row.recordedAt,
+      };
+    }
+  }
+  return null;
+}
+
+function summarizeFeedbackBucket(
+  rows: PlaybackFeedbackRow[]
+): FeedbackBucketSummary {
+  const boundedRows = rows.slice(0, MAX_FEEDBACK_SAMPLES_PER_SOURCE);
+  const sampleCount = boundedRows.length;
+  let successCount = 0;
+  for (const row of boundedRows) {
+    if (row.startupSuccess) {
+      successCount += 1;
+    }
+  }
+  const failureCount = sampleCount - successCount;
+  const successRate = sampleCount > 0 ? successCount / sampleCount : 0;
+
+  return {
+    sampleCount,
+    successCount,
+    failureCount,
+    successRate,
+    isProvenDead:
+      failureCount >= REAL_BUCKET_DEAD_LINK_MIN_FAILURES && successCount === 0,
+    isProvenPlayable:
+      successCount >= REAL_BUCKET_PLAYABLE_MIN_SUCCESSES &&
+      successRate >= REAL_BUCKET_PLAYABLE_MIN_RATE,
+  };
+}
+
+function getFeedbackRankAdjustment(
+  rows: PlaybackFeedbackRow[],
+  regionalMode = false
+): number {
   const boundedRows = rows.slice(0, MAX_FEEDBACK_SAMPLES_PER_SOURCE);
   let score = boundedRows.reduce((currentScore, row) => {
     let next = currentScore;
@@ -167,10 +253,39 @@ function getFeedbackRankAdjustment(rows: PlaybackFeedbackRow[]): number {
     score += FEEDBACK_QUALITY_BONUS[latestQualityRow.browserQuality] ?? 0;
   }
 
-  return Math.max(
-    MIN_FEEDBACK_RANK_ADJUSTMENT,
-    Math.min(MAX_FEEDBACK_RANK_ADJUSTMENT, score)
-  );
+  if (regionalMode) {
+    const validSpeed = findLatestValidBrowserSpeedRow(boundedRows);
+    if (validSpeed) {
+      if (validSpeed.speedKBps >= 1500) {
+        score += 6;
+      } else if (validSpeed.speedKBps >= 600) {
+        score += 3;
+      } else if (validSpeed.speedKBps < 200) {
+        score -= 4;
+      }
+    }
+
+    const latestPingRow = boundedRows.find(
+      (row) =>
+        Boolean(row.startupSuccess) &&
+        typeof row.browserPingMs === 'number' &&
+        Number.isFinite(row.browserPingMs) &&
+        row.browserPingMs > 0
+    );
+    if (typeof latestPingRow?.browserPingMs === 'number') {
+      if (latestPingRow.browserPingMs <= 300) {
+        score += 4;
+      } else if (latestPingRow.browserPingMs >= 1500) {
+        score -= 4;
+      }
+    }
+  }
+
+  const maxAdjustment = regionalMode
+    ? MAX_REGIONAL_FEEDBACK_RANK_ADJUSTMENT
+    : MAX_FEEDBACK_RANK_ADJUSTMENT;
+
+  return Math.max(MIN_FEEDBACK_RANK_ADJUSTMENT, Math.min(maxAdjustment, score));
 }
 
 function getStabilityRankAdjustment(
@@ -226,7 +341,7 @@ async function queryRecentDomainDeadLinkStats(
 
   try {
     const domainPlaceholders = buildPlaceholders(domains.length);
-    const deadStatusesSql = TERMINAL_DEAD_HTTP_STATUSES.join(', ');
+    const deadStatusesSql = CF_TRUE_DEAD_HTTP_STATUSES.join(', ');
     const queryResult = await db
       .prepare(
         `SELECT
@@ -235,7 +350,7 @@ async function queryRecentDomainDeadLinkStats(
            SUM(
              CASE
                WHEN upstream_status IN (${deadStatusesSql})
-                 OR (probe_kind = 'unavailable' AND upstream_status IS NOT NULL)
+                 OR upstream_status >= 500
                THEN 1
                ELSE 0
              END
@@ -295,6 +410,8 @@ function getDefaultReason(
   switch (kind) {
     case 'direct':
       return `近期成功率 ${snapshot.successRate.toFixed(0)}%，优先直连`;
+    case 'unknown':
+      return CF_GEOBLOCK_DOWNGRADED_REASON;
     case 'unavailable':
     default:
       return `近期不可用率 ${snapshot.unavailableRate.toFixed(0)}%`;
@@ -313,6 +430,76 @@ function getFeedbackOnlyReason(feedback: PlaybackFeedbackRow): string {
   }
 
   return '近期本机播放成功，优先直连';
+}
+
+async function queryRecentFeedbackRows(
+  db: D1DatabaseLike,
+  sourceKeys: string[],
+  placeholders: string,
+  cutoffTime: number,
+  networkRegion?: NetworkRegion
+): Promise<PlaybackFeedbackRow[]> {
+  const legacySql = `SELECT
+             source_key AS sourceKey,
+             playback_domain AS playbackDomain,
+             startup_success AS startupSuccess,
+             startup_time_ms AS startupTimeMs,
+             browser_quality AS browserQuality,
+             browser_ping_ms AS browserPingMs,
+             browser_speed_label AS browserSpeedLabel,
+             session_error AS sessionError,
+             recorded_at AS recordedAt
+           FROM playback_feedback_events
+           WHERE source_key IN (${placeholders})
+             AND recorded_at >= ?
+             AND playback_mode = 'direct'
+             AND switched_to_proxy = 0
+           ORDER BY recorded_at DESC`;
+
+  if (!networkRegion) {
+    const legacyResult = await db
+      .prepare(legacySql)
+      .bind(...sourceKeys, cutoffTime)
+      .all<PlaybackFeedbackRow>();
+    return legacyResult?.results || [];
+  }
+
+  const regionClause =
+    networkRegion === 'cn'
+      ? `AND (network_region = 'cn' OR network_region IS NULL)`
+      : `AND network_region = 'overseas'`;
+  const regionalSql = `SELECT
+             source_key AS sourceKey,
+             playback_domain AS playbackDomain,
+             startup_success AS startupSuccess,
+             startup_time_ms AS startupTimeMs,
+             browser_quality AS browserQuality,
+             browser_ping_ms AS browserPingMs,
+             browser_speed_label AS browserSpeedLabel,
+             session_error AS sessionError,
+             recorded_at AS recordedAt
+           FROM playback_feedback_events
+           WHERE source_key IN (${placeholders})
+             AND recorded_at >= ?
+             AND playback_mode = 'direct'
+             AND switched_to_proxy = 0
+             ${regionClause}
+           ORDER BY recorded_at DESC`;
+
+  try {
+    const regionalResult = await db
+      .prepare(regionalSql)
+      .bind(...sourceKeys, cutoffTime)
+      .all<PlaybackFeedbackRow>();
+    return regionalResult?.results || [];
+  } catch {
+    // Gracefully tolerate unmigrated DBs or minimal test mocks lacking network_region.
+    const fallbackResult = await db
+      .prepare(legacySql)
+      .bind(...sourceKeys, cutoffTime)
+      .all<PlaybackFeedbackRow>();
+    return fallbackResult?.results || [];
+  }
 }
 
 async function queryRecentQoeRows(
@@ -350,7 +537,8 @@ export async function readLatestSourceRanks(
   env: RuntimeSource | undefined,
   sourceKeys: string[],
   windowKey = '24h',
-  now = Date.now()
+  now = Date.now(),
+  options?: ReadLatestSourceRanksOptions
 ): Promise<SourcePreferenceResult[]> {
   if (sourceKeys.length === 0) {
     return [];
@@ -361,86 +549,71 @@ export async function readLatestSourceRanks(
     return [];
   }
 
+  const networkRegion = options?.networkRegion;
   const placeholders = buildPlaceholders(sourceKeys.length);
   const cutoffTime = now - SNAPSHOT_LOOKBACK_MS;
-  const [snapshotQuery, probeQuery, feedbackQuery, qoeRows] = await Promise.all(
-    [
-      db
-        .prepare(
-          `SELECT
-             source_key AS sourceKey,
-             playback_domain AS playbackDomain,
-             final_score AS finalScore,
-             stability_score AS stabilityScore,
-             success_rate AS successRate,
-             direct_rate AS directRate,
-             proxy_rate AS proxyRate,
-             unavailable_rate AS unavailableRate,
-             updated_at AS updatedAt
-           FROM source_rank_snapshots
-           WHERE window_key = ?
-             AND updated_at >= ?
-             AND source_key IN (${placeholders})
-             AND (
-               unavailable_rate < 100 OR EXISTS (
-                 SELECT 1
-                 FROM source_probe_results AS probe
-                 JOIN source_probe_runs AS run ON run.id = probe.run_id
-                 WHERE probe.source_key = source_rank_snapshots.source_key
-                   AND source_rank_snapshots.updated_at BETWEEN run.started_at AND run.finished_at
-               )
+  const [snapshotQuery, probeQuery, feedbackRows, qoeRows] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+           source_key AS sourceKey,
+           playback_domain AS playbackDomain,
+           final_score AS finalScore,
+           stability_score AS stabilityScore,
+           success_rate AS successRate,
+           direct_rate AS directRate,
+           proxy_rate AS proxyRate,
+           unavailable_rate AS unavailableRate,
+           updated_at AS updatedAt
+         FROM source_rank_snapshots
+         WHERE window_key = ?
+           AND updated_at >= ?
+           AND source_key IN (${placeholders})
+           AND (
+             unavailable_rate < 100 OR EXISTS (
+               SELECT 1
+               FROM source_probe_results AS probe
+               JOIN source_probe_runs AS run ON run.id = probe.run_id
+               WHERE probe.source_key = source_rank_snapshots.source_key
+                 AND source_rank_snapshots.updated_at BETWEEN run.started_at AND run.finished_at
              )
-           ORDER BY final_score DESC, updated_at DESC`
-        )
-        .bind(windowKey, cutoffTime, ...sourceKeys)
-        .all<SourceRankSnapshotRow>(),
-      db
-        .prepare(
-          `SELECT
-             source_key AS sourceKey,
-             playback_domain AS domain,
-             probe_kind AS kind,
-             probe_reason AS reason,
-             probe_time_ms AS probeTimeMs,
-             resolution_label AS resolutionLabel,
-             first_segment_latency_ms AS firstSegmentLatencyMs,
-             first_segment_speed_kbps AS firstSegmentSpeedKbps,
-             measured_at AS measuredAt
-           FROM source_probe_results
-           WHERE source_key IN (${placeholders})
-             AND measured_at >= ?
-           ORDER BY measured_at DESC`
-        )
-        .bind(...sourceKeys, cutoffTime)
-        .all<SourceProbeRow>(),
-      db
-        .prepare(
-          `SELECT
-             source_key AS sourceKey,
-             playback_domain AS playbackDomain,
-             startup_success AS startupSuccess,
-             startup_time_ms AS startupTimeMs,
-             browser_quality AS browserQuality,
-             browser_ping_ms AS browserPingMs,
-             browser_speed_label AS browserSpeedLabel,
-             session_error AS sessionError,
-             recorded_at AS recordedAt
-           FROM playback_feedback_events
-           WHERE source_key IN (${placeholders})
-             AND recorded_at >= ?
-             AND playback_mode = 'direct'
-             AND switched_to_proxy = 0
-           ORDER BY recorded_at DESC`
-        )
-        .bind(...sourceKeys, cutoffTime)
-        .all<PlaybackFeedbackRow>(),
-      queryRecentQoeRows(db, sourceKeys, placeholders, cutoffTime),
-    ]
-  );
+           )
+         ORDER BY final_score DESC, updated_at DESC`
+      )
+      .bind(windowKey, cutoffTime, ...sourceKeys)
+      .all<SourceRankSnapshotRow>(),
+    db
+      .prepare(
+        `SELECT
+           source_key AS sourceKey,
+           playback_domain AS domain,
+           probe_kind AS kind,
+           probe_reason AS reason,
+           upstream_status AS upstreamStatus,
+           probe_time_ms AS probeTimeMs,
+           resolution_label AS resolutionLabel,
+           first_segment_latency_ms AS firstSegmentLatencyMs,
+           first_segment_speed_kbps AS firstSegmentSpeedKbps,
+           measured_at AS measuredAt
+         FROM source_probe_results
+         WHERE source_key IN (${placeholders})
+           AND measured_at >= ?
+         ORDER BY measured_at DESC`
+      )
+      .bind(...sourceKeys, cutoffTime)
+      .all<SourceProbeRow>(),
+    queryRecentFeedbackRows(
+      db,
+      sourceKeys,
+      placeholders,
+      cutoffTime,
+      networkRegion
+    ),
+    queryRecentQoeRows(db, sourceKeys, placeholders, cutoffTime),
+  ]);
 
   const snapshotRows = snapshotQuery?.results || [];
   const probeRows = probeQuery?.results || [];
-  const feedbackRows = feedbackQuery?.results || [];
 
   const latestProbeByKey = dedupeLatestByKey(probeRows);
   const latestAnyFeedbackByKey = dedupeLatestByKey(feedbackRows);
@@ -474,15 +647,63 @@ export async function readLatestSourceRanks(
     .map((snapshot): SourcePreferenceResult | null => {
       const probe = latestProbeByKey.get(snapshot.sourceKey);
       const feedback = latestFeedbackByKey.get(snapshot.sourceKey);
-      const kind = probe?.kind ?? inferKindFromSnapshot(snapshot);
-      if (kind !== 'direct' && kind !== 'unavailable') {
-        return null;
+      const sourceFeedbackRows =
+        feedbackRowsByKey.get(snapshot.sourceKey) || [];
+      const bucketSummary = summarizeFeedbackBucket(sourceFeedbackRows);
+      const isCfGeoBlockedProbe =
+        probe?.kind === 'unavailable' &&
+        isCfDatacenterGeoBlockStatus(probe.upstreamStatus);
+
+      let kind: SourcePreferenceResult['kind'] | null;
+      if (networkRegion && bucketSummary.isProvenDead) {
+        kind = 'unavailable';
+      } else if (isCfGeoBlockedProbe) {
+        if (bucketSummary.isProvenDead) {
+          kind = 'unavailable';
+        } else if (bucketSummary.isProvenPlayable) {
+          kind = 'direct';
+        } else {
+          kind = 'unknown';
+        }
+      } else {
+        kind =
+          (probe?.kind as SourcePreferenceResult['kind']) ??
+          inferKindFromSnapshot(snapshot);
+        if (kind !== 'direct' && kind !== 'unavailable') {
+          return null;
+        }
       }
+
       const backendSpeed = formatSourceSpeedKbps(probe?.firstSegmentSpeedKbps);
-      const feedbackSpeed = feedback?.browserSpeedLabel;
-      const speedLabel = backendSpeed || feedbackSpeed || null;
+      const validFeedbackSpeed =
+        findLatestValidBrowserSpeedRow(sourceFeedbackRows);
+      const feedbackSpeed =
+        getValidBrowserSpeedLabel(feedback?.browserSpeedLabel) ||
+        validFeedbackSpeed?.label ||
+        null;
+      const preferFeedbackSpeed = Boolean(networkRegion && feedbackSpeed);
+      const speedLabel = preferFeedbackSpeed
+        ? feedbackSpeed
+        : backendSpeed || feedbackSpeed || null;
+      const speedSource: SourcePreferenceResult['speedSource'] =
+        preferFeedbackSpeed
+          ? 'feedback'
+          : backendSpeed
+          ? 'backend'
+          : feedbackSpeed
+          ? 'feedback'
+          : 'none';
+      const speedUpdatedAt = preferFeedbackSpeed
+        ? validFeedbackSpeed?.recordedAt ?? feedback?.recordedAt
+        : backendSpeed
+        ? probe?.measuredAt
+        : feedbackSpeed
+        ? validFeedbackSpeed?.recordedAt ?? feedback?.recordedAt
+        : undefined;
+
       const feedbackAdjustment = getFeedbackRankAdjustment(
-        feedbackRowsByKey.get(snapshot.sourceKey) || []
+        sourceFeedbackRows,
+        Boolean(networkRegion)
       );
       const qoeMetrics = computeDecayedStabilityMetrics(
         qoeRowsByKey.get(snapshot.sourceKey) || [],
@@ -505,26 +726,62 @@ export async function readLatestSourceRanks(
       );
       const latestFeedback = latestAnyFeedbackByKey.get(snapshot.sourceKey);
 
+      let baseSnapshotScore = snapshot.finalScore;
+      if (
+        isCfGeoBlockedProbe &&
+        !bucketSummary.isProvenDead &&
+        baseSnapshotScore < FEEDBACK_ONLY_BASE_RANK_SCORE
+      ) {
+        baseSnapshotScore = FEEDBACK_ONLY_BASE_RANK_SCORE;
+      }
+      if (
+        networkRegion &&
+        bucketSummary.sampleCount >=
+          REAL_BUCKET_SNAPSHOT_COMPRESSION_MIN_SAMPLES
+      ) {
+        baseSnapshotScore =
+          FEEDBACK_ONLY_BASE_RANK_SCORE +
+          (baseSnapshotScore - FEEDBACK_ONLY_BASE_RANK_SCORE) *
+            REAL_BUCKET_SNAPSHOT_WEIGHT;
+      }
+
+      const domain =
+        probe?.domain || feedback?.playbackDomain || snapshot.playbackDomain;
+      const routeProfile = getSourceRouteProfile(snapshot.sourceKey, domain);
+      const cnPriorBoost = networkRegion
+        ? computeDecayingCnPriorBoost(
+            routeProfile,
+            networkRegion,
+            sourceFeedbackRows.length
+          )
+        : 0;
+      const realBucketDeadPenalty =
+        networkRegion && bucketSummary.isProvenDead
+          ? -REAL_BUCKET_DEAD_LINK_PENALTY
+          : 0;
+
+      const reason =
+        networkRegion && bucketSummary.isProvenDead
+          ? latestFeedback?.sessionError || '近期本机播放失败'
+          : isCfGeoBlockedProbe
+          ? kind === 'direct'
+            ? '近期本机播放成功，优先直连'
+            : kind === 'unavailable'
+            ? latestFeedback?.sessionError || '近期本机播放失败'
+            : CF_GEOBLOCK_DOWNGRADED_REASON
+          : probe?.reason || getDefaultReason(kind, snapshot);
+
       return {
         sourceKey: snapshot.sourceKey,
         kind,
-        reason: probe?.reason || getDefaultReason(kind, snapshot),
-        domain:
-          probe?.domain || feedback?.playbackDomain || snapshot.playbackDomain,
+        reason,
+        domain,
         probeTimeMs: probe?.probeTimeMs ?? undefined,
         qualityLabel:
           feedback?.browserQuality || probe?.resolutionLabel || null,
         speedLabel,
-        speedSource: backendSpeed
-          ? 'backend'
-          : feedbackSpeed
-          ? 'feedback'
-          : 'none',
-        speedUpdatedAt: backendSpeed
-          ? probe?.measuredAt
-          : feedbackSpeed
-          ? feedback?.recordedAt
-          : undefined,
+        speedSource,
+        speedUpdatedAt,
         speedPending: !speedLabel,
         pingTimeMs:
           feedback?.browserPingMs ??
@@ -536,18 +793,21 @@ export async function readLatestSourceRanks(
         updatedAt: Math.max(
           snapshot.updatedAt,
           probe?.measuredAt || 0,
-          feedbackRowsByKey.get(snapshot.sourceKey)?.[0]?.recordedAt || 0
+          sourceFeedbackRows[0]?.recordedAt || 0
         ),
         rankingSource: 'd1',
+        ...(networkRegion ? { routeProfile } : {}),
         ...(resolvedStabilityScore !== undefined
           ? { stabilityScore: resolvedStabilityScore }
           : {}),
         rankScore: Number(
           (
-            snapshot.finalScore +
+            baseSnapshotScore +
             feedbackAdjustment +
             stabilityAdjustment +
-            freshnessAdjustment
+            freshnessAdjustment +
+            realBucketDeadPenalty +
+            cnPriorBoost
           ).toFixed(2)
         ),
         rankScoreWithoutCron: latestFeedback
@@ -556,7 +816,9 @@ export async function readLatestSourceRanks(
                 FEEDBACK_ONLY_BASE_RANK_SCORE +
                 feedbackAdjustment +
                 stabilityAdjustment +
-                getFreshnessRankAdjustment(latestFeedback.recordedAt, now)
+                getFreshnessRankAdjustment(latestFeedback.recordedAt, now) +
+                realBucketDeadPenalty +
+                cnPriorBoost
               ).toFixed(2)
             )
           : 0,
@@ -584,20 +846,67 @@ export async function readLatestSourceRanks(
       if (probe && probe.kind !== 'direct' && probe.kind !== 'unavailable') {
         return null;
       }
+
+      const isCfGeoBlockedProbe =
+        probe?.kind === 'unavailable' &&
+        isCfDatacenterGeoBlockStatus(probe.upstreamStatus);
       const latestFeedback = latestAnyFeedbackByKey.get(sourceKey);
+      const rows = feedbackRowsByKey.get(sourceKey) || [];
+
       if (!latestFeedback) {
+        if (isCfGeoBlockedProbe && probe) {
+          const routeProfile = getSourceRouteProfile(sourceKey, probe.domain);
+          const cnPriorBoost = networkRegion
+            ? computeDecayingCnPriorBoost(routeProfile, networkRegion, 0)
+            : 0;
+          return {
+            sourceKey,
+            kind: 'unknown',
+            reason: CF_GEOBLOCK_DOWNGRADED_REASON,
+            domain: probe.domain,
+            upstreamStatus: probe.upstreamStatus ?? undefined,
+            updatedAt: probe.measuredAt,
+            rankingSource: 'd1',
+            ...(networkRegion ? { routeProfile } : {}),
+            rankScore: Number(
+              (FEEDBACK_ONLY_BASE_RANK_SCORE + cnPriorBoost).toFixed(2)
+            ),
+          };
+        }
         return null;
       }
 
       const successfulFeedback = latestFeedback.startupSuccess
         ? latestFeedback
         : latestFeedbackByKey.get(sourceKey);
-      const rows = feedbackRowsByKey.get(sourceKey) || [];
-      const kind = inferKindFromFeedback(latestFeedback);
-      const hasFeedbackSpeed = Boolean(
-        latestFeedback.startupSuccess && successfulFeedback?.browserSpeedLabel
+      const bucketSummary = summarizeFeedbackBucket(rows);
+      let kind: SourcePreferenceResult['kind'];
+      if (networkRegion && bucketSummary.isProvenDead) {
+        kind = 'unavailable';
+      } else if (isCfGeoBlockedProbe) {
+        if (bucketSummary.isProvenDead) {
+          kind = 'unavailable';
+        } else if (bucketSummary.isProvenPlayable) {
+          kind = 'direct';
+        } else {
+          kind = 'unknown';
+        }
+      } else {
+        kind = inferKindFromFeedback(latestFeedback);
+      }
+
+      const validFeedbackSpeed = findLatestValidBrowserSpeedRow(rows);
+      const resolvedFeedbackSpeed =
+        kind !== 'unavailable'
+          ? getValidBrowserSpeedLabel(successfulFeedback?.browserSpeedLabel) ||
+            validFeedbackSpeed?.label ||
+            null
+          : null;
+      const hasFeedbackSpeed = Boolean(resolvedFeedbackSpeed);
+      const feedbackAdjustment = getFeedbackRankAdjustment(
+        rows,
+        Boolean(networkRegion)
       );
-      const feedbackAdjustment = getFeedbackRankAdjustment(rows);
       const qoeMetrics = computeDecayedStabilityMetrics(
         qoeRowsByKey.get(sourceKey) || [],
         { now }
@@ -610,27 +919,38 @@ export async function readLatestSourceRanks(
         latestFeedback.recordedAt,
         now
       );
+      const domain =
+        latestFeedback.playbackDomain ||
+        successfulFeedback?.playbackDomain ||
+        probe?.domain ||
+        null;
+      const routeProfile = getSourceRouteProfile(sourceKey, domain);
+      const cnPriorBoost = networkRegion
+        ? computeDecayingCnPriorBoost(routeProfile, networkRegion, rows.length)
+        : 0;
+      const realBucketDeadPenalty =
+        networkRegion && bucketSummary.isProvenDead
+          ? -REAL_BUCKET_DEAD_LINK_PENALTY
+          : 0;
+      const reason =
+        isCfGeoBlockedProbe && kind === 'unknown'
+          ? CF_GEOBLOCK_DOWNGRADED_REASON
+          : getFeedbackOnlyReason(latestFeedback);
 
       return {
         sourceKey,
         kind,
-        reason: getFeedbackOnlyReason(latestFeedback),
-        domain:
-          latestFeedback.playbackDomain ||
-          successfulFeedback?.playbackDomain ||
-          null,
+        reason,
+        domain,
         probeTimeMs: undefined,
         qualityLabel:
           latestFeedback.startupSuccess && successfulFeedback
             ? successfulFeedback.browserQuality || null
             : null,
-        speedLabel:
-          latestFeedback.startupSuccess && successfulFeedback
-            ? successfulFeedback.browserSpeedLabel || null
-            : null,
+        speedLabel: resolvedFeedbackSpeed,
         speedSource: hasFeedbackSpeed ? 'feedback' : 'none',
         speedUpdatedAt: hasFeedbackSpeed
-          ? successfulFeedback?.recordedAt
+          ? validFeedbackSpeed?.recordedAt ?? successfulFeedback?.recordedAt
           : undefined,
         speedPending: !hasFeedbackSpeed,
         pingTimeMs:
@@ -641,6 +961,7 @@ export async function readLatestSourceRanks(
         speedKbps: null,
         updatedAt: latestFeedback.recordedAt,
         rankingSource: 'd1',
+        ...(networkRegion ? { routeProfile } : {}),
         ...(qoeMetrics.effectiveSamples > 0
           ? { stabilityScore: qoeMetrics.stabilityScore }
           : {}),
@@ -649,7 +970,9 @@ export async function readLatestSourceRanks(
             FEEDBACK_ONLY_BASE_RANK_SCORE +
             feedbackAdjustment +
             stabilityAdjustment +
-            freshnessAdjustment
+            freshnessAdjustment +
+            realBucketDeadPenalty +
+            cnPriorBoost
           ).toFixed(2)
         ),
       } satisfies SourcePreferenceResult;
