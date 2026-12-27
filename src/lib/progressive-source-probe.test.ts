@@ -199,3 +199,184 @@ it('spends no probe slots on aliases of active, attempted or already selected me
     }).map((s) => s.id)
   ).toEqual(['4', '6']);
 });
+
+describe('CN exploration slot reservation', () => {
+  it('reserves the last slot for an unattempted cn-direct/cn-geofenced candidate when limit >= 2 and no CN route observed yet', () => {
+    const current = createSource('globalA', '0', [
+      'https://a.global.test/ep1.m3u8',
+    ]);
+    const global1 = createSource('globalB', '1', [
+      'https://b.global.test/ep1.m3u8',
+    ]);
+    const global2 = createSource('globalC', '2', [
+      'https://c.global.test/ep1.m3u8',
+    ]);
+    const global3 = createSource('globalD', '3', [
+      'https://d.global.test/ep1.m3u8',
+    ]);
+    const cnCandidate = createSource('subo', '4', [
+      'https://v.xluuss.com/ep1.m3u8',
+    ]);
+
+    const statuses = new Map<string, SourceStatus>([
+      ['globalB-1', { kind: 'direct' }],
+      ['globalC-2', { kind: 'direct' }],
+      ['globalD-3', { kind: 'direct' }],
+      ['subo-4', { kind: 'idle' }],
+    ]);
+    const scores = new Map([
+      ['globalB-1', { score: 95 }],
+      ['globalC-2', { score: 90 }],
+      ['globalD-3', { score: 85 }],
+      ['subo-4', { score: 40 }],
+    ]);
+
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, global3, cnCandidate],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 3,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1', 'globalC-2', 'subo-4']);
+  });
+
+  it('does not reserve an extra slot when top limit-1 already contains a CN candidate, or when hasObservedCnRoute or allowCnExploration=false or limit=1', () => {
+    const current = createSource('globalA', '0', [
+      'https://a.global.test/ep1.m3u8',
+    ]);
+    const global1 = createSource('globalB', '1', [
+      'https://b.global.test/ep1.m3u8',
+    ]);
+    const global2 = createSource('globalC', '2', [
+      'https://c.global.test/ep1.m3u8',
+    ]);
+    const cn1 = createSource('zy360', '3', ['https://v.maowushi.com/ep1.m3u8']);
+    const cn2 = createSource('subo', '4', ['https://v.xluuss.com/ep1.m3u8']);
+
+    const statuses = new Map<string, SourceStatus>([
+      ['globalB-1', { kind: 'direct' }],
+      ['globalC-2', { kind: 'direct' }],
+      ['zy360-3', { kind: 'direct' }],
+      ['subo-4', { kind: 'idle' }],
+    ]);
+    const scores = new Map([
+      ['globalB-1', { score: 95 }],
+      ['globalC-2', { score: 90 }],
+      ['zy360-3', { score: 92 }],
+      ['subo-4', { score: 40 }],
+    ]);
+
+    // zy360-3 is already in top limit-1 => keep normal order [globalB-1, zy360-3, globalC-2]
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cn1, cn2],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 3,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1', 'zy360-3', 'globalC-2']);
+
+    // hasObservedCnRoute: true => normal order without CN reservation
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cn2],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 2,
+        hasObservedCnRoute: true,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1', 'globalC-2']);
+
+    // allowCnExploration: false => normal order without CN reservation
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cn2],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 2,
+        allowCnExploration: false,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1', 'globalC-2']);
+
+    // limit: 1 => never replaces the single slot
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [current, global1, global2, cn2],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 1,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1']);
+  });
+
+  it('skips unavailable or already-attempted CN candidates when picking the exploration slot', () => {
+    const current = createSource('globalA', '0', [
+      'https://a.global.test/ep1.m3u8',
+    ]);
+    const global1 = createSource('globalB', '1', [
+      'https://b.global.test/ep1.m3u8',
+    ]);
+    const global2 = createSource('globalC', '2', [
+      'https://c.global.test/ep1.m3u8',
+    ]);
+    const cnUnavailable = createSource('subo', '3', [
+      'https://v.xluuss.com/ep1.m3u8',
+    ]);
+    const cnAttempted = createSource('ffzy', '4', [
+      'https://v.ffzy-ting.com/ep1.m3u8',
+    ]);
+    const cnAvailable = createSource('zy360', '5', [
+      'https://v.maowushi.com/ep1.m3u8',
+    ]);
+
+    const statuses = new Map<string, SourceStatus>([
+      ['globalB-1', { kind: 'direct' }],
+      ['globalC-2', { kind: 'direct' }],
+      ['subo-3', { kind: 'unavailable' }],
+      ['ffzy-4', { kind: 'idle' }],
+      ['zy360-5', { kind: 'idle' }],
+    ]);
+    const scores = new Map([
+      ['globalB-1', { score: 95 }],
+      ['globalC-2', { score: 90 }],
+      ['subo-3', { score: 80 }],
+      ['ffzy-4', { score: 70 }],
+      ['zy360-5', { score: 30 }],
+    ]);
+
+    expect(
+      selectProgressiveSourceProbeCandidates({
+        sources: [
+          current,
+          global1,
+          global2,
+          cnUnavailable,
+          cnAttempted,
+          cnAvailable,
+        ],
+        currentSourceKey: 'globalA-0',
+        attemptedSourceKeys: new Set(['ffzy-4']),
+        statuses,
+        scores,
+        currentEpisodeIndex: 0,
+        limit: 2,
+      }).map((s) => `${s.source}-${s.id}`)
+    ).toEqual(['globalB-1', 'zy360-5']);
+  });
+});

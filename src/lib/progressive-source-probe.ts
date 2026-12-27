@@ -1,4 +1,5 @@
 import { episodeMediaKey } from '@/lib/episode-media-key';
+import { classifyLocalSourceRouteProfile } from '@/lib/local-media-route-memory';
 import { SearchResult, SourceStatus } from '@/lib/types';
 import { extractSourceDomain } from '@/lib/utils';
 
@@ -24,6 +25,8 @@ export interface ProgressiveSourceProbeCandidateInput {
   currentEpisodeIndex: number;
   limit: number;
   getSourceKey?: (source: SearchResult) => string;
+  hasObservedCnRoute?: boolean;
+  allowCnExploration?: boolean;
 }
 
 export interface ProgressiveSourceProbeFailureStatusInput {
@@ -80,6 +83,8 @@ export function selectProgressiveSourceProbeCandidates({
   currentEpisodeIndex,
   limit,
   getSourceKey = (source) => `${source.source}-${source.id}`,
+  hasObservedCnRoute = false,
+  allowCnExploration = true,
 }: ProgressiveSourceProbeCandidateInput): SearchResult[] {
   if (limit <= 0) return [];
 
@@ -92,6 +97,18 @@ export function selectProgressiveSourceProbeCandidates({
     const host = episodeHost(source);
     return Boolean(currentHost && host && host !== currentHost);
   };
+  const isCnExplorationCandidate = (source: SearchResult) => {
+    const host = episodeHost(source);
+    const primaryProfile = classifyLocalSourceRouteProfile(
+      getSourceKey(source),
+      host
+    );
+    const profile =
+      primaryProfile === 'global'
+        ? classifyLocalSourceRouteProfile(source.source, host)
+        : primaryProfile;
+    return profile === 'cn-direct' || profile === 'cn-geofenced';
+  };
 
   const used = new Set<string>();
   for (const source of sources) {
@@ -100,7 +117,7 @@ export function selectProgressiveSourceProbeCandidates({
     if (url && (key === currentSourceKey || attemptedSourceKeys.has(key)))
       used.add(episodeMediaKey(url));
   }
-  return [...sources]
+  const rankedCandidates = [...sources]
     .filter((source) => {
       const sourceKey = getSourceKey(source);
       const status = statuses.get(sourceKey);
@@ -142,8 +159,25 @@ export function selectProgressiveSourceProbeCandidates({
       if (used.has(key)) return false;
       used.add(key);
       return true;
-    })
-    .slice(0, limit);
+    });
+
+  const selected = rankedCandidates.slice(0, limit);
+  if (
+    limit >= 2 &&
+    allowCnExploration &&
+    !hasObservedCnRoute &&
+    rankedCandidates.length > limit &&
+    !selected.some(isCnExplorationCandidate)
+  ) {
+    const cnCandidate = rankedCandidates
+      .slice(limit)
+      .find(isCnExplorationCandidate);
+    if (cnCandidate) {
+      return [...rankedCandidates.slice(0, limit - 1), cnCandidate];
+    }
+  }
+
+  return selected;
 }
 
 /**
