@@ -240,6 +240,8 @@ export function useHomePersonalization({
   playRecordsRef.current = playRecords;
   const favoritesRef = useRef<HomeRecommendationSignal[]>(favorites);
   favoritesRef.current = favorites;
+  const catalogLoadingRef = useRef<boolean>(catalogLoading);
+  catalogLoadingRef.current = catalogLoading;
   const settledBatchKeyRef = useRef<string>('');
 
   const signalsSignature = useMemo(
@@ -359,7 +361,8 @@ export function useHomePersonalization({
       if (cancelled) return;
 
       settledBatchKeyRef.current = seedBatchKey;
-      if (!released) {
+      // 若超时释放时首页热榜仍在加载（Hero 骨架尚未退场），仍允许本次种子进入首屏 Hero
+      if (!released || catalogLoadingRef.current) {
         released = true;
         setSeedState((prev) => ({
           batchKey: seedBatchKey,
@@ -367,7 +370,7 @@ export function useHomePersonalization({
           railVersion: prev.railVersion + 1,
         }));
       } else {
-        // 1200ms 上限已释放 Hero：只静默刷新「猜你喜欢」横栏，不重排已渲染的 Hero
+        // 1200ms 上限已释放且 Hero 已渲染：只静默刷新「猜你喜欢」横栏，不重排已渲染的 Hero
         setSeedState((prev) => ({
           ...prev,
           batchKey: seedBatchKey,
@@ -603,7 +606,8 @@ export function useHomePersonalization({
   ]);
 
   return {
-    hero: basePersonalization.hero,
+    // 热榜或种子未就绪前返回空数组，避免 HomeHero 提前用不完整列表触发重复的 /api/tmdb/hero 请求
+    hero: pending ? [] : basePersonalization.hero,
     rail: liveRailOverlay ? liveRailOverlay.rail : basePersonalization.rail,
     tasteSummary: liveRailOverlay
       ? liveRailOverlay.tasteSummary

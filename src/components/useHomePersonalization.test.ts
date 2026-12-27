@@ -683,4 +683,96 @@ describe('useHomePersonalization', () => {
       '旧缓存AI片'
     );
   });
+
+  it('includes cold seeds resolved after 1200ms if catalogLoading is still true and holds hero empty until ready', async () => {
+    jest.useFakeTimers();
+    const slowSeed = deferred<{
+      code: number;
+      message: string;
+      alsoLiked: EnrichedDoubanItem[];
+      genreFallback: EnrichedDoubanItem[];
+      resolvedSubject?: {
+        id: string;
+        title: string;
+        kind: 'movie' | 'tv';
+        year: string;
+        rate: string;
+        poster: string;
+        regions: string[];
+        genres: string[];
+      };
+    }>();
+    mockedGetDoubanRecommends.mockReturnValueOnce(slowSeed.promise);
+
+    const { result, rerender } = renderHook(
+      ({ catalogLoading }: { catalogLoading: boolean }) =>
+        useHomePersonalization({
+          movies: catalogLoading ? [] : HOT_MOVIES,
+          tvShows: catalogLoading ? [] : HOT_TV,
+          varietyShows: catalogLoading ? [] : HOT_SHOWS,
+          playRecords: [
+            {
+              title: '完美世界',
+              year: '2021',
+              index: 100,
+              totalEpisodes: 288,
+              playTime: 1000,
+              totalTime: 1200,
+              saveTime: NOW - 86400 * 1000,
+              sourceKind: 'play' as const,
+            },
+          ],
+          favorites: [],
+          signalsLoading: false,
+          catalogLoading,
+        }),
+      { initialProps: { catalogLoading: true } }
+    );
+
+    expect(result.current.pending).toBe(true);
+    expect(result.current.hero).toEqual([]);
+
+    // 1200ms timer expires while hot lists are still loading
+    act(() => {
+      jest.advanceTimersByTime(1200);
+    });
+    expect(result.current.pending).toBe(true);
+    expect(result.current.hero).toEqual([]);
+
+    // Seed arrives at 2.2s while catalog is STILL loading
+    await act(async () => {
+      slowSeed.resolve({
+        code: 200,
+        message: 'ok',
+        resolvedSubject: {
+          id: '35312003',
+          title: '完美世界',
+          kind: 'tv',
+          year: '2021',
+          rate: '7.8',
+          poster: 'https://img.example/wanmei.jpg',
+          regions: ['中国大陆'],
+          genres: ['动画', '奇幻'],
+        },
+        alsoLiked: [
+          makeItem('al-wm-1', '武动乾坤 第二季', {
+            rate: '8.2',
+            year: '2020',
+            regions: ['中国大陆'],
+            genres: ['动画', '奇幻'],
+          }),
+        ],
+        genreFallback: [],
+      });
+      await Promise.resolve();
+    });
+
+    // Now catalog finishes loading -> Hero should immediately include the seed pick!
+    rerender({ catalogLoading: false });
+
+    expect(result.current.pending).toBe(false);
+    expect(result.current.hero.map((entry) => entry.item.title)).toContain(
+      '武动乾坤 第二季'
+    );
+  });
 });
