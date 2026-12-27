@@ -1,4 +1,11 @@
 import {
+  type SourceSwitchTargetEpisodeInput,
+  type SourceSwitchTargetEpisodeResolution,
+  getSourceSwitchTargetEpisodeIndex,
+  hasValidEpisodeUrl,
+  resolveSourceSwitchTargetEpisode,
+} from '@/lib/episode-alignment';
+import {
   type PlaybackBadPoint,
   type StallEscapeAction,
   planStallEscapeResume,
@@ -9,9 +16,24 @@ import { selectRecoveryCandidate } from '@/lib/source-availability/index';
 import type { SourceSelectionScore } from '@/lib/source-selection';
 import type { SearchResult, SourceStatus } from '@/lib/types';
 
+export type {
+  SourceSwitchTargetEpisodeInput,
+  SourceSwitchTargetEpisodeResolution,
+};
+export {
+  getSourceSwitchTargetEpisodeIndex,
+  hasValidEpisodeUrl,
+  resolveSourceSwitchTargetEpisode,
+};
+
 interface SourceSwitchResumeInput {
   currentEpisodeIndex: number;
   targetEpisodeIndex: number;
+  /**
+   * True when cross-source episode alignment matched the same logical episode
+   * even if `targetEpisodeIndex !== currentEpisodeIndex`.
+   */
+  sameLogicalEpisode?: boolean;
   currentPlayTime: number;
   existingResumeTime: number | null;
   badPoints?: readonly PlaybackBadPoint[];
@@ -26,25 +48,6 @@ interface SourceSwitchResumePlan {
   recordBadPointAt?: number | null;
 }
 
-export interface SourceSwitchTargetEpisodeInput {
-  currentEpisodeIndex: number;
-  episodeCount: number;
-  /** Optional episode URL array to detect sparse empty-string entries. */
-  episodes?: readonly string[] | null;
-  requireCurrentEpisode?: boolean;
-  /**
-   * Decision 5A: explicit opt-in to fall back to Episode 0 when Episode N is
-   * missing. Defaults to false so callers never silently jump to Ep 0.
-   */
-  allowFallbackToFirstEpisode?: boolean;
-}
-
-export interface SourceSwitchTargetEpisodeResolution {
-  targetEpisodeIndex: number | null;
-  missingCurrentEpisode: boolean;
-  fallbackAvailable: boolean;
-}
-
 type RecoverySourceStatusKind =
   | 'idle'
   | 'probing'
@@ -56,6 +59,7 @@ interface RecoverySourceCandidate {
   source: string;
   id: string;
   episodes?: string[] | null;
+  episode_titles?: string[] | null;
   statusKind?: RecoverySourceStatusKind | null;
 }
 
@@ -64,6 +68,7 @@ interface RecoverySourceCandidateInput<T extends RecoverySourceCandidate> {
   currentSourceKey: string | null | undefined;
   recoveredSourceKeys: Set<string>;
   currentEpisodeIndex: number;
+  currentEpisodeTitles?: readonly string[] | null;
   getSourceKey?: (candidate: T) => string;
   getEpisodeCount?: (candidate: T) => number;
   getStatusKind?: (candidate: T) => RecoverySourceStatusKind | null | undefined;
@@ -124,76 +129,6 @@ function isAutoRecoveryStatusUsable(
   statusKind?: RecoverySourceStatusKind | null
 ) {
   return statusKind === 'direct' || statusKind === 'playable';
-}
-
-/** Consistent with source-availability: reject sparse blank episode URLs. */
-export function hasValidEpisodeUrl(
-  episodes: readonly string[] | null | undefined,
-  episodeIndex: number
-): boolean {
-  if (!episodes || episodeIndex < 0 || episodeIndex >= episodes.length) {
-    return false;
-  }
-  const entry = episodes[episodeIndex];
-  return typeof entry === 'string' && entry.trim().length > 0;
-}
-
-export function resolveSourceSwitchTargetEpisode({
-  currentEpisodeIndex,
-  episodeCount,
-  episodes,
-  requireCurrentEpisode = false,
-  allowFallbackToFirstEpisode = false,
-}: SourceSwitchTargetEpisodeInput): SourceSwitchTargetEpisodeResolution {
-  const effectiveCount = episodes ? episodes.length : episodeCount;
-  if (effectiveCount <= 0) {
-    return {
-      targetEpisodeIndex: null,
-      missingCurrentEpisode: false,
-      fallbackAvailable: false,
-    };
-  }
-
-  const safeCurrentEpisodeIndex = Math.max(0, currentEpisodeIndex);
-  const hasCurrentEpisode = episodes
-    ? hasValidEpisodeUrl(episodes, safeCurrentEpisodeIndex)
-    : safeCurrentEpisodeIndex < effectiveCount;
-
-  if (hasCurrentEpisode) {
-    return {
-      targetEpisodeIndex: safeCurrentEpisodeIndex,
-      missingCurrentEpisode: false,
-      fallbackAvailable: false,
-    };
-  }
-
-  const fallbackAvailable = episodes
-    ? hasValidEpisodeUrl(episodes, 0)
-    : effectiveCount > 0;
-
-  if (
-    !requireCurrentEpisode &&
-    allowFallbackToFirstEpisode &&
-    fallbackAvailable
-  ) {
-    return {
-      targetEpisodeIndex: 0,
-      missingCurrentEpisode: true,
-      fallbackAvailable: true,
-    };
-  }
-
-  return {
-    targetEpisodeIndex: null,
-    missingCurrentEpisode: true,
-    fallbackAvailable,
-  };
-}
-
-export function getSourceSwitchTargetEpisodeIndex(
-  input: SourceSwitchTargetEpisodeInput
-): number | null {
-  return resolveSourceSwitchTargetEpisode(input).targetEpisodeIndex;
 }
 
 export function getAutoRecoveryResumePlan(
@@ -378,12 +313,21 @@ export function selectLegacyRecoverySourceCandidate<
   currentSourceKey,
   recoveredSourceKeys,
   currentEpisodeIndex,
+  currentEpisodeTitles,
   getSourceKey = (candidate) => `${candidate.source}-${candidate.id}`,
   getEpisodeCount = (candidate) => candidate.episodes?.length || 0,
   getStatusKind = (candidate) => candidate.statusKind,
   getCandidateScore,
 }: RecoverySourceCandidateInput<T>): T | undefined {
   const targetEpisodeIndex = Math.max(0, currentEpisodeIndex);
+  const effectiveCurrentEpisodeTitles =
+    currentEpisodeTitles !== undefined
+      ? currentEpisodeTitles
+      : currentSourceKey
+      ? candidates.find(
+          (candidate) => getSourceKey(candidate) === currentSourceKey
+        )?.episode_titles
+      : undefined;
 
   return [...candidates]
     .filter((candidate) => {
@@ -396,14 +340,15 @@ export function selectLegacyRecoverySourceCandidate<
         return false;
       }
 
-      if (getEpisodeCount(candidate) <= targetEpisodeIndex) {
-        return false;
-      }
-
-      if (
-        candidate.episodes &&
-        !hasValidEpisodeUrl(candidate.episodes, targetEpisodeIndex)
-      ) {
+      const targetResolution = resolveSourceSwitchTargetEpisode({
+        currentEpisodeIndex: targetEpisodeIndex,
+        episodeCount: getEpisodeCount(candidate),
+        episodes: candidate.episodes,
+        currentEpisodeTitles: effectiveCurrentEpisodeTitles,
+        targetEpisodeTitles: candidate.episode_titles,
+        requireCurrentEpisode: true,
+      });
+      if (targetResolution.targetEpisodeIndex === null) {
         return false;
       }
 
@@ -468,6 +413,7 @@ function selectAvailabilityRecoverySource<T extends RecoverySourceCandidate>(
     sources: candidates as unknown as SearchResult[],
     currentSourceKey,
     currentEpisodeIndex,
+    currentEpisodeTitles: input.currentEpisodeTitles,
     statuses,
     sourceSelectionScores,
     attemptedSourceKeys: recoveredSourceKeys,
@@ -490,13 +436,16 @@ function selectAvailabilityRecoverySource<T extends RecoverySourceCandidate>(
 export function getSourceSwitchResumePlan({
   currentEpisodeIndex,
   targetEpisodeIndex,
+  sameLogicalEpisode,
   currentPlayTime,
   existingResumeTime,
   badPoints,
   currentSourceKey = null,
   targetSourceKey = null,
 }: SourceSwitchResumeInput): SourceSwitchResumePlan {
-  if (targetEpisodeIndex !== currentEpisodeIndex) {
+  const isSameEpisode =
+    sameLogicalEpisode ?? targetEpisodeIndex === currentEpisodeIndex;
+  if (!isSameEpisode) {
     return {
       resumeTime: 0,
       saveAfterCanPlay: false,

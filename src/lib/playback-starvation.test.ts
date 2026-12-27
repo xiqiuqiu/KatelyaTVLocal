@@ -1,7 +1,12 @@
 import {
+  CHRONIC_STUTTER_NETWORK_SLOW_COOLDOWN_MS,
+  CHRONIC_STUTTER_NETWORK_SLOW_MESSAGE,
+  CHRONIC_STUTTER_WINDOW_MS,
   createPlaybackStarvationState,
+  evaluateChronicStutterSwitchCandidate,
   getForwardBufferSeconds,
   resetPlaybackStarvationForR2Seek,
+  resetPlaybackStarvationForVisibilityHidden,
   samplePlaybackStarvation,
   STARVATION_REBUFFER_THRESHOLD,
   STARVATION_SUSTAIN_MS,
@@ -358,6 +363,405 @@ describe('playback starvation', () => {
     it('provides a clean reset helper for R2 seek initiation', () => {
       const reset = resetPlaybackStarvationForR2Seek();
       expect(reset).toEqual(createPlaybackStarvationState());
+    });
+  });
+
+  describe('P1 chronic sub-realtime stutter detection & Decision 1A gate', () => {
+    it('detects real b5351051 5s-play / 3.3s-stall cadence via chronic-rebuffer-ratio even without bitrate metadata', () => {
+      let state = createPlaybackStarvationState();
+      const baseNowMs = 1_700_000_000_000;
+      let playhead = 290;
+      let firstTrigger: ReturnType<typeof samplePlaybackStarvation> | null =
+        null;
+      let firstTriggerElapsedSec: number | null = null;
+
+      // Cycle: 5.0s play + 3.3s waiting stall (8.3s period).
+      // Neither 6s low-buffer, 3/20s burst, nor 4/60s long-wait fires before chronic-rebuffer-ratio.
+      const cycleMs = 8_300;
+      const playMs = 5_000;
+      for (let elapsedMs = 0; elapsedMs <= 60_000; elapsedMs += 250) {
+        const posInCycle = elapsedMs % cycleMs;
+        const isWaiting = posInCycle >= playMs;
+        if (!isWaiting) playhead += 0.25;
+
+        const res = samplePlaybackStarvation(state, {
+          nowMs: baseNowMs + elapsedMs,
+          currentTime: playhead,
+          forwardBufferSeconds: isWaiting ? 0.1 : 2.6,
+          isWaiting,
+        });
+        state = res.state;
+
+        if (res.starved) {
+          firstTrigger = res;
+          firstTriggerElapsedSec = elapsedMs / 1000;
+          break;
+        }
+      }
+
+      expect(firstTrigger).not.toBeNull();
+      expect(firstTrigger?.reason).toBe('chronic-rebuffer-ratio');
+      expect(firstTrigger?.isChronicStutter).toBe(true);
+      // 2 completed 3.3s stalls (6.6s) + ongoing 3rd stall (>=1.0s) = 7.6s / 45s = 16.9% >= 12% around ~22.6s
+      expect(firstTriggerElapsedSec).toBeGreaterThanOrEqual(20);
+      expect(firstTriggerElapsedSec).toBeLessThan(30);
+    });
+
+    it('detects steady 0.75x sub-realtime throttle via chronic-sub-realtime with EWMA throughput', () => {
+      let state = createPlaybackStarvationState();
+      const baseNowMs = 1_700_000_000_000;
+      const videoBitrateBps = 2_890_000;
+      // Realistic 6s HLS segments at 0.75x throughput (2.15 Mbps vs 2.89 Mbps):
+      // each segment takes ~8.07s to download, causing ~2.07s stalls every ~8s
+      // while resetting forwardBuffer > 2s on each segment completion so 6s
+      // low-buffer, 3/20s burst, and 4/60s long-wait do not trigger first.
+      const segDurSec = 6.0;
+      const throughputMbps = 2.15;
+
+      let playhead = 0;
+      let bufferEnd = 12.0;
+      let segInFlightRemBits = 0;
+      let segInFlightStartMs = 0;
+      let recentFragmentBitrateBps = videoBitrateBps * 1.5;
+      let inWaiting = false;
+      let triggered: ReturnType<typeof samplePlaybackStarvation> | null = null;
+
+      for (let elapsedMs = 250; elapsedMs <= 180_000; elapsedMs += 250) {
+        const fwdBuf = Math.max(0, bufferEnd - playhead);
+        if (fwdBuf < 30) {
+          if (segInFlightRemBits <= 0) {
+            segInFlightRemBits = videoBitrateBps * segDurSec;
+            segInFlightStartMs = elapsedMs;
+          }
+          segInFlightRemBits -= throughputMbps * 1e6 * 0.25;
+          if (segInFlightRemBits <= 0) {
+            bufferEnd += segDurSec;
+            const dlSec = Math.max(
+              0.05,
+              (elapsedMs - segInFlightStartMs) / 1000
+            );
+            recentFragmentBitrateBps = (videoBitrateBps * segDurSec) / dlSec;
+            segInFlightRemBits = 0;
+          }
+        }
+
+        const curBuf = Math.max(0, bufferEnd - playhead);
+        if (!inWaiting) {
+          if (curBuf <= 0.05) inWaiting = true;
+          else playhead += 0.25;
+        } else if (curBuf >= 2.2) {
+          inWaiting = false;
+          playhead += 0.25;
+        }
+
+        const res = samplePlaybackStarvation(state, {
+          nowMs: baseNowMs + elapsedMs,
+          currentTime: playhead,
+          forwardBufferSeconds: Math.max(0, bufferEnd - playhead),
+          isWaiting: inWaiting,
+          throughputGate: {
+            recentFragmentBitrateBps,
+            videoBitrateBps,
+          },
+        });
+        state = res.state;
+
+        if (res.starved) {
+          triggered = res;
+          break;
+        }
+      }
+
+      expect(triggered).not.toBeNull();
+      expect(triggered?.reason).toBe('chronic-sub-realtime');
+      expect(triggered?.isChronicStutter).toBe(true);
+      expect(triggered?.ewmaFragmentBitrateBps).not.toBeNull();
+      expect(
+        (triggered?.ewmaFragmentBitrateBps ?? Infinity) / videoBitrateBps
+      ).toBeLessThan(0.92);
+    });
+
+    it('infers waiting from low buffer + hasRebuffered when isWaiting is omitted', () => {
+      let state = createPlaybackStarvationState();
+      const baseNowMs = 100_000;
+      let playhead = 50;
+      let triggered: ReturnType<typeof samplePlaybackStarvation> | null = null;
+
+      // Two 2.5s stalls 12s apart with sub-realtime throughput and NO explicit isWaiting flag
+      for (let elapsedMs = 0; elapsedMs <= 30_000; elapsedMs += 250) {
+        const stalling =
+          (elapsedMs >= 5_000 && elapsedMs < 7_500) ||
+          (elapsedMs >= 19_500 && elapsedMs < 22_000);
+        if (!stalling) playhead += 0.25;
+
+        const res = samplePlaybackStarvation(state, {
+          nowMs: baseNowMs + elapsedMs,
+          currentTime: playhead,
+          forwardBufferSeconds: stalling ? 0.1 : 3.5,
+          throughputGate: {
+            recentFragmentBitrateBps: 2_000_000,
+            videoBitrateBps: 2_890_000,
+          },
+        });
+        state = res.state;
+
+        if (res.starved) {
+          triggered = res;
+          break;
+        }
+      }
+
+      expect(triggered).not.toBeNull();
+      expect(triggered?.reason).toBe('chronic-sub-realtime');
+      expect(triggered?.isChronicStutter).toBe(true);
+    });
+
+    it('does not false-trigger on a healthy stream with 1 single-segment 3.5s glitch or 2 spaced 2.5s glitches', () => {
+      const videoBitrateBps = 2_890_000;
+      const healthyThroughputBps = 12_000_000;
+
+      // Scenario A: 1 single 3.5s glitch
+      let stateSingle = createPlaybackStarvationState();
+      let playheadA = 0;
+      for (let elapsedMs = 0; elapsedMs <= 120_000; elapsedMs += 250) {
+        const isWaiting = elapsedMs >= 30_000 && elapsedMs < 33_500;
+        if (!isWaiting) playheadA += 0.25;
+        const res = samplePlaybackStarvation(stateSingle, {
+          nowMs: 10_000 + elapsedMs,
+          currentTime: playheadA,
+          forwardBufferSeconds: isWaiting ? 0.1 : 12,
+          isWaiting,
+          throughputGate: {
+            recentFragmentBitrateBps: healthyThroughputBps,
+            videoBitrateBps,
+          },
+        });
+        stateSingle = res.state;
+        expect(res.starved).toBe(false);
+      }
+
+      // Scenario B: 2 spaced 2.5s glitches (90s apart)
+      let stateSpaced = createPlaybackStarvationState();
+      let playheadB = 0;
+      for (let elapsedMs = 0; elapsedMs <= 180_000; elapsedMs += 250) {
+        const isWaiting =
+          (elapsedMs >= 30_000 && elapsedMs < 32_500) ||
+          (elapsedMs >= 120_000 && elapsedMs < 122_500);
+        if (!isWaiting) playheadB += 0.25;
+        const res = samplePlaybackStarvation(stateSpaced, {
+          nowMs: 10_000 + elapsedMs,
+          currentTime: playheadB,
+          forwardBufferSeconds: isWaiting ? 0.1 : 12,
+          isWaiting,
+          throughputGate: {
+            recentFragmentBitrateBps: healthyThroughputBps,
+            videoBitrateBps,
+          },
+        });
+        stateSpaced = res.state;
+        expect(res.starved).toBe(false);
+      }
+    });
+
+    it('preserves rolling 120s chronic history and EWMA across resetPlaybackStarvationForVisibilityHidden', () => {
+      let state = createPlaybackStarvationState();
+      const t0 = 500_000;
+
+      // Record an old stall at t0 + 5s..8s (will expire once we pass t0 + 130s)
+      state = samplePlaybackStarvation(state, {
+        nowMs: t0 + 5_000,
+        currentTime: 10,
+        forwardBufferSeconds: 0.1,
+        isWaiting: true,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_100_000,
+          videoBitrateBps: 2_890_000,
+        },
+      }).state;
+      state = samplePlaybackStarvation(state, {
+        nowMs: t0 + 8_000,
+        currentTime: 10.1,
+        forwardBufferSeconds: 3,
+        isWaiting: false,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_100_000,
+          videoBitrateBps: 2_890_000,
+        },
+      }).state;
+
+      // Record a recent stall at t0 + 100s..103s and enter an active wait at t0 + 125s
+      // (both stalls are still within 120s at t0 + 125s)
+      state = samplePlaybackStarvation(state, {
+        nowMs: t0 + 100_000,
+        currentTime: 90,
+        forwardBufferSeconds: 0.1,
+        isWaiting: true,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        },
+      }).state;
+      state = samplePlaybackStarvation(state, {
+        nowMs: t0 + 103_000,
+        currentTime: 90.1,
+        forwardBufferSeconds: 3,
+        isWaiting: false,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        },
+      }).state;
+      state = samplePlaybackStarvation(state, {
+        nowMs: t0 + 125_000,
+        currentTime: 112,
+        forwardBufferSeconds: 0.2,
+        isWaiting: true,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        },
+      }).state;
+
+      expect(state.runwayStarvingSinceMs).toBe(t0 + 125_000);
+      expect(state.rebufferStartedAtMs).toBe(t0 + 125_000);
+      expect(state.activeChronicWaitStartMs).toBe(t0 + 125_000);
+      expect(state.chronicWaitIntervals).toHaveLength(2);
+      const ewmaBeforeHidden = state.ewmaFragmentBitrateBps;
+      expect(ewmaBeforeHidden).not.toBeNull();
+
+      // Tab goes hidden at t0 + 135s (> 120s after the first stall ended at t0 + 8s)
+      const hidden = resetPlaybackStarvationForVisibilityHidden(
+        state,
+        t0 + 135_000
+      );
+
+      // Active stall clocks cleared
+      expect(hidden.runwayStarvingSinceMs).toBeNull();
+      expect(hidden.rebufferStartedAtMs).toBeNull();
+      expect(hidden.rebufferStartedAtTime).toBeNull();
+      expect(hidden.activeChronicWaitStartMs).toBeNull();
+
+      // Recent wait inside 120s window and EWMA preserved; expired wait pruned
+      expect(hidden.chronicWaitIntervals).toEqual([
+        { startMs: t0 + 100_000, endMs: t0 + 103_000, durMs: 3_000 },
+      ]);
+      expect(hidden.ewmaFragmentBitrateBps).toBe(ewmaBeforeHidden);
+      expect(hidden.chronicWindowStartedAtMs).toBe(t0 + 5_000);
+      expect(
+        t0 + 135_000 - (hidden.chronicWaitIntervals?.[0]?.endMs ?? 0)
+      ).toBeLessThanOrEqual(CHRONIC_STUTTER_WINDOW_MS);
+
+      // After returning, one more >=1s stall triggers chronic-sub-realtime immediately
+      // because prior stall + low EWMA survived the brief hidden glance.
+      const waitResume = samplePlaybackStarvation(hidden, {
+        nowMs: t0 + 140_000,
+        currentTime: 118,
+        forwardBufferSeconds: 0.1,
+        isWaiting: true,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        },
+      });
+      expect(waitResume.starved).toBe(false);
+
+      const secondStallConfirmed = samplePlaybackStarvation(waitResume.state, {
+        nowMs: t0 + 141_200,
+        currentTime: 118,
+        forwardBufferSeconds: 0.1,
+        isWaiting: true,
+        throughputGate: {
+          recentFragmentBitrateBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        },
+      });
+      expect(secondStallConfirmed.starved).toBe(true);
+      expect(secondStallConfirmed.reason).toBe('chronic-sub-realtime');
+      expect(secondStallConfirmed.isChronicStutter).toBe(true);
+    });
+
+    it('enforces Decision 1A candidate headroom gate against anti-ping-pong', () => {
+      expect(CHRONIC_STUTTER_NETWORK_SLOW_COOLDOWN_MS).toBe(60_000);
+      expect(CHRONIC_STUTTER_NETWORK_SLOW_MESSAGE).toBe(
+        '当前网络较慢，已为你保持当前线路'
+      );
+
+      // All-sources-slow: 2.0 Mbps current vs 2.1 Mbps candidate -> rejected
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 2_100_000,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: false, reason: 'all-sources-slow' });
+
+      // Even without videoBitrateBps, 2.1 Mbps < 1.35 * 2.0 Mbps (2.7 Mbps) -> rejected
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 2_100_000,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: null,
+        })
+      ).toEqual({ accepted: false, reason: 'all-sources-slow' });
+
+      // Fast alternate: 2.0 Mbps current vs 15 Mbps candidate -> accepted
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 15_000_000,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: true, reason: 'faster-candidate' });
+
+      // Beats 1.35x current (2.7M) but below 1.3x video bitrate (3.757M) -> rejected
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 3_500_000,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: false, reason: 'all-sources-slow' });
+
+      // Beats 1.3x video bitrate (3.757M) but below 1.35x current (4.725M) -> rejected
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 4_000_000,
+          currentThroughputBps: 3_500_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: false, reason: 'all-sources-slow' });
+
+      // Unknown / invalid candidate throughput -> unknown-throughput
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: null,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: false, reason: 'unknown-throughput' });
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 0,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: false, reason: 'unknown-throughput' });
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: Number.NaN,
+          currentThroughputBps: 2_000_000,
+          videoBitrateBps: 2_890_000,
+        })
+      ).toEqual({ accepted: false, reason: 'unknown-throughput' });
+
+      // Valid positive candidate with no baseline bitrate/current throughput -> accepted
+      expect(
+        evaluateChronicStutterSwitchCandidate({
+          candidateThroughputBps: 5_000_000,
+          currentThroughputBps: null,
+          videoBitrateBps: null,
+        })
+      ).toEqual({ accepted: true, reason: 'faster-candidate' });
     });
   });
 });

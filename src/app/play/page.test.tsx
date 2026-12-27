@@ -9981,4 +9981,205 @@ describe('PlayPage Track #3 launch prefetch, direct resume, persisted prefs, and
       'ruyiOk'
     );
   });
+
+  it('P3: switches across index-shifted sources using episode_titles alignment and syncs URL episode param', async () => {
+    const zy360Source = createSource({
+      source: 'zy360',
+      id: '26134',
+      title: '斗破苍穹年番',
+      year: '2022',
+      source_name: '360资源',
+      episodes: [
+        'https://vod1.maowushi.com/ep1/index.m3u8',
+        'https://vod1.maowushi.com/ep2a/index.m3u8',
+        'https://vod1.maowushi.com/ep2b/index.m3u8',
+        'https://vod1.maowushi.com/ep3/index.m3u8',
+      ],
+      episode_titles: ['第01集', '第02话', '第02集', '第03集'],
+    });
+    const ruyiSource = createSource({
+      source: 'ruyi',
+      id: '20803',
+      title: '斗破苍穹年番',
+      year: '2022',
+      source_name: '如意资源',
+      episodes: [
+        'https://cdn.ryplay12.com/ep1/index.m3u8',
+        'https://cdn.ryplay12.com/ep2/index.m3u8',
+        'https://cdn.ryplay12.com/ep3/index.m3u8',
+      ],
+      episode_titles: ['第01集', '第02集', '第03集'],
+    });
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => zy360Source } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [zy360Source, ruyiSource] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=zy360&id=26134&title=%E6%96%97%E7%A0%B4%E8%8B%8D%E7%A9%B9%E5%B9%B4%E7%95%AA&year=2022&episode=4'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await waitFor(() => {
+      expect(mockCreatedHlsInstances.length).toBeGreaterThan(0);
+    });
+
+    await act(async () => {
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: false,
+        type: 'networkError',
+        details: 'manifestLoadError',
+        response: { code: 444 },
+      });
+      await flushMicrotasks(12);
+    });
+
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'ruyi'
+    );
+    expect(new URLSearchParams(window.location.search).get('episode')).toBe(
+      '3'
+    );
+  });
+
+  it('P2: jumps past an entire dead alternate-host discontinuity block in one step instead of landing on segment #2', async () => {
+    const zy360Source = createSource({
+      source: 'zy360',
+      id: '26135',
+      title: '死链广告测试',
+      year: '2026',
+      source_name: '360资源',
+      episodes: ['https://vod1.maowushi.com/ep224/index.m3u8'],
+    });
+    const mediaPlaylistWithDeadAltBlock = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-TARGETDURATION:5',
+      '#EXTINF:100,',
+      '/ep224/seg0.ts',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:5,',
+      'https://vod.360zyx.vip/ad/1.ts',
+      '#EXTINF:5,',
+      'https://vod.360zyx.vip/ad/2.ts',
+      '#EXTINF:5,',
+      'https://vod.360zyx.vip/ad/3.ts',
+      '#EXTINF:2.567,',
+      'https://vod.360zyx.vip/ad/4.ts',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:100,',
+      '/ep224/seg1.ts',
+    ].join('\n');
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.startsWith('/api/playback-debug')) {
+        return { ok: true, json: async () => ({ enabled: false }) } as Response;
+      }
+      if (url.startsWith('/api/detail')) {
+        return { ok: true, json: async () => zy360Source } as Response;
+      }
+      if (url.startsWith('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({ results: [zy360Source] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    mockSearchParams = new URLSearchParams(
+      'source=zy360&id=26135&title=%E6%AD%BB%E9%93%BE%E5%B9%BF%E5%91%8A%E6%B5%8B%E8%AF%95&year=2026'
+    );
+    window.history.replaceState({}, '', `/play?${mockSearchParams.toString()}`);
+
+    render(<PlayPage />);
+    await screen.findByTestId('episode-selector-sources');
+    await waitFor(() => {
+      expect(mockCreatedHlsInstances.length).toBeGreaterThan(0);
+    });
+
+    const hlsInstance = mockCreatedHlsInstances.at(-1);
+    const loaderCtor = hlsInstance?.config?.loader;
+    expect(loaderCtor).toBeDefined();
+
+    const video = mockArtPlayerInstance?.video;
+    expect(video).toBeDefined();
+    if (!video || !loaderCtor) return;
+    Object.defineProperty(video, 'duration', {
+      value: 217.567,
+      configurable: true,
+    });
+    Object.defineProperty(video, 'buffered', {
+      value: { length: 1, start: () => 0, end: () => 100 },
+      configurable: true,
+    });
+    video.currentTime = 99.2;
+
+    // Feed media playlist through loader so latestMediaPlaylistRef & adSkipWindows populate,
+    // then trigger fatal fragLoadTimeOut on the 1st dead ad segment.
+    await act(async () => {
+      const loaderInstance = new loaderCtor(hlsInstance?.config || {});
+      const callbacks: {
+        onSuccess: (
+          response: { data: string; url: string },
+          stats: Record<string, unknown>,
+          context: Record<string, unknown>
+        ) => void;
+      } = { onSuccess: jest.fn() };
+      loaderInstance.load(
+        { type: 'level', url: 'https://vod1.maowushi.com/ep224/index.m3u8' },
+        {},
+        callbacks
+      );
+      callbacks.onSuccess(
+        {
+          url: 'https://vod1.maowushi.com/ep224/index.m3u8',
+          data: mediaPlaylistWithDeadAltBlock,
+        },
+        {},
+        {
+          type: 'level',
+          url: 'https://vod1.maowushi.com/ep224/index.m3u8',
+        }
+      );
+      await flushMicrotasks(8);
+
+      mockHlsErrorHandlers.at(-1)?.('error', {
+        fatal: true,
+        type: 'networkError',
+        details: 'fragLoadTimeOut',
+        frag: {
+          start: 100,
+          end: 105,
+          duration: 5,
+          url: 'https://vod.360zyx.vip/ad/1.ts',
+        },
+      });
+      await flushMicrotasks(8);
+    });
+
+    // Cleared the entire 17.567s dead ad block (100..117.567 -> ~117.92s) in ONE jump!
+    expect(video.currentTime).toBeGreaterThanOrEqual(117.5);
+    expect(hlsInstance?.startLoad).toHaveBeenCalledWith(expect.any(Number));
+    expect(screen.getByTestId('episode-selector-sources')).toHaveAttribute(
+      'data-source',
+      'zy360'
+    );
+  });
 });

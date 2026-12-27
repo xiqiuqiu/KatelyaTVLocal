@@ -1,3 +1,4 @@
+import { resolveSourceSwitchTargetEpisode } from '../episode-alignment';
 import {
   episodeMediaKey,
   sharesEpisodeMediaKeyWithDifferentToken,
@@ -46,6 +47,8 @@ export interface SourceAutoRecoveryDecision {
 export interface SourceAvailabilityEpisode {
   exists: boolean;
   url: string | null;
+  /** Resolved 0-based episode index in this source (may differ from currentEpisodeIndex when aligned by title). */
+  episodeIndex?: number | null;
   reason?: string;
 }
 
@@ -69,6 +72,12 @@ export interface BuildSourceAvailabilityListInput {
   sources: SearchResult[];
   currentSourceKey?: string | null;
   currentEpisodeIndex: number;
+  /**
+   * Optional raw episode titles of the current source for cross-source episode
+   * alignment (e.g. aligning "第219集" across 224-ep vs 219-ep sources).
+   * When omitted (`undefined`), inferred from the current source in `sources` if present.
+   */
+  currentEpisodeTitles?: readonly string[] | null;
   statuses?: Map<string, SourceStatus>;
   measured?: Map<string, SourceVideoInfo>;
   sourceSelectionScores?: Map<string, SourceSelectionScore>;
@@ -333,11 +342,22 @@ export function buildSourceAvailabilityList({
   sources,
   currentSourceKey = null,
   currentEpisodeIndex,
+  currentEpisodeTitles,
   statuses = new Map(),
   measured = new Map(),
   sourceSelectionScores = new Map(),
   sessionFailedSourceKeys,
 }: BuildSourceAvailabilityListInput): SourceAvailabilityItem[] {
+  const effectiveCurrentEpisodeTitles =
+    currentEpisodeTitles !== undefined
+      ? currentEpisodeTitles
+      : currentSourceKey
+      ? sources.find(
+          (source) =>
+            getSourceIdentityKey(source.source, source.id) === currentSourceKey
+        )?.episode_titles
+      : undefined;
+
   const sortedSources = sortSourcesBySelectionScore(
     sources,
     sourceSelectionScores,
@@ -352,15 +372,34 @@ export function buildSourceAvailabilityList({
       statuses.get(sourceKey),
       measuredInfo
     );
+    const isCurrent = sourceKey === currentSourceKey;
+    let resolvedEpisodeIndex: number | null = null;
+    if (currentEpisodeIndex >= 0) {
+      if (isCurrent) {
+        resolvedEpisodeIndex = currentEpisodeIndex;
+      } else {
+        resolvedEpisodeIndex = resolveSourceSwitchTargetEpisode({
+          currentEpisodeIndex,
+          episodeCount: source.episodes?.length ?? 0,
+          episodes: source.episodes,
+          currentEpisodeTitles: effectiveCurrentEpisodeTitles,
+          targetEpisodeTitles: source.episode_titles,
+          requireCurrentEpisode: true,
+        }).targetEpisodeIndex;
+      }
+    }
     const rawEpisodeUrl =
-      currentEpisodeIndex >= 0
-        ? source.episodes?.[currentEpisodeIndex]
+      resolvedEpisodeIndex !== null
+        ? source.episodes?.[resolvedEpisodeIndex]
         : undefined;
     const episodeUrl = rawEpisodeUrl?.trim() ? rawEpisodeUrl : null;
     const episode: SourceAvailabilityEpisode = episodeUrl
-      ? { exists: true, url: episodeUrl }
+      ? {
+          exists: true,
+          url: episodeUrl,
+          episodeIndex: resolvedEpisodeIndex,
+        }
       : { exists: false, url: null, reason: '当前集不可用' };
-    const isCurrent = sourceKey === currentSourceKey;
     const isCorsBlocked =
       baseEffectiveStatus?.reason === SOURCE_CORS_BLOCKED_REASON;
     const sessionFailed = Boolean(

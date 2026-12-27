@@ -1315,4 +1315,73 @@ describe('EpisodeSelector playback sidebar controls', () => {
       'unknown source'
     );
   });
+
+  it('renders episodeTitles in the episodes tab and enables index-shifted sources via cross-source alignment', async () => {
+    const zy360Source: SearchResult = {
+      id: 'z1',
+      source: 'zy360',
+      title: '斗破苍穹年番',
+      year: '2022',
+      poster: '',
+      episodes: [
+        'https://zy360.test/1.m3u8',
+        'https://zy360.test/2a.m3u8',
+        'https://zy360.test/2b.m3u8',
+        'https://zy360.test/3.m3u8',
+      ],
+      episode_titles: ['第1集', '第2话', '第2集', '第3集'],
+      source_name: '360源',
+    };
+    const ruyiSource: SearchResult = {
+      id: 'r1',
+      source: 'ruyi',
+      title: '斗破苍穹年番',
+      year: '2022',
+      poster: '',
+      episodes: [
+        'https://ruyi.test/1.m3u8',
+        'https://ruyi.test/2.m3u8',
+        'https://ruyi.test/3.m3u8',
+      ],
+      episode_titles: ['第1集', '第2集', '第3集'],
+      source_name: '如意源',
+    };
+    const statuses = new Map<string, SourceStatus>([
+      ['ruyi-r1', createSourceStatus('direct', { reason: '推荐直连' })],
+    ]);
+    const handleSourceChange = jest.fn();
+
+    render(
+      <EpisodeSelector
+        totalEpisodes={4}
+        value={4}
+        currentSource='zy360'
+        currentId='z1'
+        episodeTitles={zy360Source.episode_titles}
+        availableSources={[zy360Source, ruyiSource]}
+        precomputedSourceStatuses={statuses}
+        onSourceChange={handleSourceChange}
+      />
+    );
+
+    // Episodes tab displays Decision 3A labels
+    const ep4Button = screen.getByRole('button', { name: '第3集' });
+    expect(ep4Button).toHaveAttribute('aria-current', 'true');
+    expect(ep4Button).toHaveTextContent('第3集');
+
+    // Sources tab recognizes ruyi (3 eps) has "第3集" even though value=4
+    fireEvent.click(screen.getByRole('tab', { name: '线路' }));
+    const ruyiButton = await screen.findByRole('button', {
+      name: '切换线路 如意源',
+    });
+    expect(ruyiButton).toBeEnabled();
+    expect(ruyiButton).not.toHaveTextContent('缺第 4 集');
+
+    fireEvent.click(ruyiButton);
+    expect(handleSourceChange).toHaveBeenCalledWith(
+      'ruyi',
+      'r1',
+      '斗破苍穹年番'
+    );
+  });
 });

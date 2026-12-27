@@ -144,6 +144,8 @@ export interface SearchResult {
   title: string;
   poster: string;
   episodes: string[];
+  /** Optional raw episode titles aligned 1:1 with `episodes` (e.g. "第219集", "总集篇上"). */
+  episode_titles?: string[];
   source: string;
   source_name: string;
   class?: string;

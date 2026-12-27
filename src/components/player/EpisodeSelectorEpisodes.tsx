@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 
+import { formatEpisodeDisplayLabel } from '@/lib/episode-alignment';
 import type {
   EpisodeWatchState,
   EpisodeWatchStatus,
@@ -14,6 +15,7 @@ interface EpisodeSelectorEpisodesProps {
   value: number;
   currentPage: number;
   descending: boolean;
+  episodeTitles?: string[];
   episodeWatchStatusMap?: ReadonlyMap<number, EpisodeWatchStatus>;
   onCategoryClick: (index: number) => void;
   onToggleDescending: () => void;
@@ -31,15 +33,22 @@ const episodeInProgressClass =
 
 function buildEpisodeAriaLabel(
   episodeNumber: number,
-  watchStatus?: EpisodeWatchStatus
+  watchStatus?: EpisodeWatchStatus,
+  rawTitle?: string
 ): string {
+  const trimmedTitle = rawTitle?.trim() || '';
+  const baseLabel = trimmedTitle
+    ? /^0*\d{1,4}$/.test(trimmedTitle)
+      ? `第${formatEpisodeDisplayLabel(trimmedTitle, episodeNumber - 1)}集`
+      : trimmedTitle
+    : `第${episodeNumber}集`;
   if (watchStatus?.state === 'watched') {
-    return `第${episodeNumber}集，已看完`;
+    return `${baseLabel}，已看完`;
   }
   if (watchStatus?.state === 'in-progress') {
-    return `第${episodeNumber}集，已看${watchStatus.progressPercent}%`;
+    return `${baseLabel}，已看${watchStatus.progressPercent}%`;
   }
-  return `第${episodeNumber}集`;
+  return baseLabel;
 }
 
 function buildCategories(
@@ -74,6 +83,7 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
   value,
   currentPage,
   descending,
+  episodeTitles,
   episodeWatchStatusMap,
   onCategoryClick,
   onToggleDescending,
@@ -118,6 +128,11 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
   const episodes = Array.from({ length: len }, (_, i) =>
     descending ? currentEnd - i : currentStart + i
   );
+  const hasWideLabels = episodes.some((episodeNumber) => {
+    const rawTitle = episodeTitles?.[episodeNumber - 1]?.trim();
+    if (!rawTitle) return false;
+    return formatEpisodeDisplayLabel(rawTitle, episodeNumber - 1).length > 3;
+  });
 
   return (
     <div className='flex min-h-0 flex-1 flex-col'>
@@ -194,13 +209,34 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
         </button>
       </div>
 
-      <div className='ui-player-episode-grid grid flex-1 grid-cols-[repeat(auto-fill,minmax(44px,1fr))] justify-center gap-2 overflow-y-auto pb-1 pr-0.5 sm:grid-cols-[repeat(auto-fill,minmax(48px,1fr))]'>
+      <div
+        className={`ui-player-episode-grid grid flex-1 justify-center gap-2 overflow-y-auto pb-1 pr-0.5 ${
+          hasWideLabels
+            ? 'grid-cols-[repeat(auto-fill,minmax(76px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(84px,1fr))]'
+            : 'grid-cols-[repeat(auto-fill,minmax(44px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(48px,1fr))]'
+        }`}
+      >
         {episodes.map((episodeNumber) => {
+          const episodeIndex = episodeNumber - 1;
           const isActive = episodeNumber === value;
           const watchStatus = episodeWatchStatusMap?.get(episodeNumber);
           const watchState: EpisodeWatchState =
             watchStatus?.state ?? 'unwatched';
-          const ariaLabel = buildEpisodeAriaLabel(episodeNumber, watchStatus);
+          const rawTitle = episodeTitles?.[episodeIndex]?.trim() || '';
+          const hasCustomTitle = rawTitle.length > 0;
+          const displayLabel = hasCustomTitle
+            ? formatEpisodeDisplayLabel(rawTitle, episodeIndex)
+            : String(episodeNumber);
+          const ariaLabel = buildEpisodeAriaLabel(
+            episodeNumber,
+            watchStatus,
+            rawTitle
+          );
+          const buttonTitle = hasCustomTitle
+            ? rawTitle
+            : watchState !== 'unwatched'
+            ? ariaLabel
+            : undefined;
           const stateClass = isActive
             ? 'border-[rgb(var(--ui-accent))] bg-[rgb(var(--ui-accent))] text-[rgb(var(--ui-on-accent))]'
             : watchState === 'watched'
@@ -217,14 +253,16 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
                 e.stopPropagation();
                 onEpisodeClick(episodeNumber);
               }}
-              className={`relative flex h-11 w-full cursor-pointer items-center justify-center overflow-hidden rounded-ui-sm border text-sm font-medium transition-[border-color,background-color,color] duration-150 ${stateClass}`.trim()}
+              className={`relative flex h-11 w-full cursor-pointer items-center justify-center overflow-hidden rounded-ui-sm border px-1.5 text-sm font-medium transition-[border-color,background-color,color] duration-150 ${stateClass}`.trim()}
               type='button'
               data-watch-state={watchState}
               aria-current={isActive ? 'true' : undefined}
               aria-label={ariaLabel}
-              title={watchState !== 'unwatched' ? ariaLabel : undefined}
+              title={buttonTitle}
             >
-              <span className='relative z-10'>{episodeNumber}</span>
+              <span className='relative z-10 block max-w-full truncate'>
+                {displayLabel}
+              </span>
               {!isActive && watchState === 'watched' ? (
                 <span
                   aria-hidden='true'

@@ -146,4 +146,55 @@ describe('EpisodeSelectorEpisodes', () => {
     const ep2 = screen.getByRole('button', { name: '第2集' });
     expect(ep2).toHaveAttribute('aria-current', 'true');
   });
+
+  it('renders formatted episodeTitles labels with tooltip and accessible names (Decision 3A)', () => {
+    const onEpisodeClick = jest.fn();
+    const statusMap = new Map<number, EpisodeWatchStatus>([
+      [
+        2,
+        {
+          state: 'watched',
+          progressPercent: 100,
+          playTime: 2400,
+          totalTime: 2400,
+        },
+      ],
+    ]);
+
+    render(
+      <EpisodeSelectorEpisodes
+        {...defaultProps}
+        value={1}
+        onEpisodeClick={onEpisodeClick}
+        episodeWatchStatusMap={statusMap}
+        episodeTitles={['第219集', '总集篇上', '20261121', '番外1', '05', '']}
+      />
+    );
+
+    const ep1 = screen.getByRole('button', { name: '第219集' });
+    expect(ep1).toHaveTextContent('第219集');
+    expect(ep1).toHaveAttribute('title', '第219集');
+    expect(ep1.querySelector('span.truncate')).toBeInTheDocument();
+
+    const ep2 = screen.getByRole('button', { name: '总集篇上，已看完' });
+    expect(ep2).toHaveTextContent('总集篇上');
+    expect(ep2).toHaveAttribute('title', '总集篇上');
+
+    const ep3 = screen.getByRole('button', { name: '20261121' });
+    expect(ep3).toHaveTextContent('20261121');
+
+    const ep4 = screen.getByRole('button', { name: '番外1' });
+    expect(ep4).toHaveTextContent('番外1');
+
+    const ep5 = screen.getByRole('button', { name: '第5集' });
+    expect(ep5).toHaveTextContent('5');
+    expect(ep5).toHaveAttribute('title', '05');
+
+    // Empty title slot falls back cleanly to 1-based numeric rendering
+    const ep6 = screen.getByRole('button', { name: '第6集' });
+    expect(ep6).toHaveTextContent('6');
+
+    fireEvent.click(ep2);
+    expect(onEpisodeClick).toHaveBeenCalledWith(2);
+  });
 });

@@ -685,6 +685,140 @@ describe('probeRecoverySourcesDetailed', () => {
     ).toHaveLength(0);
     createElementSpy.mockRestore();
   });
+
+  it('measures throughputBps and winnerThroughputBps during 32KB segment sampling when >= 8KB and segDownloadMs > 0', async () => {
+    let fakeNowMs = 1_000;
+    const perfSpy = jest
+      .spyOn(performance, 'now')
+      .mockImplementation(() => fakeNowMs);
+
+    try {
+      const chunk16k = new Uint8Array(16 * 1024);
+      const fetchImpl: typeof fetch = jest.fn(async (input) => {
+        const url = String(input);
+        if (url === 'https://fast-cdn.test/ep.m3u8') {
+          fakeNowMs += 15;
+          return createMockResponse({
+            url,
+            bodyText: '#EXTM3U\n#EXTINF:4,\nseg-0.ts\n',
+          });
+        }
+        if (url === 'https://fast-cdn.test/seg-0.ts') {
+          // Simulate 20ms total segment download for 32KB (32768 bytes)
+          fakeNowMs += 20;
+          return createMockResponse({
+            url,
+            chunks: [chunk16k, chunk16k],
+          });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as unknown as typeof fetch;
+
+      const controller = new AbortController();
+      const result = await probeRecoverySourcesDetailed(
+        {
+          position: 0,
+          candidates: [
+            { sourceKey: 'fast-cdn', url: 'https://fast-cdn.test/ep.m3u8' },
+          ],
+        },
+        controller.signal,
+        5500,
+        { fetchImpl }
+      );
+
+      const expectedBps = Math.round((32 * 1024 * 8 * 1000) / 20);
+      expect(result.winner).toBe('fast-cdn');
+      expect(result.winnerThroughputBps).toBe(expectedBps);
+      expect(result.outcomes).toHaveLength(1);
+      expect(result.outcomes[0]).toMatchObject({
+        sourceKey: 'fast-cdn',
+        status: 'ok',
+        throughputBps: expectedBps,
+      });
+    } finally {
+      perfSpy.mockRestore();
+    }
+  });
+
+  it('returns null throughputBps when sampled bytes < 8192 or segDownloadMs <= 0', async () => {
+    let fakeNowMs = 5_000;
+    const perfSpy = jest
+      .spyOn(performance, 'now')
+      .mockImplementation(() => fakeNowMs);
+
+    try {
+      const fetchSmall: typeof fetch = jest.fn(async (input) => {
+        const url = String(input);
+        if (url === 'https://small.test/ep.m3u8') {
+          return createMockResponse({
+            url,
+            bodyText: '#EXTM3U\n#EXTINF:4,\nseg-0.ts\n',
+          });
+        }
+        if (url === 'https://small.test/seg-0.ts') {
+          fakeNowMs += 50;
+          return createMockResponse({
+            url,
+            chunks: [new Uint8Array(4096)],
+          });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as unknown as typeof fetch;
+
+      const smallRes = await probeRecoverySourcesDetailed(
+        {
+          position: 0,
+          candidates: [
+            { sourceKey: 'small-seg', url: 'https://small.test/ep.m3u8' },
+          ],
+        },
+        new AbortController().signal,
+        5500,
+        { fetchImpl: fetchSmall }
+      );
+
+      expect(smallRes.winner).toBe('small-seg');
+      expect(smallRes.winnerThroughputBps).toBeNull();
+      expect(smallRes.outcomes[0].throughputBps).toBeNull();
+
+      // Zero elapsed ms during segment fetch -> null throughput (no Infinity)
+      const fetchInstant: typeof fetch = jest.fn(async (input) => {
+        const url = String(input);
+        if (url === 'https://instant.test/ep.m3u8') {
+          return createMockResponse({
+            url,
+            bodyText: '#EXTM3U\n#EXTINF:4,\nseg-0.ts\n',
+          });
+        }
+        if (url === 'https://instant.test/seg-0.ts') {
+          return createMockResponse({
+            url,
+            chunks: [new Uint8Array(16 * 1024)],
+          });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as unknown as typeof fetch;
+
+      const instantRes = await probeRecoverySourcesDetailed(
+        {
+          position: 0,
+          candidates: [
+            { sourceKey: 'instant-seg', url: 'https://instant.test/ep.m3u8' },
+          ],
+        },
+        new AbortController().signal,
+        5500,
+        { fetchImpl: fetchInstant }
+      );
+
+      expect(instantRes.winner).toBe('instant-seg');
+      expect(instantRes.winnerThroughputBps).toBeNull();
+      expect(instantRes.outcomes[0].throughputBps).toBeNull();
+    } finally {
+      perfSpy.mockRestore();
+    }
+  });
 });
 
 describe('probeRecoverySources (backward-compatible wrapper)', () => {
