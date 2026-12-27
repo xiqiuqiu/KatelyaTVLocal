@@ -9,7 +9,8 @@ import {
 import Swal from 'sweetalert2';
 
 import * as dbClient from '@/lib/db.client';
-import { getDoubanCategories } from '@/lib/douban.client';
+import { getDoubanCategories, getDoubanRecommends } from '@/lib/douban.client';
+import { writeCachedTitleMetadata } from '@/lib/home-taste-cache';
 import {
   markSeriesUpdateSeen,
   resolveSeriesContentKey,
@@ -92,6 +93,12 @@ jest.mock('@/lib/douban.client', () => ({
     }
     return { code: 200, message: 'ok', list: [] };
   }),
+  getDoubanRecommends: jest.fn(async () => ({
+    code: 200,
+    message: 'ok',
+    alsoLiked: [],
+    genreFallback: [],
+  })),
 }));
 
 jest.mock(
@@ -166,6 +173,7 @@ jest.mock('@/components/VideoCard', () => ({
 describe('Home page composition', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     mockSearchParams = new URLSearchParams();
     push.mockReset();
     replace.mockReset();
@@ -176,6 +184,13 @@ describe('Home page composition', () => {
     jest
       .mocked(dbClient.subscribeToDataUpdates)
       .mockImplementation(() => jest.fn());
+    jest.mocked(getDoubanRecommends).mockReset();
+    jest.mocked(getDoubanRecommends).mockResolvedValue({
+      code: 200,
+      message: 'ok',
+      alsoLiked: [],
+      genreFallback: [],
+    });
     jest.mocked(Swal.fire).mockReset();
   });
 
@@ -714,5 +729,291 @@ describe('Home page composition', () => {
       expect(screen.queryByText('新 +3 集')).not.toBeInTheDocument();
     });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('renders 3+2 personalized Hero and 猜你喜欢 rail between Continue Watching and TopRatedRail for deep watch history', async () => {
+    const now = Date.now();
+    writeCachedTitleMetadata({
+      title: '凡人修仙传 年番4',
+      year: '2024',
+      doubanId: '35131346',
+      kind: 'tv',
+      regions: ['中国大陆'],
+      genres: ['动画', '奇幻'],
+    });
+    writeCachedTitleMetadata({
+      title: '仙逆',
+      year: '2023',
+      doubanId: '35588123',
+      kind: 'tv',
+      regions: ['中国大陆'],
+      genres: ['动画', '奇幻'],
+    });
+
+    jest.mocked(dbClient.getRecentPlayRecords).mockResolvedValue({
+      'source-a+fr': {
+        title: '凡人修仙传 年番4',
+        source_name: '测试源',
+        year: '2024',
+        cover: 'https://img.example/fr.jpg',
+        index: 16,
+        total_episodes: 100,
+        play_time: 1200,
+        total_time: 1400,
+        save_time: now - 60_000,
+      },
+      'source-a+xn': {
+        title: '仙逆',
+        source_name: '测试源',
+        year: '2023',
+        cover: 'https://img.example/xn.jpg',
+        index: 10,
+        total_episodes: 80,
+        play_time: 1000,
+        total_time: 1200,
+        save_time: now - 120_000,
+      },
+    });
+    jest.mocked(dbClient.getAllFavorites).mockResolvedValueOnce({
+      'source-a+jl': {
+        title: '剑来',
+        source_name: '测试源',
+        year: '2024',
+        cover: 'https://img.example/jl.jpg',
+        total_episodes: 26,
+        save_time: now - 180_000,
+      },
+    });
+
+    jest
+      .mocked(getDoubanCategories)
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        list: [
+          {
+            id: 'm-1',
+            title: '奥本海默',
+            poster: 'https://img.example/m1.jpg',
+            rate: '8.9',
+            year: '2023',
+            regions: ['美国'],
+            genres: ['传记', '历史'],
+          },
+          {
+            id: 'm-2',
+            title: '沙丘2',
+            poster: 'https://img.example/m2.jpg',
+            rate: '8.6',
+            year: '2024',
+            regions: ['美国'],
+            genres: ['科幻', '动作'],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        list: [
+          {
+            id: 't-1',
+            title: '漫长的季节',
+            poster: 'https://img.example/t1.jpg',
+            rate: '9.4',
+            year: '2023',
+            regions: ['中国大陆'],
+            genres: ['悬疑', '犯罪'],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        code: 200,
+        message: 'ok',
+        list: [],
+      });
+
+    jest.mocked(getDoubanRecommends).mockImplementation(async ({ title }) => {
+      if (title.includes('凡人修仙传')) {
+        return {
+          code: 200,
+          message: 'ok',
+          alsoLiked: [
+            {
+              id: 'rec-1',
+              title: '牧神记',
+              poster: 'https://img.example/rec1.jpg',
+              rate: '8.8',
+              year: '2024',
+              regions: ['中国大陆'],
+              genres: ['动画', '奇幻'],
+            },
+            {
+              id: 'rec-2',
+              title: '沧元图',
+              poster: 'https://img.example/rec2.jpg',
+              rate: '8.7',
+              year: '2023',
+              regions: ['中国大陆'],
+              genres: ['动画', '奇幻'],
+            },
+            {
+              id: 'rec-3',
+              title: '吞噬星空',
+              poster: 'https://img.example/rec3.jpg',
+              rate: '8.5',
+              year: '2024',
+              regions: ['中国大陆'],
+              genres: ['动画', '科幻'],
+            },
+            {
+              id: 'rec-4',
+              title: '遮天',
+              poster: 'https://img.example/rec4.jpg',
+              rate: '8.3',
+              year: '2023',
+              regions: ['中国大陆'],
+              genres: ['动画', '奇幻'],
+            },
+            {
+              id: 'rec-5',
+              title: '完美世界',
+              poster: 'https://img.example/rec5.jpg',
+              rate: '8.1',
+              year: '2021',
+              regions: ['中国大陆'],
+              genres: ['动画', '奇幻'],
+            },
+          ],
+          genreFallback: [],
+        };
+      }
+      return {
+        code: 200,
+        message: 'ok',
+        alsoLiked: [],
+        genreFallback: [],
+        resolvedSubject: {
+          id: '36094711',
+          title,
+          kind: 'tv',
+          year: '2024',
+          rate: '8.4',
+          poster: 'https://img.example/jl.jpg',
+          regions: ['中国大陆'],
+          genres: ['动画', '武侠'],
+        },
+      };
+    });
+
+    try {
+      render(<HomePage />);
+
+      // Hero leads with personalized seed recall and keeps 5 slides (3 personalized + 2 mainstream hot)
+      await screen.findByRole('heading', { name: '牧神记' });
+      const hero = screen.getByRole('region', { name: '为你推荐' });
+      expect(
+        within(hero).getByText('看过《凡人修仙传》的人也喜欢')
+      ).toBeInTheDocument();
+
+      const dotButtons = within(hero).getAllByRole('button', {
+        name: /^第 \d+ 张推荐：/,
+      });
+      expect(dotButtons).toHaveLength(5);
+      const dotLabels = dotButtons.map(
+        (btn) => btn.getAttribute('aria-label') || ''
+      );
+      expect(dotLabels.slice(0, 3)).toEqual([
+        '第 1 张推荐：牧神记',
+        '第 2 张推荐：沧元图',
+        '第 3 张推荐：遮天',
+      ]);
+      expect(dotLabels.slice(3)).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('奥本海默'),
+          expect.stringContaining('沙丘2'),
+        ])
+      );
+
+      // 「猜你喜欢」 sits between 「继续观看」 and 「豆瓣高分 Top 10」
+      const railSection = screen.getByRole('region', { name: '猜你喜欢' });
+      expect(within(railSection).getByText('常看国产动画')).toBeInTheDocument();
+      expect(within(railSection).getByText('吞噬星空')).toBeInTheDocument();
+      expect(within(railSection).getByText('完美世界')).toBeInTheDocument();
+      expect(within(railSection).queryByText('牧神记')).not.toBeInTheDocument();
+
+      const continueSection = screen
+        .getByRole('heading', { name: '继续观看' })
+        .closest('section') as HTMLElement;
+      const topRatedSection = screen.getByRole('region', {
+        name: '豆瓣高分 Top 10',
+      });
+      expect(
+        continueSection.compareDocumentPosition(railSection) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        railSection.compareDocumentPosition(topRatedSection) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    } finally {
+      jest.mocked(dbClient.getRecentPlayRecords).mockResolvedValue({
+        'source-a+1': {
+          title: '续看示例',
+          source_name: '测试源',
+          year: '2026',
+          cover: 'https://img.example/continue.jpg',
+          index: 1,
+          total_episodes: 12,
+          play_time: 60,
+          total_time: 1800,
+          save_time: 1,
+          search_title: '续看示例',
+        },
+      });
+    }
+  });
+
+  it('hides 猜你喜欢 rail and falls back to hot lists on cold-start or accidental 30s bounce', async () => {
+    jest.mocked(dbClient.getRecentPlayRecords).mockResolvedValue({
+      'source-a+bounce': {
+        title: '误点剧集',
+        source_name: '测试源',
+        year: '2025',
+        cover: 'https://img.example/bounce.jpg',
+        index: 1,
+        total_episodes: 24,
+        play_time: 30,
+        total_time: 2400,
+        save_time: Date.now(),
+      },
+    });
+    jest.mocked(dbClient.getAllFavorites).mockResolvedValueOnce({});
+
+    try {
+      render(<HomePage />);
+
+      await screen.findByRole('heading', { name: '庆余年' });
+      const hero = screen.getByRole('region', { name: '为你推荐' });
+      expect(within(hero).getByText('本周口碑高分')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('region', { name: '猜你喜欢' })
+      ).not.toBeInTheDocument();
+      expect(getDoubanRecommends).not.toHaveBeenCalled();
+    } finally {
+      jest.mocked(dbClient.getRecentPlayRecords).mockResolvedValue({
+        'source-a+1': {
+          title: '续看示例',
+          source_name: '测试源',
+          year: '2026',
+          cover: 'https://img.example/continue.jpg',
+          index: 1,
+          total_episodes: 12,
+          play_time: 60,
+          total_time: 1800,
+          save_time: 1,
+          search_title: '续看示例',
+        },
+      });
+    }
   });
 });

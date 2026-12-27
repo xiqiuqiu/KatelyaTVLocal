@@ -23,7 +23,6 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { getDoubanCategories } from '@/lib/douban.client';
-import { buildHomeRecommendations } from '@/lib/home-recommendations';
 import {
   type SeriesUpdateBadge,
   computeSeriesUpdateBadge,
@@ -46,6 +45,7 @@ import { useMediaQuery } from '@/lib/ui/use-media-query';
 import CapsuleSwitch from '@/components/CapsuleSwitch';
 import ContinueWatching from '@/components/ContinueWatching';
 import HomeHero, { HomeHeroSkeleton } from '@/components/HomeHero';
+import HomePersonalizedRail from '@/components/HomePersonalizedRail';
 import PageLayout from '@/components/PageLayout';
 import TopRatedRail from '@/components/TopRatedRail';
 import ActionLink from '@/components/ui/ActionLink';
@@ -53,6 +53,7 @@ import { SkeletonPosterCard } from '@/components/ui/LoadingPrimitives';
 import PageHeader from '@/components/ui/PageHeader';
 import PosterGrid from '@/components/ui/PosterGrid';
 import SectionHeader from '@/components/ui/SectionHeader';
+import useHomePersonalization from '@/components/useHomePersonalization';
 import useHomeSignals from '@/components/useHomeSignals';
 import VideoCard from '@/components/VideoCard';
 
@@ -573,39 +574,37 @@ function HomeCatalog({
       }),
     [hotMovies, hotTvShows, hotVarietyShows]
   );
-  // 首屏推荐：热榜为池，播放历史/收藏在本地做偏好加权
-  const heroRecommendations = useMemo(
-    () =>
-      buildHomeRecommendations({
-        movies: hotMovies,
-        tvShows: hotTvShows,
-        varietyShows: hotVarietyShows,
-        playRecords: signals.playRecords,
-        favorites: signals.favorites,
-      }),
-    [
-      hotMovies,
-      hotTvShows,
-      hotVarietyShows,
-      signals.playRecords,
-      signals.favorites,
-    ]
-  );
+  // 首屏个性化推荐与「猜你喜欢」横栏：融合本地历史口味、豆瓣种子召回与可选 AI 增强
+  const personalization = useHomePersonalization({
+    movies: hotMovies,
+    tvShows: hotTvShows,
+    varietyShows: hotVarietyShows,
+    playRecords: signals.playRecords,
+    favorites: signals.favorites,
+    signalsLoading: signals.loading,
+    catalogLoading: loading,
+  });
 
   return (
     <div className='ui-home-content ui-home-catalog'>
       <HomeHero
         key={String(testSession)}
         testSession={testSession}
-        // 热榜与本地信号都就绪后才渲染，避免推荐列表变化导致首屏重排两次
-        loading={loading || signals.loading}
-        recommendations={heroRecommendations}
+        // 热榜、本地信号与首屏种子召回就绪后才渲染，避免推荐列表变化导致首屏重排
+        loading={loading || signals.loading || personalization.pending}
+        recommendations={personalization.hero}
         tvMode={tvMode}
       />
       <h1 className='sr-only'>首页</h1>
       {/* 移动端没有侧栏，保留一行分类入口；桌面与 TV 由侧栏/顶部导航承担 */}
       {!tvMode && !isDesktop ? <HomeCategoryLinks /> : null}
       <ContinueWatching tvMode={tvMode} />
+
+      <HomePersonalizedRail
+        items={personalization.rail}
+        tasteSummary={personalization.tasteSummary}
+        tvMode={tvMode}
+      />
 
       <TopRatedRail entries={topRated} tvMode={tvMode} />
 

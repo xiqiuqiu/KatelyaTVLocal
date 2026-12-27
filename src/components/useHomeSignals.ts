@@ -9,6 +9,7 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import type { HomeRecommendationSignal } from '@/lib/home-recommendations';
+import { readCachedTitleMetadata } from '@/lib/home-taste-cache';
 
 const SIGNAL_RECORD_LIMIT = 50;
 
@@ -24,22 +25,50 @@ interface SignalData {
   favorites: HomeRecommendationSignal[];
 }
 
+function hydrateSignalMetadata(
+  signal: HomeRecommendationSignal
+): HomeRecommendationSignal {
+  if (!signal.title) return signal;
+  const cached = readCachedTitleMetadata(signal.title, signal.year);
+  if (!cached) return signal;
+  return {
+    ...signal,
+    ...(cached.regions.length > 0 ? { regions: cached.regions } : {}),
+    ...(cached.genres.length > 0 ? { genres: cached.genres } : {}),
+    ...(cached.category ? { category: cached.category } : {}),
+    ...(cached.doubanId ? { doubanId: cached.doubanId } : {}),
+  };
+}
+
 function toRecordSignals(
   records: Record<string, PlayRecord>
 ): HomeRecommendationSignal[] {
-  return Object.values(records).map((record) => ({
-    title: record.title || record.search_title || '',
-    year: record.year,
-  }));
+  return Object.values(records).map((record) =>
+    hydrateSignalMetadata({
+      title: record.title || record.search_title || '',
+      year: record.year,
+      index: record.index,
+      totalEpisodes: record.total_episodes,
+      playTime: record.play_time,
+      totalTime: record.total_time,
+      saveTime: record.save_time,
+      sourceKind: 'play',
+    })
+  );
 }
 
 function toFavoriteSignals(
   favorites: Record<string, Favorite>
 ): HomeRecommendationSignal[] {
-  return Object.values(favorites).map((favorite) => ({
-    title: favorite.title || favorite.search_title || '',
-    year: favorite.year,
-  }));
+  return Object.values(favorites).map((favorite) =>
+    hydrateSignalMetadata({
+      title: favorite.title || favorite.search_title || '',
+      year: favorite.year,
+      totalEpisodes: favorite.total_episodes,
+      saveTime: favorite.save_time,
+      sourceKind: 'favorite',
+    })
+  );
 }
 
 /**
