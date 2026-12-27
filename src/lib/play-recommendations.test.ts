@@ -109,21 +109,89 @@ describe('selectPlayRecommendations', () => {
   it('respects limit while preserving relevance-first order', () => {
     const result = selectPlayRecommendations({
       alsoLiked: [
-        item({ id: 'a1', title: '也喜欢1' }),
-        item({ id: 'a2', title: '也喜欢2' }),
+        item({ id: 'a1', title: '也喜欢甲' }),
+        item({ id: 'a2', title: '也喜欢乙' }),
       ],
       genreFallback: [
-        item({ id: 'g1', title: '题材1' }),
-        item({ id: 'g2', title: '题材2' }),
+        item({ id: 'g1', title: '题材甲' }),
+        item({ id: 'g2', title: '题材乙' }),
       ],
       limit: 3,
     });
 
     expect(result.map((entry) => entry.title)).toEqual([
-      '也喜欢1',
-      '也喜欢2',
-      '题材1',
+      '也喜欢甲',
+      '也喜欢乙',
+      '题材甲',
     ]);
+  });
+
+  it('excludes franchise arcs and seasons matching the current title', () => {
+    const result = selectPlayRecommendations({
+      alsoLiked: [
+        item({ id: 'a1', title: '凡人修仙传：初入星海' }),
+        item({ id: 'a2', title: '凡人修仙传 番外篇' }),
+        item({ id: 'a3', title: '牧神记' }),
+      ],
+      genreFallback: [
+        item({ id: 'g1', title: '凡人修仙传 第一季' }),
+        item({ id: 'g2', title: '剑来' }),
+      ],
+      excludeTitle: '凡人修仙传 年番',
+    });
+
+    expect(result.map((entry) => entry.title)).toEqual(['牧神记', '剑来']);
+  });
+
+  it('excludes franchise variants of heavily-watched titles', () => {
+    const result = selectPlayRecommendations({
+      alsoLiked: [
+        item({ id: 'a1', title: '凡人修仙传：初入星海' }),
+        item({ id: 'a2', title: '仙逆 第一季' }),
+        item({ id: 'a3', title: '遮天' }),
+      ],
+      genreFallback: [
+        item({ id: 'g1', title: '仙逆 年番' }),
+        item({ id: 'g2', title: '吞噬星空' }),
+      ],
+      watchedTitles: ['凡人修仙传 年番', '仙逆'],
+    });
+
+    expect(result.map((entry) => entry.title)).toEqual(['遮天', '吞噬星空']);
+  });
+
+  it('de-duplicates seasons, arcs, and spin-offs of the same franchise across tiers', () => {
+    const result = selectPlayRecommendations({
+      alsoLiked: [
+        item({ id: 'a1', title: '沧元图2' }),
+        item({ id: 'a2', title: '沧元图2 元初山番外篇' }),
+        item({ id: 'a3', title: '剑来' }),
+      ],
+      genreFallback: [
+        item({ id: 'g1', title: '沧元图' }),
+        item({ id: 'g2', title: '剑来2' }),
+        item({ id: 'g3', title: '师兄啊师兄' }),
+      ],
+    });
+
+    expect(result.map((entry) => entry.title)).toEqual([
+      '沧元图2',
+      '剑来',
+      '师兄啊师兄',
+    ]);
+  });
+
+  it('keeps distinct all-digit titles separate', () => {
+    const result = selectPlayRecommendations({
+      alsoLiked: [
+        item({ id: 'a1', title: '2012' }),
+        item({ id: 'a2', title: '1917' }),
+      ],
+      genreFallback: [],
+      excludeTitle: '1900',
+    });
+
+    expect(result.map((entry) => entry.title)).toEqual(['2012', '1917']);
   });
 
   it('returns empty output for empty input', () => {
@@ -193,5 +261,44 @@ describe('collectHeavilyWatchedTitles', () => {
     });
 
     expect(titles).toEqual(['同名剧']);
+  });
+
+  it('de-duplicates heavily-watched records belonging to the same franchise', () => {
+    const titles = collectHeavilyWatchedTitles({
+      a: playRecord({
+        title: '凡人修仙传 年番',
+        play_time: 90,
+        total_time: 100,
+      }),
+      b: playRecord({
+        title: '凡人修仙传：初入星海',
+        index: 12,
+        total_episodes: 12,
+        play_time: 10,
+        total_time: 100,
+      }),
+      c: playRecord({
+        title: '沧元图2',
+        play_time: 85,
+        total_time: 100,
+      }),
+      d: playRecord({
+        title: '沧元图2 元初山番外篇',
+        play_time: 95,
+        total_time: 100,
+      }),
+      e: playRecord({
+        title: '仙逆',
+        play_time: 95,
+        total_time: 100,
+      }),
+      f: playRecord({
+        title: '仙逆 第一季',
+        play_time: 95,
+        total_time: 100,
+      }),
+    });
+
+    expect(titles).toEqual(['凡人修仙传 年番', '沧元图2', '仙逆']);
   });
 });
