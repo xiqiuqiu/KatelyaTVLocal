@@ -20,14 +20,88 @@ export const STARVATION_REBUFFER_WINDOW_MS = 20000;
 export const STARVATION_MIN_REBUFFER_MS = 400;
 /**
  * Exp 1B throughput-gated starvation: when recent fragment throughput is at
- * least 1.5x the video bitrate, active fragment XHR has 0 bytes received
- * (hung segment TTFB), R2 has not been tried yet, and rebuffer count <= 1,
- * defer low-buffer starvation past 6000ms up to this cap so R2 can rescue the
- * single hung segment instead of firing a premature R3 switch.
+ * least 1.5x the video bitrate, an active main-track fragment XHR is in flight
+ * (either waiting for TTFB with 0 bytes received or actively streaming its
+ * body), R2 has not been tried yet, and rebuffer count <= 1, defer low-buffer
+ * starvation past 6000ms up to this cap so R2 or the completing download can
+ * rescue the single hung/slow-TTFB segment instead of firing a premature R3
+ * switch.
  */
 export const STARVATION_THROUGHPUT_GATE_MIN_RATIO = 1.5;
 export const STARVATION_THROUGHPUT_DEFER_MAX_MS = 12_000;
 export const STARVATION_THROUGHPUT_MAX_REBUFFERS = 1;
+
+/**
+ * Rolling empirical video bitrate estimator for single-variant HLS playlists
+ * where manifest/level `bitrate` metadata is 0/null (e.g. Apple CMS V10).
+ * Filters out tiny tail/IDR-splice segments and takes the rolling median to
+ * stay robust against VBR quiet->action bursts.
+ */
+export const EMPIRICAL_BITRATE_WINDOW_SIZE = 5;
+export const EMPIRICAL_BITRATE_MIN_SAMPLES = 2;
+export const EMPIRICAL_BITRATE_MIN_DURATION_SECONDS = 1;
+export const EMPIRICAL_BITRATE_MIN_BYTES = 16 * 1024;
+export const EMPIRICAL_BITRATE_MIN_BPS = 200_000;
+export const EMPIRICAL_BITRATE_MAX_BPS = 25_000_000;
+
+export interface EmpiricalVideoBitrateState {
+  samplesBps: number[];
+}
+
+export interface EmpiricalVideoBitrateSampleInput {
+  loadedBytes: number;
+  durationSeconds: number;
+}
+
+export function createEmpiricalVideoBitrateState(): EmpiricalVideoBitrateState {
+  return {
+    samplesBps: [],
+  };
+}
+
+export function recordEmpiricalVideoBitrateSample(
+  state: EmpiricalVideoBitrateState,
+  input: EmpiricalVideoBitrateSampleInput
+): EmpiricalVideoBitrateState {
+  const { loadedBytes, durationSeconds } = input;
+  if (
+    !Number.isFinite(loadedBytes) ||
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds < EMPIRICAL_BITRATE_MIN_DURATION_SECONDS ||
+    loadedBytes < EMPIRICAL_BITRATE_MIN_BYTES
+  ) {
+    return state;
+  }
+
+  const rawBps = (loadedBytes * 8) / durationSeconds;
+  if (!Number.isFinite(rawBps)) {
+    return state;
+  }
+
+  const clampedBps = Math.min(
+    EMPIRICAL_BITRATE_MAX_BPS,
+    Math.max(EMPIRICAL_BITRATE_MIN_BPS, rawBps)
+  );
+  const samplesBps = [...state.samplesBps, clampedBps].slice(
+    -EMPIRICAL_BITRATE_WINDOW_SIZE
+  );
+
+  return { samplesBps };
+}
+
+export function getEmpiricalVideoBitrateBps(
+  state: EmpiricalVideoBitrateState
+): number | null {
+  if (state.samplesBps.length < EMPIRICAL_BITRATE_MIN_SAMPLES) {
+    return null;
+  }
+
+  const sorted = [...state.samplesBps].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+}
 
 // Longer gaps evade the burst window. Count only substantial waits here.
 const LONG_WAIT_MS = 1_000;
@@ -82,9 +156,14 @@ export interface StarvationThroughputGateInput {
   videoBitrateBps?: number | null;
   /** True when an active fragment request is in flight with 0 bytes received. */
   activeFragZeroBytes?: boolean;
+  /**
+   * True while an active main-track fragment XHR is in flight (either waiting
+   * for TTFB or actively streaming its body).
+   */
+  activeFragInFlight?: boolean;
   /** True once R2 forward escape has been attempted in this Stall Episode. */
   r2AttemptedInEpisode?: boolean;
-  /** Optional upper cap (ms) while deferring for a hung segment. Defaults to 12000ms. */
+  /** Optional upper cap (ms) while deferring for a hung segment. Capped at 12000ms. */
   maxDeferMs?: number;
 }
 
@@ -361,12 +440,15 @@ export function samplePlaybackStarvation(
     recentBitrate >= videoBitrate * STARVATION_THROUGHPUT_GATE_MIN_RATIO;
   const maxDeferMs =
     gate?.maxDeferMs != null && Number.isFinite(gate.maxDeferMs)
-      ? Math.max(STARVATION_SUSTAIN_MS, gate.maxDeferMs)
+      ? Math.min(
+          STARVATION_THROUGHPUT_DEFER_MAX_MS,
+          Math.max(STARVATION_SUSTAIN_MS, gate.maxDeferMs)
+        )
       : STARVATION_THROUGHPUT_DEFER_MAX_MS;
   const canDeferHungSegment =
     Boolean(gate) &&
     hasHealthyPriorThroughput &&
-    Boolean(gate?.activeFragZeroBytes) &&
+    Boolean(gate?.activeFragZeroBytes || gate?.activeFragInFlight) &&
     !gate?.r2AttemptedInEpisode &&
     rebufferTimesMs.length <= STARVATION_THROUGHPUT_MAX_REBUFFERS;
   const effectiveSustainMs = canDeferHungSegment

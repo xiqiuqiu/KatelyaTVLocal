@@ -1,8 +1,10 @@
 import {
+  classifyVideoSeekedOwnership,
   getHlsRecoveryGuardPlaybackUrl,
   getHlsRecoveryPlan,
   getHlsRecoveryProgressUpdate,
   isCollapsedMediaTimeline,
+  resolveHlsRecoveryIsSeeking,
   resolveHlsRestartLoadPosition,
   resolveRememberedPlayhead,
   shouldResetHlsStallWindowAfterProgress,
@@ -470,5 +472,178 @@ describe('getHlsRecoveryGuardPlaybackUrl', () => {
         fallbackUrl: '',
       })
     ).toBe('https://media.example.com/video.mp4');
+  });
+});
+
+describe('resolveHlsRecoveryIsSeeking', () => {
+  it('returns false in session mode when videoSeeking is true from a residual system seek while sessionPlaybackIntent is playing', () => {
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'playing',
+        legacyIsSeeking: true,
+        videoSeeking: true,
+        fatal: false,
+      })
+    ).toBe(false);
+
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'playing',
+        legacyIsSeeking: false,
+        videoSeeking: true,
+      })
+    ).toBe(false);
+  });
+
+  it('ignores raw videoSeeking in session mode for user-paused and seek-settled intents', () => {
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'user-paused',
+        legacyIsSeeking: true,
+        videoSeeking: true,
+      })
+    ).toBe(false);
+
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'seek-settled',
+        legacyIsSeeking: true,
+        videoSeeking: true,
+      })
+    ).toBe(false);
+  });
+
+  it('returns true in session mode when sessionPlaybackIntent is seeking during an active user drag', () => {
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'seeking',
+        legacyIsSeeking: false,
+        videoSeeking: false,
+      })
+    ).toBe(true);
+
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'seeking',
+        legacyIsSeeking: false,
+        videoSeeking: true,
+        fatal: false,
+      })
+    ).toBe(true);
+  });
+
+  it('allows fatal errors in session mode to reach PlaybackSession intent gating even while seeking', () => {
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'session',
+        sessionPlaybackIntent: 'seeking',
+        legacyIsSeeking: true,
+        videoSeeking: true,
+        fatal: true,
+      })
+    ).toBe(false);
+  });
+
+  it('preserves legacy legacyIsSeeking || videoSeeking behavior in legacy mode', () => {
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'legacy',
+        sessionPlaybackIntent: 'playing',
+        legacyIsSeeking: false,
+        videoSeeking: true,
+      })
+    ).toBe(true);
+
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'legacy',
+        sessionPlaybackIntent: 'playing',
+        legacyIsSeeking: true,
+        videoSeeking: false,
+      })
+    ).toBe(true);
+
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'legacy',
+        sessionPlaybackIntent: 'seeking',
+        legacyIsSeeking: false,
+        videoSeeking: false,
+      })
+    ).toBe(false);
+
+    expect(
+      resolveHlsRecoveryIsSeeking({
+        authorityMode: 'legacy',
+        sessionPlaybackIntent: 'playing',
+        legacyIsSeeking: false,
+        videoSeeking: true,
+        fatal: true,
+      })
+    ).toBe(true);
+  });
+});
+
+describe('classifyVideoSeekedOwnership', () => {
+  it('classifies an active in-flight system seek as system-in-flight', () => {
+    expect(
+      classifyVideoSeekedOwnership({
+        systemSeekInFlight: true,
+        systemSeekResidual: false,
+        initialHlsSeek: false,
+      })
+    ).toBe('system-in-flight');
+
+    expect(
+      classifyVideoSeekedOwnership({
+        systemSeekInFlight: true,
+        systemSeekResidual: true,
+        initialHlsSeek: true,
+      })
+    ).toBe('system-in-flight');
+  });
+
+  it('classifies a late seeked event after a recovery seek timeout as system-residual rather than user', () => {
+    expect(
+      classifyVideoSeekedOwnership({
+        systemSeekInFlight: false,
+        systemSeekResidual: true,
+        initialHlsSeek: false,
+      })
+    ).toBe('system-residual');
+
+    expect(
+      classifyVideoSeekedOwnership({
+        systemSeekInFlight: false,
+        systemSeekResidual: true,
+        initialHlsSeek: true,
+      })
+    ).toBe('system-residual');
+  });
+
+  it('classifies an initial HLS startPosition seek as initial-hls', () => {
+    expect(
+      classifyVideoSeekedOwnership({
+        systemSeekInFlight: false,
+        systemSeekResidual: false,
+        initialHlsSeek: true,
+      })
+    ).toBe('initial-hls');
+  });
+
+  it('classifies a genuine user seek as user when no system or initial seek flags are active', () => {
+    expect(
+      classifyVideoSeekedOwnership({
+        systemSeekInFlight: false,
+        systemSeekResidual: false,
+        initialHlsSeek: false,
+      })
+    ).toBe('user');
   });
 });

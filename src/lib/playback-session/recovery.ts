@@ -210,6 +210,12 @@ export interface HealthyProgressResult {
   state: PlaybackSessionState;
   /** True when healthy playback has been sustained enough to end the episode. */
   episodeEnded: boolean;
+  /**
+   * True when continuous healthy playback reached
+   * {@link ESCAPE_BUDGET_RESET_HEALTHY_SECONDS} (30s), clearing both the
+   * carried escape budget and sticky `exhausted` recovery stage (D4-A).
+   */
+  sustainedReset: boolean;
 }
 
 /**
@@ -246,6 +252,7 @@ export function applyHealthyProgress(
         healthyProgressAnchorTime: currentTime,
       },
       episodeEnded: false,
+      sustainedReset: false,
     };
   }
 
@@ -253,16 +260,17 @@ export function applyHealthyProgress(
     return {
       state: resetEscapeBudget(state),
       episodeEnded: true,
+      sustainedReset: true,
     };
   }
 
   if (advanced >= HEALTHY_SUSTAINED_SECONDS) {
     // End the episode, but keep the escape budget + anchor: the anchor lets a
     // longer uninterrupted run eventually clear the budget above.
-    return { state, episodeEnded: true };
+    return { state, episodeEnded: true, sustainedReset: false };
   }
 
-  return { state, episodeEnded: false };
+  return { state, episodeEnded: false, sustainedReset: false };
 }
 
 export function badPointScopeKey(
@@ -517,13 +525,56 @@ function shouldAccelerateToR3(
   if (!evidence) {
     return false;
   }
-  if (evidence.hardFailure) {
+  if (evidence.hardFailure || evidence.terminalHttpDead) {
     return true;
   }
   if (evidence.hls?.fatal) {
     return true;
   }
   return false;
+}
+
+/**
+ * Decision 3A: Gate Bad Point recording to confirmed content/segment faults so
+ * slow TTFB / transient network stalls do not poison Bad Points. Legacy paths
+ * that omit runtime evidence (raw video.waiting) preserve existing behavior.
+ */
+export function isConfirmedBadPointFault(
+  evidence: RecoveryRuntimeEvidence | null | undefined
+): boolean {
+  if (!evidence) {
+    return true;
+  }
+  if (evidence.confirmedFault === false) {
+    return false;
+  }
+  if (evidence.confirmedFault === true) {
+    return true;
+  }
+  if (evidence.transientTimeout === true) {
+    return false;
+  }
+  if (evidence.singleSegmentFault) {
+    return true;
+  }
+  if (
+    evidence.errorClass === 'media' ||
+    evidence.hls?.errorType === 'mediaError'
+  ) {
+    return true;
+  }
+  if (evidence.hls?.fatal) {
+    return true;
+  }
+  if (
+    resolveR1ErrorClass(evidence) === 'network' &&
+    !evidence.hardFailure &&
+    !evidence.hls?.fatal &&
+    !evidence.singleSegmentFault
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** Sustained under-feeding switches now; it does not spend same-source retries. */
@@ -533,7 +584,8 @@ export function isStarvationSwitch(
   return (
     Boolean(evidence?.starved) &&
     !evidence?.hardFailure &&
-    !evidence?.hls?.fatal
+    !evidence?.hls?.fatal &&
+    !evidence?.terminalHttpDead
   );
 }
 
@@ -544,6 +596,7 @@ function planR2Escape(
   options: {
     forceForwardEscape?: boolean;
     faultFragmentEndSeconds?: number | null;
+    recordBadPoint?: boolean;
   } = {}
 ): {
   state: PlaybackSessionState;
@@ -613,8 +666,9 @@ function planR2Escape(
       ? Number((targetTime - snapshot.currentTime).toFixed(2))
       : escape.escapeSpanSeconds;
 
+  const recordBadPoint = options.recordBadPoint !== false;
   const badPoints =
-    escape.recordBadPointAt != null
+    recordBadPoint && escape.recordBadPointAt != null
       ? rememberPlaybackBadPoint(state.badPoints, {
           sourceKey: state.currentSourceKey,
           timeSeconds: escape.recordBadPointAt,
@@ -685,13 +739,50 @@ export function advanceRecoveryLadder(
     singleSegmentR2?: boolean;
   }
 ): RecoveryLadderResult {
+  // D4-A: `exhausted` is strictly sticky until explicit reset or 30s sustained
+  // healthy playback. Must run above `!state.stallEpisodeActive` because
+  // `tryEmitR3` leaves `stallEpisodeActive: false` with `recoveryStage: 'exhausted'`.
+  if (state.recoveryStage === 'exhausted') {
+    return { state, effects: [] };
+  }
+
   const evidence = input.evidence || null;
-  const hardFailure = Boolean(input.hardFailure || evidence?.hardFailure);
+  const hardFailure = Boolean(
+    input.hardFailure || evidence?.hardFailure || evidence?.terminalHttpDead
+  );
   const accelerate = shouldAccelerateToR3(evidence, hardFailure);
   const suppressSkipForward =
     Boolean(input.suppressSkipForward) && !hardFailure;
   const singleSegmentR2 =
     Boolean(input.singleSegmentR2) && !input.forceR3Evaluation;
+
+  // D1-C: Fatal failure while an R2 escape seek is in flight means the R2
+  // target segment itself failed fatally (e.g. 404/403/444/fatal timeout).
+  // Clear recoveryInFlight immediately and evaluate R3 instead of waiting for
+  // recovery.seekTimeout.
+  if (
+    state.recoveryInFlight === 'R2' &&
+    (hardFailure ||
+      Boolean(evidence?.hls?.fatal) ||
+      Boolean(evidence?.terminalHttpDead))
+  ) {
+    return {
+      state: withStage(state, 'R2', null),
+      effects: [
+        {
+          type: 'emitDebugEvent',
+          eventType: 'recovery.stage.exhausted-same-source',
+          message: 'Fatal failure during in-flight R2; short-circuiting to R3',
+          details: {
+            r1AttemptCount: state.r1AttemptCount,
+            r2AttemptCount: state.r2AttemptCount,
+            terminalHttpDead: Boolean(evidence?.terminalHttpDead),
+            fatal: Boolean(evidence?.hls?.fatal),
+          },
+        },
+      ],
+    };
+  }
 
   // Enter / keep Stall Episode at R0 when Intent-eligible stall arrives.
   if (!state.stallEpisodeActive || state.recoveryStage === 'idle') {
@@ -738,10 +829,6 @@ export function advanceRecoveryLadder(
   }
 
   if (state.recoveryInFlight === 'R3' || state.recoveryInFlight === 'resume') {
-    return { state, effects: [] };
-  }
-
-  if (state.recoveryStage === 'exhausted') {
     return { state, effects: [] };
   }
 
@@ -823,6 +910,7 @@ function advanceFromR0(
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
       faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
+      recordBadPoint: isConfirmedBadPointFault(evidence),
     });
   }
 
@@ -871,7 +959,9 @@ function advanceFromR0(
         ],
       };
     }
-    return emitR2(state, snapshot, nowMs, 'r0-to-r2');
+    return emitR2(state, snapshot, nowMs, 'r0-to-r2', {
+      recordBadPoint: isConfirmedBadPointFault(evidence),
+    });
   }
 
   return emitR1(
@@ -922,6 +1012,7 @@ function advanceFromR1(
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
       faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
+      recordBadPoint: isConfirmedBadPointFault(evidence),
     });
   }
 
@@ -933,7 +1024,9 @@ function advanceFromR1(
     state.r1AttemptCount >= RECOVERY_R1_MAX_ATTEMPTS ||
     accelerate
   ) {
-    return emitR2(state, snapshot, nowMs, 'r1-exhausted-or-fault');
+    return emitR2(state, snapshot, nowMs, 'r1-exhausted-or-fault', {
+      recordBadPoint: isConfirmedBadPointFault(evidence),
+    });
   }
 
   return emitR1(
@@ -958,6 +1051,7 @@ function advanceFromR2(
     return emitR2(state, snapshot, nowMs, 'single-segment-fatal-r2', {
       forceForwardEscape: true,
       faultFragmentEndSeconds: evidence?.faultFragmentEndSeconds,
+      recordBadPoint: isConfirmedBadPointFault(evidence),
     });
   }
 
@@ -979,7 +1073,9 @@ function advanceFromR2(
     };
   }
 
-  return emitR2(state, snapshot, nowMs, 'r2-retry');
+  return emitR2(state, snapshot, nowMs, 'r2-retry', {
+    recordBadPoint: isConfirmedBadPointFault(evidence),
+  });
 }
 
 function emitR1(
@@ -1052,7 +1148,7 @@ function emitR1(
     }
 
     const badPoints =
-      escape.recordBadPointAt != null
+      isConfirmedBadPointFault(evidence) && escape.recordBadPointAt != null
         ? rememberPlaybackBadPoint(state.badPoints, {
             sourceKey: state.currentSourceKey,
             timeSeconds: escape.recordBadPointAt,
@@ -1139,6 +1235,7 @@ function emitR2(
   options: {
     forceForwardEscape?: boolean;
     faultFragmentEndSeconds?: number | null;
+    recordBadPoint?: boolean;
   } = {}
 ): RecoveryLadderResult {
   // Primary ladder (ADR 0007): one forward Segment-Scaled Escape per Stall

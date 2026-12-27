@@ -246,6 +246,50 @@ export const HLS_TUNED_RECOVERY_CONFIG: HlsTunedRecoveryConfig = {
   },
 };
 
+/**
+ * Decision D1-C (Progress-Coupled Recovery Seek-Settle Timeout):
+ * Base TTFB timeout while waiting for first byte (0 bytes loaded) fails fast
+ * on black-hole hangs while remaining strictly above fragLoadPolicy TTFB.
+ */
+export const RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS =
+  HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy.default.maxTimeToFirstByteMs + 1000;
+
+/**
+ * Decision D1-C hard cap: extended settle timeout ONLY while an active
+ * fragment download has received bytes (streaming progress), giving slow body
+ * transfers headroom without premature R3 source switches.
+ */
+export const RECOVERY_SEEK_SETTLE_STREAMING_TIMEOUT_MS =
+  HLS_TUNED_RECOVERY_CONFIG.fragLoadPolicy.default.maxLoadTimeMs + 2000;
+
+export interface RecoverySeekSettleDeadlineInput {
+  startedAtMs: number;
+  nowMs: number;
+  hasActiveFragProgress: boolean;
+}
+
+export interface RecoverySeekSettleDeadlineResult {
+  expired: boolean;
+  remainingMs: number;
+  limitMs: number;
+}
+
+export function resolveRecoverySeekSettleDeadlineMs(
+  input: RecoverySeekSettleDeadlineInput
+): RecoverySeekSettleDeadlineResult {
+  const limitMs = input.hasActiveFragProgress
+    ? RECOVERY_SEEK_SETTLE_STREAMING_TIMEOUT_MS
+    : RECOVERY_SEEK_SETTLE_TTFB_TIMEOUT_MS;
+  const elapsedMs = Math.max(0, input.nowMs - input.startedAtMs);
+  const remainingMs = Math.max(0, limitMs - elapsedMs);
+
+  return {
+    expired: elapsedMs >= limitMs,
+    remainingMs,
+    limitMs,
+  };
+}
+
 export const TERMINAL_DEAD_HTTP_STATUSES = [403, 404, 410, 444, 451] as const;
 
 const TERMINAL_DEAD_HTTP_STATUS_SET: ReadonlySet<number> = new Set(
