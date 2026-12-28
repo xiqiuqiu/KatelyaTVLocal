@@ -2559,6 +2559,9 @@
   max-width: 100%;
   min-width: 0;
   overflow-x: auto;
+  border: 1px solid var(--ui-border-default);
+  border-radius: var(--ui-radius-md);
+  background: rgb(var(--ui-surface));
   scrollbar-color: rgb(var(--ui-text-muted)) rgb(var(--ui-surface-strong));
 }
 
@@ -2568,8 +2571,28 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ui-admin-table-region thead th {
+  background: rgb(var(--ui-surface-strong) / 0.55);
+}
+
+.ui-admin-table-region tbody tr {
+  transition: background-color 120ms;
+}
+
 .ui-admin-table-region tbody tr:hover {
   background: rgb(var(--ui-surface-strong) / 0.55);
+}
+
+.ui-admin-table-region tbody tr[data-selectable='true'] {
+  cursor: pointer;
+}
+
+.ui-admin-table-region tbody tr[data-selected='true'] {
+  background: rgb(var(--ui-accent) / 0.1);
+}
+
+.ui-admin-table-region tbody tr[data-selected='true']:hover {
+  background: rgb(var(--ui-accent) / 0.15);
 }
 
 .ui-inline-row-panel td {
@@ -2750,20 +2773,48 @@ select.ui-admin-compact {
   transform: translateX(20px);
 }
 
+.ui-admin-checkbox-hit {
+  display: inline-flex;
+  min-width: 32px;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ui-radius-xs);
+  cursor: pointer;
+}
+
+.ui-admin-checkbox-hit:has(input:disabled) {
+  cursor: not-allowed;
+}
+
 .ui-admin-page input[type='checkbox'] {
   appearance: none;
   display: inline-grid;
+  flex-shrink: 0;
   place-content: center;
   width: 18px;
   height: 18px;
+  margin: 0;
   border: 1px solid rgb(var(--ui-text-muted) / 0.65);
   border-radius: 4px;
   background: rgb(var(--ui-bg));
   background-image: none;
   color: rgb(var(--ui-on-accent));
+  cursor: pointer;
+  transition: background-color 120ms, border-color 120ms;
 }
 
-.ui-admin-page input[type='checkbox']:checked {
+.ui-admin-page input[type='checkbox']:hover:not(:disabled) {
+  border-color: rgb(var(--ui-accent));
+}
+
+.ui-admin-page input[type='checkbox']:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.ui-admin-page input[type='checkbox']:checked,
+.ui-admin-page input[type='checkbox']:indeterminate {
   border-color: rgb(var(--ui-accent));
   background-color: rgb(var(--ui-accent));
   background-image: none;
@@ -2776,6 +2827,14 @@ select.ui-admin-compact {
   border-left: 2px solid rgb(var(--ui-on-accent));
   border-bottom: 2px solid rgb(var(--ui-on-accent));
   transform: translateY(-1px) rotate(-45deg);
+}
+
+.ui-admin-page input[type='checkbox']:indeterminate::after {
+  content: '';
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgb(var(--ui-on-accent));
 }
 
 .ui-admin-page input[type='checkbox']:focus-visible {

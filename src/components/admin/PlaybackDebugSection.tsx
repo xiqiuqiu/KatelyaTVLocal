@@ -11,6 +11,7 @@ import {
   type FeedbackState,
   type PlaybackDebugLogEntry,
   type PlaybackDebugLogResponse,
+  AdminTableShell,
   FieldTip,
   InlineFeedback,
 } from './admin-shared';
@@ -212,12 +213,7 @@ export function PlaybackDebugSection({
         )}
 
         {logs.length > 0 && (
-          <div
-            className='ui-admin-table-region overflow-x-auto'
-            role='region'
-            aria-label='播放调试日志表格'
-            tabIndex={0}
-          >
+          <AdminTableShell label='播放调试日志表格'>
             <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-sm'>
               <thead>
                 <tr>
@@ -298,7 +294,7 @@ export function PlaybackDebugSection({
                 ))}
               </tbody>
             </table>
-          </div>
+          </AdminTableShell>
         )}
       </details>
     </div>

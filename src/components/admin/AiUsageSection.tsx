@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import type { AiUsageReport, AiUsageSubject } from './admin-shared';
+import {
+  type AiUsageReport,
+  type AiUsageSubject,
+  AdminTableShell,
+} from './admin-shared';
 
 export function AiUsageSection() {
   const [report, setReport] = useState<AiUsageReport | null>(null);
@@ -83,12 +87,7 @@ export function AiUsageSection() {
 
       {report && (
         <>
-          <div
-            className='ui-admin-table-region overflow-x-auto'
-            role='region'
-            aria-label='每日 AI 用量表格'
-            tabIndex={0}
-          >
+          <AdminTableShell label='每日 AI 用量表格'>
             <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
               <thead>
                 <tr>
@@ -125,7 +124,7 @@ export function AiUsageSection() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </AdminTableShell>
 
           <div className='space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-3'>
@@ -157,11 +156,8 @@ export function AiUsageSection() {
                 </button>
               </div>
             </div>
-            <div
-              className='ui-admin-table-region overflow-x-auto'
-              role='region'
-              aria-label={rankTab === 'users' ? '用户用量排行' : 'IP 用量排行'}
-              tabIndex={0}
+            <AdminTableShell
+              label={rankTab === 'users' ? '用户用量排行' : 'IP 用量排行'}
             >
               <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
                 <thead>
@@ -218,7 +214,7 @@ export function AiUsageSection() {
                   )}
                 </tbody>
               </table>
-            </div>
+            </AdminTableShell>
           </div>
         </>
       )}

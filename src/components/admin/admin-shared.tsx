@@ -1,7 +1,15 @@
 'use client';
 
 import { CircleHelp } from 'lucide-react';
-import { useSyncExternalStore } from 'react';
+import {
+  type ChangeEvent,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
+import { twMerge } from 'tailwind-merge';
 
 export function useRuntimeStorageType(): string | null {
   return useSyncExternalStore(
@@ -234,3 +242,67 @@ export const InlineConfirmBar = ({
     </div>
   </div>
 );
+
+export const AdminTableShell = ({
+  label,
+  className = '',
+  children,
+}: {
+  label: string;
+  className?: string;
+  children: ReactNode;
+}) => (
+  <div
+    className={twMerge('ui-admin-table-region overflow-x-auto', className)}
+    role='region'
+    aria-label={label}
+  >
+    {children}
+  </div>
+);
+
+export const AdminCheckbox = ({
+  ariaLabel,
+  checked,
+  indeterminate = false,
+  disabled = false,
+  onChange,
+  onClick,
+}: {
+  ariaLabel: string;
+  checked: boolean;
+  indeterminate?: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean, event: ChangeEvent<HTMLInputElement>) => void;
+  onClick?: (event: MouseEvent<HTMLInputElement>) => void;
+}) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = !checked && indeterminate;
+    }
+  }, [checked, indeterminate]);
+
+  return (
+    <span
+      className='ui-admin-checkbox-hit'
+      onClick={(event) => {
+        event.stopPropagation();
+        if (event.target === event.currentTarget && !disabled) {
+          inputRef.current?.click();
+        }
+      }}
+    >
+      <input
+        ref={inputRef}
+        type='checkbox'
+        aria-label={ariaLabel}
+        checked={checked}
+        disabled={disabled}
+        onClick={onClick}
+        onChange={(event) => onChange(event.target.checked, event)}
+      />
+    </span>
+  );
+};

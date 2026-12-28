@@ -6,6 +6,8 @@ import type {
 } from '@/lib/playback-quality.server';
 import { SOURCE_RANKING_EXPERIMENT_POLICIES } from '@/lib/source-ranking/experiment';
 
+import { AdminTableShell } from './admin-shared';
+
 type Summary = NonNullable<Awaited<ReturnType<typeof readPlaybackDashboard>>>;
 type ExperimentRow = NonNullable<
   Awaited<ReturnType<typeof readSourceRankingExperiment>>
@@ -130,13 +132,9 @@ function SourceRankingComparison({
   if (rows.length === 0) return <p role='status'>暂无线路排名对比样本</p>;
 
   return (
-    <div
-      className={`ui-admin-table-region overflow-x-auto transition-opacity ${
-        loading ? 'opacity-60' : ''
-      }`}
-      role='region'
-      aria-label='线路排名对比'
-      tabIndex={0}
+    <AdminTableShell
+      label='线路排名对比'
+      className={`transition-opacity ${loading ? 'opacity-60' : ''}`}
     >
       <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-left text-sm'>
         <thead>
@@ -241,7 +239,7 @@ function SourceRankingComparison({
           })}
         </tbody>
       </table>
-    </div>
+    </AdminTableShell>
   );
 }
 
@@ -465,12 +463,7 @@ export default function PlaybackQualityMetrics() {
             </p>
           ) : (
             <>
-              <div
-                className='ui-admin-table-region overflow-x-auto'
-                role='region'
-                aria-label='最近播放记录'
-                tabIndex={0}
-              >
+              <AdminTableShell label='最近播放记录'>
                 <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-left text-sm'>
                   <thead>
                     <tr>
@@ -519,7 +512,7 @@ export default function PlaybackQualityMetrics() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </AdminTableShell>
               {playback.visits.length > DEFAULT_VISIBLE_VISITS && (
                 <div>
                   <button

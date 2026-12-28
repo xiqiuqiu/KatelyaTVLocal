@@ -8,6 +8,7 @@ import { buildRegistrationInviteLink } from '@/lib/registration/invite-link';
 import {
   type FeedbackState,
   type RegistrationInvite,
+  AdminTableShell,
   FieldTip,
   InlineFeedback,
   useStableNow,
@@ -228,12 +229,7 @@ export function InviteConfigSection() {
           ))}
         </div>
       ) : (
-        <div
-          className='ui-admin-table-region overflow-x-auto'
-          role='region'
-          aria-label='邀请码数据表格'
-          tabIndex={0}
-        >
+        <AdminTableShell label='邀请码数据表格'>
           <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
             <thead>
               <tr>
@@ -273,7 +269,13 @@ export function InviteConfigSection() {
 
                   return (
                     <Fragment key={invite.code}>
-                      <tr>
+                      <tr
+                        data-selected={
+                          pendingDisableCode === invite.code
+                            ? 'true'
+                            : undefined
+                        }
+                      >
                         <td className='px-3 py-3 font-mono text-xs text-[rgb(var(--ui-text))]'>
                           {invite.code}
                         </td>
@@ -376,7 +378,7 @@ export function InviteConfigSection() {
               )}
             </tbody>
           </table>
-        </div>
+        </AdminTableShell>
       )}
     </div>
   );
