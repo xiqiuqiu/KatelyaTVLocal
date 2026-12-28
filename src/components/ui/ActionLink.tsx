@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { MouseEventHandler, ReactNode } from 'react';
+import { twMerge } from 'tailwind-merge';
 
 interface ActionLinkProps {
   children: ReactNode;
@@ -17,7 +18,7 @@ export default function ActionLink({
   href,
   onClick,
 }: ActionLinkProps) {
-  const resolvedClassName = `${baseClassName} ${className}`.trim();
+  const resolvedClassName = twMerge(baseClassName, className);
 
   if (href) {
     return (

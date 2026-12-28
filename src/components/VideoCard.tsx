@@ -1,4 +1,12 @@
-import { Film, Heart, Link, Loader2, Play, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ExternalLink,
+  Film,
+  Heart,
+  Loader2,
+  Play,
+  Trash2,
+} from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import React, {
@@ -64,6 +72,8 @@ interface VideoCardProps {
   updateBadgeLabel?: string;
   /** 卡片即将跳转到播放页前的回调 */
   onBeforeNavigate?: () => void;
+  /** 聚合结果展开后的单源子行使用次按钮，保持单主按钮层级 */
+  secondaryResultCta?: boolean;
 }
 
 interface FavoriteHeartButtonProps {
@@ -139,8 +149,11 @@ function FavoriteHeartButton({
       type='button'
     >
       <Heart
-        className={favorited ? 'fill-current' : ''}
-        size={isSmall ? 18 : 20}
+        aria-hidden='true'
+        className={`${isSmall ? 'h-4 w-4' : 'h-5 w-5'} ${
+          favorited ? 'fill-current' : ''
+        }`.trim()}
+        strokeWidth={1.75}
       />
     </button>
   );
@@ -149,7 +162,7 @@ function FavoriteHeartButton({
 const videoCardIconButtonClass =
   'ui-video-icon-button inline-flex h-11 w-11 items-center justify-center rounded-ui-sm bg-black/80 text-white transition-colors duration-150 hover:bg-black focus-visible:outline-white';
 const videoCardDoubanLinkClass =
-  'ui-video-icon-button absolute left-2 top-2 z-20 inline-flex h-11 w-11 items-center justify-center rounded-ui-sm bg-black/80 text-white transition-colors duration-150 hover:bg-black';
+  'ui-video-icon-button absolute left-2 top-2 z-20 inline-flex h-11 w-11 items-center justify-center rounded-ui-sm bg-black/80 text-white opacity-0 transition-opacity duration-150 hover:bg-black group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100';
 
 function buildVideoCardFacts({
   id,
@@ -184,6 +197,7 @@ function buildVideoCardFacts({
   sourcesOpen,
   isAggregate,
   remainingLabel,
+  secondaryResultCta,
 }: {
   id?: string;
   title: string;
@@ -221,6 +235,7 @@ function buildVideoCardFacts({
   sourcesOpen: boolean;
   isAggregate: boolean;
   remainingLabel: string;
+  secondaryResultCta: boolean;
 }) {
   const actualTitle = aggregateData?.first.title ?? title;
   const actualPoster = aggregateData?.first.poster ?? poster;
@@ -325,7 +340,7 @@ function buildVideoCardFacts({
     }`,
     // 来源只提供竖版海报，横卡也按 2:3 显示，避免裁掉半截
     aspectRatio: 'aspect-[2/3]',
-    badgeSizeClass: isSmall ? 'text-[10px] px-2 py-1' : 'text-xs px-2.5 py-1',
+    badgeSizeClass: isSmall ? 'text-xs px-2 py-0.5' : 'text-xs px-2.5 py-1',
     continueLabel: showOpeningState ? '正在打开' : '继续播放',
     description,
     displayYear,
@@ -352,11 +367,13 @@ function buildVideoCardFacts({
     isSmall,
     items,
     remainingLabel,
+    actionIconClass: isSmall ? 'h-4 w-4' : 'h-5 w-5',
     landscapeStatusParts: buildLandscapeStatusParts({
       currentEpisode,
       totalEpisodes: actualEpisodes,
     }),
-    linkIconSize: isSmall ? 14 : 16,
+    linkIconClass: isSmall ? 'h-3.5 w-3.5' : 'h-4 w-4',
+    linkIconStrokeWidth: isSmall ? 2 : 1.75,
     metaClass: `ui-video-meta text-left ${
       isResult ? 'ui-search-meta' : 'ui-video-footer'
     }`,
@@ -386,9 +403,9 @@ function buildVideoCardFacts({
     query,
     rate,
     resultDescription: description || aggregateData?.first.desc || '',
-    searchMetaClass: `ui-video-facts mt-1.5 flex flex-wrap items-center gap-1.5 text-[rgb(var(--ui-text-muted))] ${
-      isSmall ? 'text-[10px]' : 'text-xs'
-    }`,
+    searchMetaClass:
+      'ui-video-facts mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-[rgb(var(--ui-text-muted))]',
+    secondaryResultCta,
     showAggregateCount: isResult && isAggregate,
     showAggregateToggle: isResult && isAggregate,
     showDeleteRecord: config.showDeleteRecord,
@@ -415,10 +432,7 @@ function buildVideoCardFacts({
       from === 'search' && !!(typeName || displayYear || statusText),
     showSourceChip: !!(config.showSourceName && source_name && !isLandscape),
     showSourceList: isResult && isAggregate && sourcesOpen,
-    smallIconSize: isSmall ? 18 : 20,
-    sourceChipClass: `mt-1 block text-[rgb(var(--ui-text-muted))] ${
-      isSmall ? 'text-[10px]' : 'text-xs'
-    }`,
+    sourceChipClass: 'mt-1 block text-xs text-[rgb(var(--ui-text-muted))]',
     source_name,
     sourcesOpen,
     sourcesToggleLabel: sourcesOpen ? '收起来源' : '展开来源',
@@ -467,6 +481,7 @@ function useVideoCardModel({
   updateBadgeText,
   updateBadgeLabel,
   onBeforeNavigate,
+  secondaryResultCta = false,
 }: VideoCardProps) {
   const router = useRouter();
   const posterRef = useRef<HTMLDivElement>(null);
@@ -549,6 +564,7 @@ function useVideoCardModel({
     query,
     rate,
     remainingLabel,
+    secondaryResultCta,
     showFavoriteAction,
     showOpeningState,
     size,
@@ -736,7 +752,7 @@ function VideoCardImage({ model }: { model: VideoCardModel }) {
         aria-label={`${model.actualTitle} 海报暂不可用`}
         className='absolute inset-0 flex items-center justify-center bg-[rgb(var(--ui-surface-strong))] text-[rgb(var(--ui-text-muted))]'
       >
-        <Film aria-hidden className='h-8 w-8' />
+        <Film aria-hidden='true' className='h-8 w-8' strokeWidth={1.5} />
       </div>
     );
   }
@@ -783,15 +799,19 @@ function VideoCardPlayOverlay({ model }: { model: VideoCardModel }) {
     <div className={model.playOverlayClass}>
       {model.showOpeningState ? (
         <span className='inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/55 px-3 py-2 text-xs font-medium text-white shadow-ui-soft backdrop-blur-md'>
-          <Loader2 className='animate-spin' size={16} />
+          <Loader2
+            aria-hidden='true'
+            className='h-4 w-4 animate-spin'
+            strokeWidth={1.75}
+          />
           正在打开
         </span>
       ) : (
         <span className='ui-video-play-button'>
           <Play
-            aria-hidden
+            aria-hidden='true'
             className='h-4 w-4 fill-current'
-            strokeWidth={1.5}
+            strokeWidth={1.75}
           />
         </span>
       )}
@@ -810,7 +830,11 @@ function VideoCardDoubanLink({ model }: { model: VideoCardModel }) {
       rel='noopener noreferrer'
       target='_blank'
     >
-      <Link size={model.linkIconSize} />
+      <ExternalLink
+        aria-hidden='true'
+        className={model.linkIconClass}
+        strokeWidth={model.linkIconStrokeWidth}
+      />
     </a>
   );
 }
@@ -824,7 +848,7 @@ function VideoCardBadges({ model }: { model: VideoCardModel }) {
     return (
       <span
         aria-label={model.updateBadgeLabel}
-        className='ui-video-update-badge pointer-events-none absolute right-2 top-2 z-20 inline-flex max-w-[calc(100%-82px)] items-center justify-center truncate rounded-full bg-[rgb(var(--ui-accent))] px-1.5 py-0.5 text-[11px] font-semibold leading-tight tracking-[0.01em] text-[rgb(var(--ui-on-accent))] shadow-sm ring-1 ring-black/15'
+        className='ui-video-update-badge pointer-events-none absolute right-2 top-2 z-20 inline-flex max-w-[calc(100%-82px)] items-center justify-center truncate rounded-full bg-[rgb(var(--ui-accent))] px-2 py-0.5 text-xs font-semibold leading-tight tracking-[0.01em] text-[rgb(var(--ui-on-accent))] shadow-sm ring-1 ring-black/15'
         data-favorite-update-badge='true'
         data-series-update-badge='true'
         title={model.updateBadgeLabel}
@@ -860,7 +884,7 @@ function VideoCardBadges({ model }: { model: VideoCardModel }) {
 
   if (updateBadge && !model.showDoubanLink) {
     return (
-      <div className='pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-1.5'>
+      <div className='pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-wrap items-start justify-between gap-1.5'>
         {updateBadge}
         {episodeBadge ? <span className='ml-auto'>{episodeBadge}</span> : null}
       </div>
@@ -868,7 +892,7 @@ function VideoCardBadges({ model }: { model: VideoCardModel }) {
   }
 
   return (
-    <div className='pointer-events-none absolute right-3 top-3 z-20 flex flex-col items-end gap-2'>
+    <div className='pointer-events-none absolute right-2 top-2 z-20 flex flex-col items-end gap-2'>
       {updateBadge}
       {episodeBadge}
     </div>
@@ -886,7 +910,11 @@ function VideoCardFavoriteActions({ model }: { model: VideoCardModel }) {
           onClick={model.handleDeleteRecord}
           type='button'
         >
-          <Trash2 aria-hidden size={model.smallIconSize} />
+          <Trash2
+            aria-hidden='true'
+            className={model.actionIconClass}
+            strokeWidth={1.75}
+          />
         </button>
       ) : null}
       {model.showHeartButton &&
@@ -970,7 +998,11 @@ function VideoCardTitle({
   const content = (
     <span className='inline-flex min-w-0 items-center gap-1.5'>
       {model.showOpeningState ? (
-        <Loader2 className='shrink-0 animate-spin' size={14} />
+        <Loader2
+          aria-hidden='true'
+          className='h-3.5 w-3.5 shrink-0 animate-spin'
+          strokeWidth={2}
+        />
       ) : null}
       <span>{model.actualTitle}</span>
     </span>
@@ -1007,7 +1039,7 @@ function VideoCardSearchMeta({ model }: { model: VideoCardModel }) {
   return (
     <div className={model.searchMetaClass}>
       {model.typeName ? (
-        <span className='inline-flex items-center rounded-md border border-white/10 bg-white/5 px-2 py-0.5'>
+        <span className='inline-flex items-center rounded-md bg-[rgb(var(--ui-surface-strong))] px-2 py-0.5'>
           {model.typeName}
         </span>
       ) : null}
@@ -1043,12 +1075,26 @@ function VideoCardResultPanel({ model }: { model: VideoCardModel }) {
           onClick={model.handleClick}
           data-tv-focus-key={`play:${model.playbackCardKey}`}
           data-tv-card-primary={model.tvCardPrimary}
-          className='ui-secondary-button'
+          className={
+            model.secondaryResultCta
+              ? 'ui-secondary-button'
+              : 'ui-primary-button'
+          }
         >
           {model.showOpeningState ? (
-            <Loader2 aria-hidden className='h-4 w-4 animate-spin' />
+            <Loader2
+              aria-hidden='true'
+              className='h-4 w-4 animate-spin'
+              strokeWidth={1.75}
+            />
           ) : (
-            <Play aria-hidden className='h-4 w-4' />
+            <Play
+              aria-hidden='true'
+              className={
+                model.secondaryResultCta ? 'h-4 w-4' : 'h-4 w-4 fill-current'
+              }
+              strokeWidth={1.75}
+            />
           )}
           {model.primaryActionLabel}
         </button>
@@ -1061,6 +1107,13 @@ function VideoCardResultPanel({ model }: { model: VideoCardModel }) {
             className='ui-secondary-button'
           >
             {model.sourcesToggleLabel}
+            <ChevronDown
+              aria-hidden='true'
+              className={`h-4 w-4 transition-transform duration-150 ${
+                model.sourcesOpen ? 'rotate-180' : ''
+              }`.trim()}
+              strokeWidth={1.75}
+            />
           </button>
         ) : null}
       </div>
@@ -1083,9 +1136,17 @@ function VideoCardContinue({ model }: { model: VideoCardModel }) {
       className='ui-video-continue mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-ui-sm bg-[rgb(var(--ui-accent))] px-4 py-2 text-sm font-semibold text-[rgb(var(--ui-on-accent))] transition-[filter] duration-150 hover:brightness-110 disabled:opacity-60'
     >
       {model.showOpeningState ? (
-        <Loader2 aria-hidden className='h-4 w-4 animate-spin' />
+        <Loader2
+          aria-hidden='true'
+          className='h-4 w-4 animate-spin'
+          strokeWidth={1.75}
+        />
       ) : (
-        <Play aria-hidden className='h-4 w-4 fill-current' />
+        <Play
+          aria-hidden='true'
+          className='h-4 w-4 fill-current'
+          strokeWidth={1.75}
+        />
       )}
       {model.continueLabel}
     </button>
@@ -1225,6 +1286,7 @@ function VideoCardSourceList({ model }: { model: VideoCardModel }) {
           key={`${item.source}:${item.id}`}
           from='search'
           layout='result'
+          secondaryResultCta
           tvMode={model.tvMode}
           id={item.id}
           source={item.source}

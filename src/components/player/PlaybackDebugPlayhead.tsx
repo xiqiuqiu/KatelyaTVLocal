@@ -29,5 +29,9 @@ export default function PlaybackDebugPlayhead({
     return () => window.clearInterval(intervalId);
   }, [currentTimeRef]);
 
-  return <>位置：{formatDebugPlaybackTime(displayTime)}</>;
+  return (
+    <span className='tabular-nums'>
+      位置：{formatDebugPlaybackTime(displayTime)}
+    </span>
+  );
 }

@@ -46,9 +46,9 @@ export function ThemeToggle() {
       }
     >
       {(resolvedTheme || 'light') === 'dark' ? (
-        <Sun aria-hidden className='h-4 w-4' />
+        <Sun aria-hidden='true' className='h-5 w-5' strokeWidth={1.75} />
       ) : (
-        <Moon aria-hidden className='h-4 w-4' />
+        <Moon aria-hidden='true' className='h-5 w-5' strokeWidth={1.75} />
       )}
     </button>
   );

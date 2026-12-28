@@ -14,6 +14,7 @@ import { buildTvModeHref, isTvMode } from '@/lib/tv-interaction';
 import IOSCompatibility from '@/components/IOSCompatibility';
 import { useSite } from '@/components/SiteProvider';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import BrandMark from '@/components/ui/BrandMark';
 import useTvBrowseNavigation from '@/components/useTvBrowseNavigation';
 
 type AuthMode = 'login' | 'register';
@@ -318,13 +319,7 @@ function LoginPageClient() {
         <header className='ui-auth-toolbar mx-auto flex w-full max-w-[1080px] items-center justify-between gap-4'>
           <span className='ui-brand'>
             <span className='ui-brand-mark'>
-              <Image
-                src='/logo.png'
-                alt=''
-                width={32}
-                height={32}
-                className='h-8 w-8 object-cover'
-              />
+              <BrandMark className='h-5 w-5' />
             </span>
             <span>{siteName}</span>
           </span>
@@ -334,7 +329,11 @@ function LoginPageClient() {
               className='ui-topbar-pill'
               data-tv-focus-key='auth-mode-switch'
             >
-              <Tv aria-hidden className='h-4 w-4 shrink-0' />
+              <Tv
+                aria-hidden='true'
+                className='h-4 w-4 shrink-0'
+                strokeWidth={1.75}
+              />
               {tvMode ? '退出电视模式' : '电视模式'}
             </a>
             <ThemeToggle />
@@ -480,15 +479,23 @@ function LoginPageClient() {
                       aria-label={showPassword ? '隐藏密码' : '显示密码'}
                       aria-pressed={showPassword}
                       data-tv-focus-key='auth-password-visibility'
-                      className='ui-auth-password-toggle absolute right-0 top-0 flex h-full min-h-11 w-12 items-center justify-center rounded-r-ui-sm text-[rgb(var(--ui-text-muted))] hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]'
+                      className='ui-auth-password-toggle absolute inset-y-px right-px flex w-12 items-center justify-center rounded-r-[calc(var(--ui-radius-sm)-1px)] text-[rgb(var(--ui-text-muted))] hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]'
                       onClick={() => setShowPassword((value) => !value)}
                       onMouseDown={(event) => event.preventDefault()}
                       type='button'
                     >
                       {showPassword ? (
-                        <EyeOff aria-hidden className='h-5 w-5' />
+                        <EyeOff
+                          aria-hidden='true'
+                          className='h-5 w-5'
+                          strokeWidth={1.75}
+                        />
                       ) : (
-                        <Eye aria-hidden className='h-5 w-5' />
+                        <Eye
+                          aria-hidden='true'
+                          className='h-5 w-5'
+                          strokeWidth={1.75}
+                        />
                       )}
                     </button>
                   </div>
@@ -549,7 +556,7 @@ function LoginPageClient() {
                           className='ui-auth-status flex min-h-[82px] items-center justify-center overflow-x-auto rounded-ui-sm bg-[rgb(var(--ui-bg))] py-2'
                         />
                       ) : (
-                        <p className='ui-auth-status rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'>
+                        <p className='ui-auth-status rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'>
                           注册人机验证尚未配置，请稍后再试。
                         </p>
                       )}
@@ -564,7 +571,7 @@ function LoginPageClient() {
                       className='ui-auth-status flex min-h-[82px] items-center justify-center overflow-x-auto rounded-ui-sm bg-[rgb(var(--ui-bg))] py-2'
                     />
                   ) : (
-                    <p className='ui-auth-status rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'>
+                    <p className='ui-auth-status rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'>
                       登录人机验证尚未配置，请稍后再试。
                     </p>
                   ))}
@@ -573,7 +580,7 @@ function LoginPageClient() {
                   <p
                     id='auth-error'
                     role='alert'
-                    className='ui-auth-status rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
+                    className='ui-auth-status rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
                   >
                     {error}
                   </p>
@@ -600,7 +607,11 @@ function LoginPageClient() {
                 >
                   {loading ? (
                     <>
-                      <Loader2 aria-hidden className='h-5 w-5 animate-spin' />
+                      <Loader2
+                        aria-hidden='true'
+                        className='h-5 w-5 animate-spin'
+                        strokeWidth={1.75}
+                      />
                       {authMode === 'register' ? '注册中...' : '登录中...'}
                     </>
                   ) : authMode === 'register' ? (

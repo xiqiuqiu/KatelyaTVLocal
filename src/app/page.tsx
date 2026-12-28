@@ -393,6 +393,7 @@ function HomeFavorites({
       showCancelButton: true,
       confirmButtonText: '清空全部收藏',
       cancelButtonText: '取消',
+      confirmButtonColor: '#dc2626',
       focusCancel: true,
       customClass: {
         popup: tvMode ? 'tv-history-confirm' : '',
@@ -409,139 +410,138 @@ function HomeFavorites({
         className='ui-library-header'
         title={currentHeaderMeta.title}
       />
-      <div className='ui-home-content'>
-        <section
-          aria-label='收藏片单'
-          className='ui-library-posters space-y-4'
-          ref={listContainerRef}
-        >
-          {favoriteItems.length > 0 && (
-            <div className='flex flex-wrap items-center justify-between gap-3'>
-              <CapsuleSwitch
-                aria-label='收藏分类'
-                active={favoriteCategory}
-                onChange={(value) =>
-                  onFavoriteCategoryChange(parseFavoriteCategory(value))
-                }
-                options={[
-                  { value: 'all', label: '全部' },
-                  { value: 'movie', label: '电影' },
-                  { value: 'tv', label: '剧集' },
-                ]}
-              />
-              <div className='flex flex-wrap items-center gap-2'>
-                {managingFavorites ? (
-                  <button
-                    type='button'
-                    className='ui-secondary-button ui-history-danger'
-                    onClick={() => void handleClearAll()}
-                  >
-                    清空全部收藏
-                  </button>
-                ) : null}
+      <section
+        aria-label='收藏片单'
+        className='ui-library-posters space-y-4'
+        ref={listContainerRef}
+      >
+        {favoriteItems.length > 0 && (
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <CapsuleSwitch
+              aria-label='收藏分类'
+              active={favoriteCategory}
+              onChange={(value) =>
+                onFavoriteCategoryChange(parseFavoriteCategory(value))
+              }
+              options={[
+                { value: 'all', label: '全部' },
+                { value: 'movie', label: '电影' },
+                { value: 'tv', label: '剧集' },
+              ]}
+            />
+            <div className='flex flex-wrap items-center gap-2'>
+              {managingFavorites ? (
                 <button
                   type='button'
-                  aria-pressed={managingFavorites}
-                  onClick={() => setManagingFavorites(!managingFavorites)}
-                  className='ui-secondary-button'
+                  className='ui-secondary-button ui-history-danger'
+                  onClick={() => void handleClearAll()}
                 >
-                  {managingFavorites ? '完成管理' : '管理收藏'}
-                </button>
-              </div>
-            </div>
-          )}
-          <PosterGrid
-            className={
-              tvMode
-                ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5'
-                : 'grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'
-            }
-          >
-            {favoritesLoading
-              ? Array.from({ length: 6 }, (_, index) => (
-                  <SkeletonPosterCard key={index} widths={['78%', '54%']} />
-                ))
-              : visibleFavorites.map((item) => (
-                  <div key={item.favKey} className='w-full'>
-                    <VideoCard
-                      currentEpisode={item.currentEpisode}
-                      episodes={item.episodes}
-                      from='favorite'
-                      id={item.id}
-                      linkParams={
-                        item.updateBadge?.targetEpisode
-                          ? { episode: String(item.updateBadge.targetEpisode) }
-                          : undefined
-                      }
-                      onBeforeNavigate={() => onFavoriteCardOpen(item)}
-                      poster={item.poster}
-                      query={item.search_title}
-                      showFavoriteAction={managingFavorites}
-                      source={item.source}
-                      source_name={item.source_name}
-                      title={item.title}
-                      tvMode={tvMode}
-                      type={item.episodes > 1 ? 'tv' : ''}
-                      updateBadgeLabel={item.updateBadge?.ariaLabel}
-                      updateBadgeText={item.updateBadge?.badgeText}
-                      year={item.year}
-                    />
-                  </div>
-                ))}
-            {!favoritesLoading &&
-              (favoritesError || filteredFavorites.length === 0) && (
-                <div className='ui-empty-state col-span-full'>
-                  <p role={favoritesError ? 'alert' : 'status'}>
-                    {favoritesError ||
-                      (favoriteItems.length
-                        ? '该分类下暂无收藏'
-                        : '暂无收藏内容')}
-                  </p>
-                  {favoritesError ? (
-                    <button
-                      type='button'
-                      className='ui-secondary-button'
-                      onClick={() => setFavoritesAttempt(favoritesAttempt + 1)}
-                    >
-                      重试加载
-                    </button>
-                  ) : favoriteItems.length > 0 ? (
-                    <button
-                      type='button'
-                      className='ui-secondary-button'
-                      onClick={() => onFavoriteCategoryChange('all')}
-                    >
-                      查看全部收藏
-                    </button>
-                  ) : (
-                    <ActionLink href={buildTvModeHref('/search', tvMode)}>
-                      去搜索影片
-                    </ActionLink>
-                  )}
-                </div>
-              )}
-          </PosterGrid>
-          {!favoritesLoading && hasMoreFavorites ? (
-            <div
-              className='flex justify-center pt-2'
-              data-tv-focus-band='true'
-              ref={sentinelRef}
-            >
-              {!tvMode ? (
-                <button
-                  type='button'
-                  className='ui-secondary-button'
-                  onClick={() =>
-                    setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE)
-                  }
-                >
-                  显示更多收藏
+                  清空全部收藏
                 </button>
               ) : null}
+              <button
+                type='button'
+                aria-pressed={managingFavorites}
+                onClick={() => setManagingFavorites(!managingFavorites)}
+                className='ui-secondary-button'
+              >
+                {managingFavorites ? '完成管理' : '管理收藏'}
+              </button>
             </div>
-          ) : null}
-        </section>
-      </div>
+          </div>
+        )}
+        <PosterGrid
+          className={
+            tvMode
+              ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5'
+              : 'grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'
+          }
+        >
+          {favoritesLoading
+            ? Array.from({ length: 6 }, (_, index) => (
+                <SkeletonPosterCard key={index} widths={['78%', '54%']} />
+              ))
+            : visibleFavorites.map((item) => (
+                <div key={item.favKey} className='w-full'>
+                  <VideoCard
+                    currentEpisode={item.currentEpisode}
+                    episodes={item.episodes}
+                    from='favorite'
+                    id={item.id}
+                    linkParams={
+                      item.updateBadge?.targetEpisode
+                        ? { episode: String(item.updateBadge.targetEpisode) }
+                        : undefined
+                    }
+                    onBeforeNavigate={() => onFavoriteCardOpen(item)}
+                    poster={item.poster}
+                    query={item.search_title}
+                    showFavoriteAction={managingFavorites}
+                    size={tvMode ? 'default' : 'small'}
+                    source={item.source}
+                    source_name={item.source_name}
+                    title={item.title}
+                    tvMode={tvMode}
+                    type={item.episodes > 1 ? 'tv' : ''}
+                    updateBadgeLabel={item.updateBadge?.ariaLabel}
+                    updateBadgeText={item.updateBadge?.badgeText}
+                    year={item.year}
+                  />
+                </div>
+              ))}
+          {!favoritesLoading &&
+            (favoritesError || filteredFavorites.length === 0) && (
+              <div className='ui-empty-state col-span-full'>
+                <p role={favoritesError ? 'alert' : 'status'}>
+                  {favoritesError ||
+                    (favoriteItems.length
+                      ? '该分类下暂无收藏'
+                      : '暂无收藏内容')}
+                </p>
+                {favoritesError ? (
+                  <button
+                    type='button'
+                    className='ui-secondary-button'
+                    onClick={() => setFavoritesAttempt(favoritesAttempt + 1)}
+                  >
+                    重试加载
+                  </button>
+                ) : favoriteItems.length > 0 ? (
+                  <button
+                    type='button'
+                    className='ui-secondary-button'
+                    onClick={() => onFavoriteCategoryChange('all')}
+                  >
+                    查看全部收藏
+                  </button>
+                ) : (
+                  <ActionLink href={buildTvModeHref('/search', tvMode)}>
+                    去搜索影片
+                  </ActionLink>
+                )}
+              </div>
+            )}
+        </PosterGrid>
+        {!favoritesLoading && hasMoreFavorites ? (
+          <div
+            className='flex justify-center pt-2'
+            data-tv-focus-band='true'
+            ref={sentinelRef}
+          >
+            {!tvMode ? (
+              <button
+                type='button'
+                className='ui-secondary-button'
+                onClick={() =>
+                  setVisibleCount((prev) => prev + FAVORITES_PAGE_SIZE)
+                }
+              >
+                显示更多收藏
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }
@@ -587,6 +587,7 @@ function HomeCatalog({
 
   return (
     <div className='ui-home-content ui-home-catalog'>
+      <h1 className='sr-only'>首页</h1>
       <HomeHero
         key={String(testSession)}
         testSession={testSession}
@@ -595,7 +596,6 @@ function HomeCatalog({
         recommendations={personalization.hero}
         tvMode={tvMode}
       />
-      <h1 className='sr-only'>首页</h1>
       {/* 移动端没有侧栏，保留一行分类入口；桌面与 TV 由侧栏/顶部导航承担 */}
       {!tvMode && !isDesktop ? <HomeCategoryLinks /> : null}
       <ContinueWatching tvMode={tvMode} />
@@ -908,8 +908,8 @@ const HomeFallback = () => {
   return (
     <PageLayout activePath='/'>
       <div className='ui-home-content ui-home-catalog'>
-        <HomeHeroSkeleton />
         <h1 className='sr-only'>首页</h1>
+        <HomeHeroSkeleton />
         <ContinueWatching />
 
         {[
@@ -917,7 +917,10 @@ const HomeFallback = () => {
           pageSectionLabels.popularShows,
           pageSectionLabels.popularVariety,
         ].map((title, sectionIndex) => (
-          <section key={sectionIndex} className='space-y-4'>
+          <section
+            key={sectionIndex}
+            className='ui-home-poster-section space-y-4'
+          >
             <SectionHeader title={title} />
             <PosterGrid className='grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
               {Array.from({ length: 12 }).map((_, index) => (

@@ -100,10 +100,11 @@ async function confirmDangerAction(options: {
 function HistorySkeleton() {
   return (
     <div aria-label='正在加载播放历史' aria-busy='true' className='space-y-3'>
+      <SkeletonBlock className='h-6 w-16 rounded-ui-sm' />
       {Array.from({ length: 4 }).map((_, index) => (
         <div
           key={index}
-          className='ui-history-row rounded-ui-md bg-[rgb(var(--ui-surface))] p-3 sm:p-4'
+          className='ui-history-row rounded-ui-md bg-[rgb(var(--ui-surface))] p-3'
         >
           <SkeletonBlock className='ui-history-image aspect-[2/3] w-[72px] shrink-0 rounded-ui-sm sm:w-24' />
           <div className='min-w-0 flex-1 space-y-2.5'>
@@ -235,7 +236,7 @@ function HistoryEntries({
           <h2 className='text-lg font-semibold text-[rgb(var(--ui-text))]'>
             暂无播放历史
           </h2>
-          <p className='mb-6 mt-2 text-sm text-[rgb(var(--ui-text-muted))]'>
+          <p className='text-sm text-[rgb(var(--ui-text-muted))]'>
             开始观看后，播放进度会保存在这里。
           </p>
           <ActionLink

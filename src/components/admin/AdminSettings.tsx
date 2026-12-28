@@ -140,7 +140,10 @@ export function AdminSettings({
 
   if (error) {
     return (
-      <div role='alert' className='space-y-3'>
+      <div
+        role='alert'
+        className='space-y-3 rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-5'
+      >
         <p className='text-sm font-medium text-[rgb(var(--ui-text))]'>
           管理配置加载失败
         </p>
@@ -209,7 +212,7 @@ export function AdminSettings({
               setResetFeedback(null);
               setConfirmReset(true);
             }}
-            className='ui-admin-ghost-button ui-admin-ghost-danger'
+            className='ui-admin-danger-button ui-admin-compact'
           >
             重置全部配置
           </button>

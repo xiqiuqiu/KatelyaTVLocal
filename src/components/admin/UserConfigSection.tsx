@@ -224,7 +224,7 @@ export function UserConfigSection({
       </div>
 
       {showAddUserForm && (
-        <div className='rounded-ui-sm bg-[rgb(var(--ui-surface))] p-4'>
+        <div className='rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-end'>
             <div className='flex-1'>
               <label

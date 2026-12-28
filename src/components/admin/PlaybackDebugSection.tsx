@@ -199,7 +199,7 @@ export function PlaybackDebugSection({
         {error && (
           <div
             role='alert'
-            className='rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] p-3 text-sm text-[rgb(var(--ui-critical))]'
+            className='rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] p-3 text-sm text-[rgb(var(--ui-critical))]'
           >
             {error}
           </div>

@@ -23,7 +23,7 @@ export default function InitialLoadingOverlay({
         <div className='min-w-0 space-y-5'>
           <div
             data-playback-preparation-target
-            className='relative aspect-video w-full rounded-ui-md bg-black text-white'
+            className='relative aspect-video w-full overflow-hidden rounded-ui-md border border-[rgb(var(--ui-border))] bg-black text-white'
           >
             <div className='absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center'>
               <LoadingRing className='h-8 w-8' />
@@ -37,7 +37,7 @@ export default function InitialLoadingOverlay({
               </h1>
               <div
                 aria-hidden
-                className='mt-2 h-5 w-40 rounded bg-[rgb(var(--ui-surface-strong))]'
+                className='ui-skeleton-block mt-2 h-5 w-40 rounded-ui-sm'
               />
             </div>
             <button
@@ -52,11 +52,11 @@ export default function InitialLoadingOverlay({
         </div>
         <div
           aria-hidden
-          className='ui-initial-player-sidebar space-y-4 rounded-ui-md bg-[rgb(var(--ui-surface))] p-5'
+          className='ui-initial-player-sidebar space-y-4 rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4 sm:p-5'
         >
-          <div className='h-6 w-28 rounded bg-[rgb(var(--ui-surface-strong))]' />
-          <div className='h-11 rounded bg-[rgb(var(--ui-surface-strong))]' />
-          <div className='h-20 rounded bg-[rgb(var(--ui-surface-strong))]' />
+          <div className='ui-skeleton-block h-6 w-28 rounded-ui-sm' />
+          <div className='ui-skeleton-block h-11 rounded-ui-sm' />
+          <div className='ui-skeleton-block h-20 rounded-ui-sm' />
         </div>
       </div>
     </div>

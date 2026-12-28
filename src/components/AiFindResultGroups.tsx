@@ -117,7 +117,7 @@ function AiFindResultToolbar({
             data-tv-focus-key='ai-delete'
             className={
               tvMode
-                ? 'inline-flex min-h-12 items-center gap-2 rounded-ui-sm border border-[rgb(var(--ui-border))] px-5 py-3 text-lg disabled:opacity-60'
+                ? 'inline-flex min-h-12 items-center gap-2 rounded-ui-sm border border-[rgb(var(--ui-critical)/0.45)] bg-[rgb(var(--ui-critical)/0.08)] px-5 py-3 text-lg text-[rgb(var(--ui-critical))] disabled:opacity-60'
                 : 'inline-flex min-h-11 items-center gap-2 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-3 py-2 text-sm text-[rgb(var(--ui-text-muted))] transition hover:border-[rgb(var(--ui-critical)/0.34)] hover:bg-[rgb(var(--ui-critical)/0.08)] hover:text-[rgb(var(--ui-critical))]'
             }
             onClick={() => void onDeleteRecord()}
@@ -149,16 +149,15 @@ function AiFindCandidateNotes({
       ) : null}
       {!tvMode && result.candidateQueries.length > 0 ? (
         <div className='flex flex-wrap items-center gap-2'>
-          <span className='text-xs text-[rgb(var(--ui-text-muted))]'>
-            候选影片：
-          </span>
           {result.candidateQueries.map((candidate) => (
             <span
-              className='inline-flex items-center gap-2 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-2.5 py-1 text-xs text-[rgb(var(--ui-text))]'
+              className='inline-flex items-center gap-1.5 rounded-full bg-[rgb(var(--ui-surface-strong)/0.75)] px-2.5 py-0.5 text-xs text-[rgb(var(--ui-text-muted))]'
               key={`${candidate.query}-${candidate.reason}`}
             >
-              {candidate.query}
-              <span className='hidden text-[rgb(var(--ui-text-muted))] sm:inline'>
+              <span className='font-medium text-[rgb(var(--ui-text))]'>
+                {candidate.query}
+              </span>
+              <span className='hidden sm:inline'>
                 {getConfidenceLabel(candidate.confidence)}
               </span>
             </span>
@@ -270,7 +269,7 @@ function AiFindGroupStatus({
     return (
       <Surface
         className={`flex flex-col items-center justify-center gap-3 px-6 py-8 text-center ${textClass} text-[rgb(var(--ui-text-muted))]`}
-        variant='plain'
+        variant='raised'
       >
         <p>{groupErrors[group.query]}</p>
         <div className='flex flex-wrap items-center justify-center gap-2'>
@@ -295,7 +294,7 @@ function AiFindGroupStatus({
   return (
     <Surface
       className={`flex flex-col items-center justify-center gap-3 px-6 py-8 text-center ${textClass} text-[rgb(var(--ui-text-muted))]`}
-      variant='plain'
+      variant='raised'
     >
       <p>暂未找到片源</p>
       <div className='flex flex-wrap items-center justify-center gap-2'>
@@ -350,7 +349,7 @@ function AiFindSuggestions({
   return (
     <>
       {!hasResults && !hasPendingGroups && result.suggestions.length > 0 ? (
-        <Surface className='p-4 sm:p-5' variant='plain'>
+        <Surface className='p-4 sm:p-5' variant='raised'>
           <div className='space-y-3'>
             <div
               className={`${
@@ -398,8 +397,8 @@ export default function AiFindResultGroups({
   onSuggestionClick,
 }: AiFindResultGroupsProps) {
   return (
-    <div className={tvMode ? 'space-y-8' : 'space-y-7'}>
-      <Surface className='p-4 sm:p-5' variant='plain'>
+    <div className={tvMode ? 'space-y-8' : 'space-y-6'}>
+      <Surface className='p-4 sm:p-5' variant='raised'>
         <AiFindResultToolbar
           actionsDisabled={actionsDisabled}
           activeSavedRecordId={activeSavedRecordId}

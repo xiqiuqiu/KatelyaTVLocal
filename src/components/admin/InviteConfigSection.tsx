@@ -293,7 +293,7 @@ export function InviteConfigSection() {
                               className={`inline-flex rounded-full px-2 py-0.5 text-xs ${
                                 invite.disabled
                                   ? 'bg-[rgb(var(--ui-critical)/0.14)] text-[rgb(var(--ui-critical))]'
-                                  : 'bg-[rgb(var(--ui-accent-warm)/0.16)] text-[rgb(var(--ui-accent-warm))]'
+                                  : 'bg-[rgb(var(--ui-accent-warm)/0.16)] text-[rgb(var(--ui-accent))]'
                               }`}
                             >
                               {invite.disabled

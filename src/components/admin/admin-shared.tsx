@@ -1,5 +1,6 @@
 'use client';
 
+import { CircleHelp } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
 
 export function useRuntimeStorageType(): string | null {
@@ -19,7 +20,7 @@ export function useStableNow(): number {
 }
 
 export type FeedbackState = {
-  tone: 'success' | 'error';
+  tone: 'success' | 'error' | 'info';
   message: string;
   details?: string[];
 } | null;
@@ -117,11 +118,17 @@ export interface RegistrationInvite {
 
 export const FieldTip = ({ text }: { text: string }) => (
   <span
-    aria-hidden='true'
+    role='img'
+    tabIndex={0}
+    aria-label={text}
     title={text}
-    className='ml-1.5 inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-[rgb(var(--ui-border))] text-[11px] font-normal text-[rgb(var(--ui-text-muted))]'
+    onClick={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    }}
+    className='ml-1.5 inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full text-[rgb(var(--ui-text-muted))] transition-colors hover:text-[rgb(var(--ui-text))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--ui-focus))]'
   >
-    ?
+    <CircleHelp aria-hidden='true' className='h-3.5 w-3.5' strokeWidth={1.75} />
   </span>
 );
 
@@ -134,14 +141,15 @@ export const InlineFeedback = ({
 }) => {
   if (!feedback) return null;
   const isError = feedback.tone === 'error';
+  const toneClass = isError
+    ? 'border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] text-[rgb(var(--ui-critical))]'
+    : feedback.tone === 'info'
+    ? 'border border-[rgb(var(--ui-accent)/0.3)] bg-[rgb(var(--ui-accent)/0.08)] text-[rgb(var(--ui-text))]'
+    : 'border border-[rgb(var(--ui-success)/0.3)] bg-[rgb(var(--ui-success)/0.12)] text-[rgb(var(--ui-success))]';
   return (
     <div
       role={isError ? 'alert' : 'status'}
-      className={`rounded-ui-sm px-4 py-3 text-sm ${
-        isError
-          ? 'bg-[rgb(var(--ui-critical)/0.12)] text-[rgb(var(--ui-critical))]'
-          : 'bg-[rgb(var(--ui-success)/0.12)] text-[rgb(var(--ui-success))]'
-      }`}
+      className={`rounded-ui-sm px-4 py-3 text-sm ${toneClass}`}
     >
       <div className='flex items-start justify-between gap-3'>
         <div className='min-w-0 flex-1 space-y-1'>
@@ -192,7 +200,11 @@ export const InlineConfirmBar = ({
   <div
     role='region'
     aria-label={title}
-    className='flex flex-col gap-3 rounded-ui-sm bg-[rgb(var(--ui-critical)/0.1)] p-4 sm:flex-row sm:items-center sm:justify-between'
+    className={`flex flex-col gap-3 rounded-ui-sm border p-4 sm:flex-row sm:items-center sm:justify-between ${
+      confirmVariant === 'danger'
+        ? 'border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.1)]'
+        : 'border-[rgb(var(--ui-accent)/0.3)] bg-[rgb(var(--ui-accent)/0.08)]'
+    }`}
   >
     <div className='space-y-1 text-sm'>
       <p className='font-medium text-[rgb(var(--ui-text))]'>{title}</p>

@@ -1,6 +1,8 @@
 'use client';
 
 import Hls from 'hls.js';
+import { ArrowLeft } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
 const SAMPLE_URL = '/tv-test/hls/master.m3u8';
@@ -127,12 +129,12 @@ function collectEnvironment(): BrowserEnvironment {
 
 function statusClass(status: CheckStatus): string {
   if (status === 'pass') {
-    return 'border-emerald-400/50 bg-emerald-400/10 text-emerald-100';
+    return 'border-[rgb(var(--ui-success)/0.45)] bg-[rgb(var(--ui-success)/0.1)] text-[rgb(var(--ui-success))]';
   }
   if (status === 'fail') {
-    return 'border-red-400/50 bg-red-400/10 text-red-100';
+    return 'border-[rgb(var(--ui-critical)/0.45)] bg-[rgb(var(--ui-critical)/0.1)] text-[rgb(var(--ui-critical))]';
   }
-  return 'border-amber-400/50 bg-amber-400/10 text-amber-100';
+  return 'border-[rgb(var(--ui-accent)/0.45)] bg-[rgb(var(--ui-accent)/0.1)] text-[rgb(var(--ui-accent))]';
 }
 
 export default function TvTestClient() {
@@ -351,64 +353,83 @@ export default function TvTestClient() {
     stats.firstFrameMs === null ? '等待' : `${stats.firstFrameMs} ms`;
 
   return (
-    <main className='min-h-dvh bg-[#07110f] px-5 py-7 text-[#f4f1df] sm:px-8 lg:px-12'>
+    <main className='min-h-dvh bg-[rgb(var(--ui-bg))] px-5 py-7 text-[rgb(var(--ui-text))] sm:px-8 lg:px-12'>
       <div className='mx-auto max-w-[1500px]'>
-        <header className='mb-8 border-b border-[#d5ff5f]/25 pb-6'>
-          <p className='mb-2 text-lg font-semibold tracking-[0.18em] text-[#d5ff5f]'>
-            KATELYATV · PROTOTYPE
-          </p>
-          <h1 className='text-4xl font-black tracking-tight sm:text-5xl lg:text-6xl'>
-            电视浏览器 HLS 诊断
-          </h1>
-          <p className='mt-4 max-w-4xl text-xl leading-relaxed text-[#b8c8c2]'>
-            用于确认创维 Q7F Pro 的浏览器是否具备 MSE、H.264、AAC 和 hls.js
-            播放能力。默认样片与诊断页同域，不依赖境外视频 CDN。
-          </p>
+        <header className='mb-8 flex flex-wrap items-start justify-between gap-4 border-b border-[rgb(var(--ui-border))] pb-6'>
+          <div>
+            <p className='mb-2 text-sm font-semibold tracking-[0.18em] text-[rgb(var(--ui-accent))] sm:text-base'>
+              REELFIND · DEV DIAGNOSTIC
+            </p>
+            <h1 className='text-3xl font-semibold tracking-tight text-[rgb(var(--ui-text))] sm:text-4xl lg:text-5xl'>
+              电视浏览器 HLS 诊断
+            </h1>
+            <p className='mt-3 max-w-4xl text-base leading-relaxed text-[rgb(var(--ui-text-muted))] sm:text-lg'>
+              用于确认创维 Q7F Pro 的浏览器是否具备 MSE、H.264、AAC 和 hls.js
+              播放能力。默认样片与诊断页同域，不依赖境外视频 CDN。
+            </p>
+          </div>
+          <Link
+            href='/'
+            className='inline-flex min-h-11 items-center gap-2 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-2 text-sm font-semibold text-[rgb(var(--ui-text))] transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface-strong))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--ui-focus))]'
+          >
+            <ArrowLeft
+              className='h-4 w-4'
+              strokeWidth={1.75}
+              aria-hidden='true'
+            />
+            <span>返回首页</span>
+          </Link>
         </header>
 
         <section className='mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
           {checks.map((check) => (
             <div
               key={check.label}
-              className={`rounded-2xl border p-5 ${statusClass(check.status)}`}
+              className={`rounded-ui-md border p-5 ${statusClass(
+                check.status
+              )}`}
             >
-              <p className='text-base opacity-75'>{check.label}</p>
-              <p className='mt-2 text-2xl font-bold'>{check.value}</p>
+              <p className='text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                {check.label}
+              </p>
+              <p className='mt-2 text-xl font-semibold sm:text-2xl'>
+                {check.value}
+              </p>
             </div>
           ))}
         </section>
 
-        <section className='mb-8 rounded-3xl border border-white/10 bg-white/[0.04] p-5 sm:p-7'>
+        <section className='mb-8 rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-5 shadow-ui-soft sm:p-7'>
           <label
-            className='mb-3 block text-lg font-bold text-[#d5ff5f]'
+            className='mb-3 block text-base font-semibold text-[rgb(var(--ui-accent))] sm:text-lg'
             htmlFor='hls-source'
           >
             HLS 测试地址
           </label>
           <input
             id='hls-source'
-            className='min-h-16 w-full rounded-xl border border-white/20 bg-black/30 px-5 text-lg text-white outline-none focus:border-[#d5ff5f] focus:ring-4 focus:ring-[#d5ff5f]/20'
+            className='min-h-14 w-full rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-4 text-base text-[rgb(var(--ui-text))] outline-none transition-colors focus:border-[rgb(var(--ui-accent))] focus:ring-2 focus:ring-[rgb(var(--ui-focus)/0.35)] sm:min-h-16 sm:px-5 sm:text-lg'
             value={source}
             onChange={(event) => setSource(event.target.value)}
             inputMode='url'
           />
-          <div className='mt-5 flex flex-wrap gap-4'>
+          <div className='mt-5 flex flex-wrap gap-3 sm:gap-4'>
             <button
-              className='min-h-16 rounded-xl bg-[#d5ff5f] px-7 text-lg font-black text-[#07110f] outline-none focus:ring-4 focus:ring-white'
+              className='min-h-14 rounded-ui-sm bg-[rgb(var(--ui-cta))] px-6 text-base font-semibold text-[rgb(var(--ui-on-cta))] outline-none transition-colors hover:opacity-90 focus:ring-2 focus:ring-[rgb(var(--ui-focus))] focus:ring-offset-2 focus:ring-offset-[rgb(var(--ui-surface))] sm:min-h-16 sm:px-7 sm:text-lg'
               type='button'
               onClick={() => startTest(true)}
             >
               1080p 压力测试
             </button>
             <button
-              className='min-h-16 rounded-xl border border-[#d5ff5f]/60 bg-[#d5ff5f]/10 px-7 text-lg font-bold text-[#eaffad] outline-none focus:ring-4 focus:ring-[#d5ff5f]'
+              className='min-h-14 rounded-ui-sm border border-[rgb(var(--ui-accent)/0.55)] bg-[rgb(var(--ui-accent)/0.12)] px-6 text-base font-semibold text-[rgb(var(--ui-accent))] outline-none transition-colors hover:bg-[rgb(var(--ui-accent)/0.2)] focus:ring-2 focus:ring-[rgb(var(--ui-focus))] sm:min-h-16 sm:px-7 sm:text-lg'
               type='button'
               onClick={() => startTest(false)}
             >
               自适应测试
             </button>
             <button
-              className='min-h-16 rounded-xl border border-white/25 bg-white/10 px-7 text-lg font-bold outline-none focus:ring-4 focus:ring-[#d5ff5f]'
+              className='min-h-14 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-6 text-base font-semibold text-[rgb(var(--ui-text))] outline-none transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface))] focus:ring-2 focus:ring-[rgb(var(--ui-focus))] sm:min-h-16 sm:px-7 sm:text-lg'
               type='button'
               onClick={() => {
                 const video = videoRef.current;
@@ -418,21 +439,21 @@ export default function TvTestClient() {
               播放
             </button>
             <button
-              className='min-h-16 rounded-xl border border-white/25 bg-white/10 px-7 text-lg font-bold outline-none focus:ring-4 focus:ring-[#d5ff5f]'
+              className='min-h-14 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-6 text-base font-semibold text-[rgb(var(--ui-text))] outline-none transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface))] focus:ring-2 focus:ring-[rgb(var(--ui-focus))] sm:min-h-16 sm:px-7 sm:text-lg'
               type='button'
               onClick={() => videoRef.current?.pause()}
             >
               暂停
             </button>
             <button
-              className='min-h-16 rounded-xl border border-white/25 bg-white/10 px-7 text-lg font-bold outline-none focus:ring-4 focus:ring-[#d5ff5f]'
+              className='min-h-14 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-6 text-base font-semibold text-[rgb(var(--ui-text))] outline-none transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface))] focus:ring-2 focus:ring-[rgb(var(--ui-focus))] sm:min-h-16 sm:px-7 sm:text-lg'
               type='button'
               onClick={() => void enterFullscreen()}
             >
               全屏
             </button>
             <button
-              className='min-h-16 rounded-xl border border-white/25 bg-white/10 px-7 text-lg font-bold outline-none focus:ring-4 focus:ring-[#d5ff5f]'
+              className='min-h-14 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-6 text-base font-semibold text-[rgb(var(--ui-text))] outline-none transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface))] focus:ring-2 focus:ring-[rgb(var(--ui-focus))] sm:min-h-16 sm:px-7 sm:text-lg'
               type='button'
               onClick={() => {
                 setChecks(collectChecks());
@@ -447,7 +468,7 @@ export default function TvTestClient() {
 
         <section className='grid gap-8 xl:grid-cols-[minmax(0,1.55fr)_minmax(360px,0.75fr)]'>
           <div>
-            <div className='overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'>
+            <div className='overflow-hidden rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] shadow-ui-strong'>
               <video
                 ref={videoRef}
                 className='aspect-video w-full bg-black'
@@ -496,7 +517,7 @@ export default function TvTestClient() {
               />
             </div>
 
-            <div className='mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+            <div className='mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5'>
               {[
                 ['状态', playbackStatus],
                 ['实际分辨率', stats.resolution],
@@ -511,58 +532,74 @@ export default function TvTestClient() {
               ].map(([label, value]) => (
                 <div
                   key={label}
-                  className='rounded-2xl border border-white/10 bg-white/[0.04] p-5'
+                  className='rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4 shadow-ui-soft sm:p-5'
                 >
-                  <p className='text-base text-[#90a49d]'>{label}</p>
-                  <p className='mt-2 break-words text-xl font-bold'>{value}</p>
+                  <p className='text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                    {label}
+                  </p>
+                  <p className='mt-2 break-words text-lg font-semibold text-[rgb(var(--ui-text))] sm:text-xl'>
+                    {value}
+                  </p>
                 </div>
               ))}
             </div>
           </div>
 
           <aside className='space-y-6'>
-            <section className='rounded-3xl border border-white/10 bg-white/[0.04] p-6'>
-              <h2 className='text-2xl font-black'>设备信息</h2>
-              <dl className='mt-5 space-y-4 text-lg'>
+            <section className='rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-6 shadow-ui-soft'>
+              <h2 className='text-xl font-semibold text-[rgb(var(--ui-text))] sm:text-2xl'>
+                设备信息
+              </h2>
+              <dl className='mt-5 space-y-4 text-base sm:text-lg'>
                 <div>
-                  <dt className='text-[#90a49d]'>屏幕</dt>
-                  <dd className='break-words font-bold'>
+                  <dt className='text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                    屏幕
+                  </dt>
+                  <dd className='break-words font-semibold text-[rgb(var(--ui-text))]'>
                     {environment?.screen || '检测中'}
                   </dd>
                 </div>
                 <div>
-                  <dt className='text-[#90a49d]'>视口</dt>
-                  <dd className='font-bold'>
+                  <dt className='text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                    视口
+                  </dt>
+                  <dd className='font-semibold text-[rgb(var(--ui-text))]'>
                     {environment?.viewport || '检测中'}
                   </dd>
                 </div>
                 <div>
-                  <dt className='text-[#90a49d]'>内存提示</dt>
-                  <dd className='font-bold'>
+                  <dt className='text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                    内存提示
+                  </dt>
+                  <dd className='font-semibold text-[rgb(var(--ui-text))]'>
                     {environment?.deviceMemory || '检测中'}
                   </dd>
                 </div>
                 <div>
-                  <dt className='text-[#90a49d]'>User-Agent</dt>
-                  <dd className='mt-1 break-all text-base leading-relaxed'>
+                  <dt className='text-sm text-[rgb(var(--ui-text-muted))] sm:text-base'>
+                    User-Agent
+                  </dt>
+                  <dd className='mt-1 break-all text-sm leading-relaxed text-[rgb(var(--ui-text))] sm:text-base'>
                     {environment?.userAgent || '检测中'}
                   </dd>
                 </div>
               </dl>
             </section>
 
-            <section className='rounded-3xl border border-white/10 bg-black/30 p-6'>
+            <section className='rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-6 shadow-ui-soft'>
               <div className='flex items-center justify-between gap-4'>
-                <h2 className='text-2xl font-black'>运行日志</h2>
+                <h2 className='text-xl font-semibold text-[rgb(var(--ui-text))] sm:text-2xl'>
+                  运行日志
+                </h2>
                 <button
-                  className='min-h-12 rounded-lg border border-white/20 px-4 font-bold outline-none focus:ring-4 focus:ring-[#d5ff5f]'
+                  className='min-h-11 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-4 text-sm font-semibold text-[rgb(var(--ui-text))] outline-none transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] focus:ring-2 focus:ring-[rgb(var(--ui-focus))]'
                   type='button'
                   onClick={() => void copyReport()}
                 >
                   复制结果
                 </button>
               </div>
-              <ol className='mt-5 space-y-3 font-mono text-sm leading-relaxed text-[#c7d5d0]'>
+              <ol className='mt-5 space-y-3 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] p-4 font-mono text-sm leading-relaxed text-[rgb(var(--ui-text-muted))]'>
                 {logs.length ? (
                   logs.map((log, index) => (
                     <li key={`${log}-${index}`} className='break-all'>

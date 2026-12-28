@@ -69,7 +69,7 @@ export function AiUsageSection() {
       {error && (
         <div
           role='alert'
-          className='rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
+          className='rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
         >
           {error}
         </div>
@@ -133,7 +133,7 @@ export function AiUsageSection() {
                 今日用量排行
               </h3>
               <div
-                className='inline-flex gap-1 rounded-ui-sm bg-[rgb(var(--ui-surface))] p-1'
+                className='inline-flex gap-1 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-1'
                 role='group'
                 aria-label='排行维度'
               >

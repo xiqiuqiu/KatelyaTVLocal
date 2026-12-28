@@ -21,13 +21,13 @@ export default function PlayerHeader({
           {title}
         </h1>
         {items.length > 0 ? (
-          <div className='mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))]'>
+          <div className='ui-player-header-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[rgb(var(--ui-text-muted))]'>
             {items.map((item) => (
               <span key={item}>{item}</span>
             ))}
           </div>
         ) : subtitle ? (
-          <p className='mt-2 text-sm text-[rgb(var(--ui-text-muted))]'>
+          <p className='ui-player-header-meta mt-2 text-sm text-[rgb(var(--ui-text-muted))]'>
             {subtitle}
           </p>
         ) : null}

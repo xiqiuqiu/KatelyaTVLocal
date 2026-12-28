@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/exhaustive-deps, @typescript-eslint/no-explicit-any */
 'use client';
 
-import { ChevronUp, Search, X } from 'lucide-react';
+import { ChevronUp, Search, Sparkles, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   type Dispatch,
@@ -150,22 +150,33 @@ function SearchModeBar({ session }: { session: SearchPageSession }) {
             data-tv-focus-key={`search-mode:${mode}`}
             aria-pressed={session.searchMode === mode}
             onClick={() => session.switchSearchMode(mode)}
-            className='ui-mode-tab'
+            className='ui-mode-tab inline-flex items-center gap-1.5'
           >
+            {mode === 'ai' ? (
+              <Sparkles
+                aria-hidden='true'
+                className='h-3.5 w-3.5'
+                strokeWidth={2}
+              />
+            ) : (
+              <Search
+                aria-hidden='true'
+                className='h-3.5 w-3.5'
+                strokeWidth={2}
+              />
+            )}
             {mode === 'ai' ? 'AI 找片' : '普通搜索'}
           </button>
         ))}
       </div>
 
       {session.tvMode && session.searchMode === 'normal' ? (
-        <div className='mb-6'>
-          <TvSearchForm
-            initialQuery={session.searchQuery}
-            value={session.tvDraft}
-            onQueryChange={session.setTvDraft}
-            onSearch={session.submitTvSearch}
-          />
-        </div>
+        <TvSearchForm
+          initialQuery={session.searchQuery}
+          value={session.tvDraft}
+          onQueryChange={session.setTvDraft}
+          onSearch={session.submitTvSearch}
+        />
       ) : null}
     </>
   );
@@ -186,7 +197,7 @@ function SearchFilterBarSkeleton() {
         {Array.from({ length: 4 }).map((_, index) => (
           <SkeletonBlock
             key={`search-filter-skeleton-${index}`}
-            className='h-9 w-16 rounded-full'
+            className='h-9 w-16 rounded-ui-sm'
           />
         ))}
       </div>
@@ -210,7 +221,7 @@ function SearchLoadingSection({ session }: { session: SearchPageSession }) {
 
 function SearchErrorSection({ session }: { session: SearchPageSession }) {
   return (
-    <Surface className='space-y-4 p-6' variant='plain'>
+    <Surface className='space-y-4 p-6' variant='raised'>
       <p role='alert'>{session.searchError}</p>
       <button
         type='button'
@@ -258,7 +269,7 @@ function SearchResultCards({ session }: { session: SearchPageSession }) {
 
   if (session.filteredSearchResults.length === 0) {
     return (
-      <Surface className='ui-empty-state space-y-3' variant='plain'>
+      <Surface className='ui-empty-state space-y-3' variant='raised'>
         <p>该分类下暂无结果</p>
         {session.resultCategory !== 'all' ? (
           <button
@@ -370,7 +381,7 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
   return (
     <section ref={session.resultSectionRef} className='space-y-4'>
       {showGuide ? (
-        <Surface className='ui-ai-search-guide p-4 sm:p-5' variant='plain'>
+        <Surface className='ui-ai-search-guide p-4 sm:p-5' variant='raised'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
             <div>
               <p className='text-sm font-semibold text-[rgb(var(--ui-text))]'>
@@ -478,7 +489,7 @@ function SearchResultSection({ session }: { session: SearchPageSession }) {
           <SearchResultCards session={session} />
         </>
       ) : !session.isStreamingMore ? (
-        <Surface className='ui-empty-state space-y-3' variant='plain'>
+        <Surface className='ui-empty-state space-y-3' variant='raised'>
           <p>未找到相关结果</p>
           <button
             type='button'
@@ -518,12 +529,12 @@ function SearchHistorySection({ session }: { session: SearchPageSession }) {
         }
         title={pageSectionLabels.searchHistory}
       />
-      <Surface className='p-4 sm:p-5' variant='plain'>
+      <Surface className='p-4 sm:p-5' variant='raised'>
         <div className='flex flex-wrap gap-2'>
           {visibleHistory.map((item) => (
             <div
               key={item}
-              className='group flex items-center gap-1 rounded-ui-sm bg-[rgb(var(--ui-surface-strong))]'
+              className='group inline-flex items-center overflow-hidden rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] transition-colors hover:border-[rgb(var(--ui-accent)/0.42)]'
             >
               <button
                 onClick={() => {
@@ -532,24 +543,30 @@ function SearchHistorySection({ session }: { session: SearchPageSession }) {
                     session.tvMode ? buildTvModeHref(href, true) : href
                   );
                 }}
-                className='ui-secondary-button'
+                className={
+                  session.tvMode
+                    ? 'inline-flex min-h-12 items-center px-4 py-2 text-lg font-medium text-[rgb(var(--ui-text))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--ui-focus))]'
+                    : 'inline-flex min-h-10 items-center px-3 py-1.5 text-sm font-medium text-[rgb(var(--ui-text))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--ui-focus))]'
+                }
                 type='button'
               >
                 {item}
               </button>
               <button
-                aria-label={
-                  session.tvMode ? `删除搜索历史 ${item}` : '删除搜索历史'
-                }
+                aria-label={`删除搜索历史 ${item}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
                   deleteSearchHistory(item); // 事件监听会自动更新界面
                 }}
-                className='ui-icon-button'
+                className={
+                  session.tvMode
+                    ? 'inline-flex min-h-12 w-12 items-center justify-center border-l border-[rgb(var(--ui-border)/0.65)] text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-critical)/0.08)] hover:text-[rgb(var(--ui-critical))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--ui-focus))]'
+                    : 'inline-flex min-h-10 w-9 items-center justify-center border-l border-[rgb(var(--ui-border)/0.65)] text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-critical)/0.08)] hover:text-[rgb(var(--ui-critical))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--ui-focus))]'
+                }
                 type='button'
               >
-                <X className='h-3 w-3' />
+                <X aria-hidden='true' className='h-3.5 w-3.5' strokeWidth={2} />
               </button>
             </div>
           ))}
@@ -589,7 +606,11 @@ function SearchResultsSwitch({ session }: { session: SearchPageSession }) {
   } else {
     body = (
       <section aria-label='开始搜索' className='ui-search-start ui-empty-state'>
-        <Search aria-hidden className='h-8 w-8 text-[rgb(var(--ui-accent))]' />
+        <Search
+          aria-hidden='true'
+          className='h-8 w-8 text-[rgb(var(--ui-accent))]'
+          strokeWidth={1.5}
+        />
         <h2>搜索影片</h2>
         <p>输入片名、演员或年份，也可以切换到 AI 找片描述线索。</p>
       </section>
@@ -619,7 +640,11 @@ function SearchBackToTop({ session }: { session: SearchPageSession }) {
       aria-hidden={!session.showBackToTop}
       tabIndex={session.showBackToTop ? 0 : -1}
     >
-      <ChevronUp className='w-6 h-6 transition-transform duration-150 ease ui-hover-scale-sm' />
+      <ChevronUp
+        aria-hidden='true'
+        className='h-6 w-6 transition-transform duration-150 ease ui-hover-scale-sm'
+        strokeWidth={1.75}
+      />
     </button>
   );
 }

@@ -77,7 +77,8 @@ export default function PlayDetailSection({
     <section aria-label='影片详情' className='ui-play-detail'>
       <Surface
         variant='plain'
-        className={`grid items-start gap-4 py-4 sm:gap-6 sm:py-6 ${
+        data-has-poster={posterSrc ? 'true' : undefined}
+        className={`grid items-start gap-4 border border-[rgb(var(--ui-border))] sm:gap-6 ${
           posterSrc
             ? 'grid-cols-[80px_minmax(0,1fr)] sm:grid-cols-[120px_minmax(0,1fr)]'
             : 'grid-cols-1'
@@ -140,7 +141,7 @@ export default function PlayDetailSection({
                 <button
                   type='button'
                   onClick={() => setExpanded((prev) => !prev)}
-                  className='text-sm font-medium text-[rgb(var(--ui-accent))] hover:underline'
+                  className='inline-flex min-h-11 items-center text-sm font-medium text-[rgb(var(--ui-accent))] hover:underline sm:min-h-8'
                 >
                   {expanded ? '收起简介' : '展开简介'}
                 </button>

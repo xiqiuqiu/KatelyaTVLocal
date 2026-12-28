@@ -35,7 +35,7 @@ import ThemeSwitch from '@/components/ui/ThemeSwitch';
 export const runtime = 'edge';
 
 const inputClassName =
-  'w-full rounded-ui-sm min-h-11 border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-3 py-2 text-sm text-[rgb(var(--ui-text))] transition-colors placeholder:text-[rgb(var(--ui-text-muted))] focus:border-[rgb(var(--ui-accent))] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55';
+  'w-full rounded-ui-sm min-h-11 border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-bg))] px-3 py-2 text-sm text-[rgb(var(--ui-text))] transition-colors placeholder:text-[rgb(var(--ui-text-muted))] focus:border-[rgb(var(--ui-accent))] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55';
 
 function getRoleText(role?: string): string {
   switch (role) {
@@ -227,20 +227,26 @@ function SettingsPageContent() {
               观看与偏好
             </h2>
             {!tvMode && (
-              <div className='md:hidden'>
+              <>
                 <SettingsRow
+                  className='ui-settings-mobile-only md:hidden'
                   href='/?tab=favorites'
                   icon={Heart}
                   title='收藏夹'
                 />
-                <SettingsRow href='/history' icon={History} title='播放历史' />
-              </div>
+                <SettingsRow
+                  className='ui-settings-mobile-only md:hidden'
+                  href='/history'
+                  icon={History}
+                  title='播放历史'
+                />
+              </>
             )}
             {playbackPreferences.map((definition) => (
               <SettingsRow
                 key={definition.id}
                 title={definition.label}
-                tooltip={definition.description}
+                description={definition.description}
                 control={
                   <Switch
                     checked={Boolean(preferenceValues[definition.id])}
@@ -292,7 +298,7 @@ function SettingsPageContent() {
                 <div
                   role='region'
                   aria-label='修改密码'
-                  className='my-3 space-y-4 rounded-ui-md bg-[rgb(var(--ui-surface))] p-4'
+                  className='my-3 space-y-4 rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4'
                 >
                   <div className='flex items-center justify-between gap-2'>
                     <h3 className='text-sm font-medium text-[rgb(var(--ui-text))]'>
@@ -355,7 +361,7 @@ function SettingsPageContent() {
                     {passwordError && (
                       <div
                         role='alert'
-                        className='rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] p-3 text-sm text-[rgb(var(--ui-critical))]'
+                        className='rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] p-3 text-sm text-[rgb(var(--ui-critical))]'
                       >
                         {passwordError}
                       </div>

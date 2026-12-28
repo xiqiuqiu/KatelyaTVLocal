@@ -487,16 +487,22 @@ function DiscoverPageClient() {
             </button>
           </div>
         ) : loading && items.length === 0 ? (
-          <PosterGrid className={gridClass}>
-            {Array.from({ length: 12 }).map((_, index) => (
-              <SkeletonPosterCard
-                className='w-full'
-                delayIndex={index}
-                key={`skeleton-${index}`}
-                widths={['76%', '52%']}
-              />
-            ))}
-          </PosterGrid>
+          <div
+            aria-busy='true'
+            aria-label='正在加载筛选结果'
+            className='ui-library-posters min-w-0'
+          >
+            <PosterGrid className={gridClass}>
+              {Array.from({ length: 12 }).map((_, index) => (
+                <SkeletonPosterCard
+                  className='w-full'
+                  delayIndex={index}
+                  key={`skeleton-${index}`}
+                  widths={['76%', '52%']}
+                />
+              ))}
+            </PosterGrid>
+          </div>
         ) : items.length === 0 ? (
           <div className='ui-empty-state'>
             <p>这个组合下没有找到影片。</p>
@@ -513,7 +519,8 @@ function DiscoverPageClient() {
           </div>
         ) : (
           <div
-            className='ui-discovery-grid'
+            aria-busy={loading}
+            className='ui-discovery-grid ui-library-posters min-w-0'
             data-loading={loading || undefined}
             ref={listContainerRef}
           >
@@ -558,16 +565,22 @@ function DiscoverFallback() {
     <PageLayout activePath='/discover'>
       <div className='ui-library-page space-y-6'>
         <PageHeader className='ui-library-header' title='筛选片库' />
-        <PosterGrid className='grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
-          {Array.from({ length: 12 }).map((_, index) => (
-            <SkeletonPosterCard
-              className='w-full'
-              delayIndex={index}
-              key={`discover-fallback-${index}`}
-              widths={['76%', '52%']}
-            />
-          ))}
-        </PosterGrid>
+        <div
+          aria-busy='true'
+          aria-label='正在加载筛选结果'
+          className='ui-library-posters min-w-0'
+        >
+          <PosterGrid className='grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
+            {Array.from({ length: 12 }).map((_, index) => (
+              <SkeletonPosterCard
+                className='w-full'
+                delayIndex={index}
+                key={`discover-fallback-${index}`}
+                widths={['76%', '52%']}
+              />
+            ))}
+          </PosterGrid>
+        </div>
       </div>
     </PageLayout>
   );

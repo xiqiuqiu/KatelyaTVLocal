@@ -26,9 +26,9 @@ const stateActiveClass =
 const stateIdleClass =
   'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]';
 const stateMutedClass =
-  'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))]';
+  'border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong)/0.45)] text-[rgb(var(--ui-text-muted))] opacity-60';
 const currentChipClass =
-  'rounded px-1.5 py-0.5 text-xs font-semibold leading-none text-[rgb(var(--ui-accent))]';
+  'rounded-ui-xs border border-[rgb(var(--ui-accent)/0.35)] bg-[rgb(var(--ui-accent)/0.16)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[rgb(var(--ui-accent))]';
 
 function getStatusClassName(
   effectiveSourceStatus: SourceAvailabilityItem['effectiveStatus'],
@@ -36,15 +36,15 @@ function getStatusClassName(
   sessionFailed = false
 ): string {
   if (missingEpisode || effectiveSourceStatus?.kind === 'unavailable') {
-    return 'rounded bg-[rgb(var(--ui-critical)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-critical))] ring-1 ring-[rgb(var(--ui-critical)/0.38)]';
+    return 'rounded-ui-xs bg-[rgb(var(--ui-critical)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-critical))] ring-1 ring-[rgb(var(--ui-critical)/0.38)]';
   }
 
   if (sessionFailed) {
-    return 'rounded bg-[rgb(var(--ui-accent-warm)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgb(var(--ui-accent-warm)/0.38)]';
+    return 'rounded-ui-xs bg-[rgb(var(--ui-accent-warm)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgb(var(--ui-accent-warm)/0.38)]';
   }
 
   if (effectiveSourceStatus?.kind === 'probing') {
-    return 'rounded bg-[rgb(var(--ui-accent-warm)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgb(var(--ui-accent-warm)/0.38)]';
+    return 'rounded-ui-xs bg-[rgb(var(--ui-accent-warm)/0.16)] px-2 py-0.5 text-xs font-semibold text-[rgb(var(--ui-accent-warm))] ring-1 ring-[rgb(var(--ui-accent-warm)/0.38)]';
   }
 
   if (effectiveSourceStatus?.kind === 'direct') {
@@ -91,7 +91,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
     }
   }, [tvMode, sourceAvailabilityList]);
   return (
-    <div className='mt-1 flex min-h-0 flex-1 flex-col'>
+    <div className='flex min-h-0 flex-1 flex-col'>
       {sourceSearchLoading && hasSources && (
         <p
           role='status'
@@ -111,7 +111,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
       )}
 
       {sourceSearchLoading && !hasSources && (
-        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] py-8'>
+        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-4 py-8'>
           <div className='h-7 w-7 animate-spin rounded-full border-2 border-[rgb(var(--ui-border))] border-b-[rgb(var(--ui-accent))]'></div>
           <span className='ml-3 text-sm text-[rgb(var(--ui-text-muted))]'>
             搜索中...
@@ -120,7 +120,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
       )}
 
       {sourceSearchError && !hasSources && (
-        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.08)] py-8'>
+        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.08)] px-4 py-8'>
           <div className='text-center'>
             <p className='text-sm text-[rgb(var(--ui-critical))]'>
               {sourceSearchError}
@@ -130,7 +130,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
       )}
 
       {!sourceSearchLoading && !sourceSearchError && !hasSources && (
-        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] py-8'>
+        <div className='flex items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-4 py-8'>
           <div className='text-center'>
             <p className='text-sm text-[rgb(var(--ui-text-muted))]'>
               暂无可用线路
@@ -141,7 +141,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
 
       {hasSources && (
         <div className='flex min-h-0 flex-1 flex-col'>
-          <div className='ui-player-source-grid grid flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto pb-3 pr-0.5 sm:grid-cols-2 xl:grid-cols-1'>
+          <div className='ui-player-source-grid grid flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto pb-3 pr-1 sm:grid-cols-2 xl:grid-cols-1'>
             {visibleSources.map((availability) => {
               const { source, sourceKey } = availability;
               const isCurrentSource = availability.isCurrent;
@@ -284,7 +284,7 @@ const EpisodeSelectorSources: React.FC<EpisodeSelectorSourcesProps> = ({
           ) : null}
 
           {videoTitle ? (
-            <div className='flex-shrink-0 border-t border-[rgb(var(--ui-border))] pt-2'>
+            <div className='mt-2 flex-shrink-0 border-t border-[rgb(var(--ui-border))] pt-2'>
               <button
                 onClick={onSearchMismatchClick}
                 className='min-h-11 w-full rounded-ui-sm px-3 py-2 text-center text-xs font-medium text-[rgb(var(--ui-text-muted))] transition-colors hover:bg-[rgb(var(--ui-surface-strong))] hover:text-[rgb(var(--ui-text))]'

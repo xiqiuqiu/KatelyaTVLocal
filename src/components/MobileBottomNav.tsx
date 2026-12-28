@@ -34,7 +34,11 @@ export default function MobileBottomNav({ activePath }: MobileBottomNavProps) {
       <ul className='grid grid-cols-4 px-2'>
         {primaryNavigationItems.map((item) => {
           const Icon = icons[item.key];
-          const active = isNavigationItemActive(currentActive, item.href);
+          const active =
+            isNavigationItemActive(currentActive, item.href) ||
+            (item.key === 'discover' &&
+              (currentActive.startsWith('/douban') ||
+                currentActive.startsWith('/discover')));
           return (
             <li key={item.key}>
               <Link
@@ -43,7 +47,11 @@ export default function MobileBottomNav({ activePath }: MobileBottomNavProps) {
                 aria-current={active ? 'page' : undefined}
                 className={itemClass}
               >
-                <Icon aria-hidden className='h-5 w-5' />
+                <Icon
+                  aria-hidden='true'
+                  className='h-5 w-5'
+                  strokeWidth={active ? 2.2 : 1.75}
+                />
                 <span>{item.label}</span>
               </Link>
             </li>
@@ -56,7 +64,11 @@ export default function MobileBottomNav({ activePath }: MobileBottomNavProps) {
             aria-current={personalActive ? 'page' : undefined}
             className={itemClass}
           >
-            <User aria-hidden className='h-5 w-5' />
+            <User
+              aria-hidden='true'
+              className='h-5 w-5'
+              strokeWidth={personalActive ? 2.2 : 1.75}
+            />
             <span>我的</span>
           </Link>
         </li>

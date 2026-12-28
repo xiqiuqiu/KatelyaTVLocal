@@ -1,10 +1,11 @@
 'use client';
 
-import { Menu, MessageSquareText, Search } from 'lucide-react';
-import Image from 'next/image';
+import { Menu, Search, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
+
+import BrandMark from '@/components/ui/BrandMark';
 
 import { useSite } from './SiteProvider';
 import { ThemeToggle } from './ThemeToggle';
@@ -48,18 +49,11 @@ const TopSearchBar = ({
             aria-label={isSidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
             className='ui-icon-button hidden md:inline-flex'
           >
-            <Menu aria-hidden size={20} />
+            <Menu aria-hidden='true' className='h-5 w-5' strokeWidth={1.75} />
           </button>
           <Link href='/' className='ui-brand'>
             <span className='ui-brand-mark'>
-              <Image
-                src='/logo.png'
-                alt=''
-                width={32}
-                height={32}
-                aria-hidden
-                className='h-8 w-8 shrink-0 object-cover'
-              />
+              <BrandMark className='h-5 w-5' />
             </span>
             <span className='truncate'>{siteName}</span>
           </Link>
@@ -86,7 +80,11 @@ const TopSearchBar = ({
             title='AI 找片'
             className='ui-topbar-ai'
           >
-            <MessageSquareText aria-hidden className='h-4 w-4' />
+            <Sparkles
+              aria-hidden='true'
+              className='h-4 w-4'
+              strokeWidth={1.75}
+            />
             <span className='hidden md:inline'>AI 找片</span>
           </Link>
           <button
@@ -94,7 +92,7 @@ const TopSearchBar = ({
             aria-label='提交搜索'
             className='ui-topbar-submit'
           >
-            <Search aria-hidden size={16} />
+            <Search aria-hidden='true' className='h-4 w-4' strokeWidth={1.75} />
             <span className='hidden sm:inline'>搜索</span>
           </button>
         </form>

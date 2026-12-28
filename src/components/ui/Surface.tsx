@@ -1,11 +1,12 @@
-import type { ElementType, ReactNode } from 'react';
+import type { ComponentPropsWithoutRef, ElementType, ReactNode } from 'react';
+import { twMerge } from 'tailwind-merge';
 
-interface SurfaceProps {
-  as?: ElementType;
+type SurfaceProps<T extends ElementType = 'div'> = {
+  as?: T;
   children: ReactNode;
   className?: string;
   variant?: 'plain' | 'raised' | 'frosted';
-}
+} & Omit<ComponentPropsWithoutRef<T>, 'as' | 'children' | 'className'>;
 
 const variantClassNames: Record<
   NonNullable<SurfaceProps['variant']>,
@@ -16,15 +17,23 @@ const variantClassNames: Record<
   frosted: 'ui-glass-strong',
 };
 
-export default function Surface({
-  as: Component = 'div',
+export default function Surface<T extends ElementType = 'div'>({
+  as,
   children,
   className = '',
   variant = 'raised',
-}: SurfaceProps) {
+  ...rest
+}: SurfaceProps<T>) {
+  const Component = (as || 'div') as ElementType;
+
   return (
     <Component
-      className={`rounded-ui-md ${variantClassNames[variant]} ${className}`.trim()}
+      {...rest}
+      className={twMerge(
+        'rounded-ui-md',
+        variantClassNames[variant],
+        className
+      )}
     >
       {children}
     </Component>

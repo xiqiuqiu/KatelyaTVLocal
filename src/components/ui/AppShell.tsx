@@ -1,15 +1,17 @@
 'use client';
 
 import {
+  Clapperboard,
   Compass,
+  Film,
   Heart,
   History,
   Home,
+  Popcorn,
   Search,
   Settings,
   SlidersHorizontal,
 } from 'lucide-react';
-import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
@@ -18,6 +20,7 @@ import {
   writeTvModePreferenceCookie,
 } from '@/lib/tv-interaction';
 import {
+  type NavigationIcon,
   catalogNavigationItems,
   isNavigationItemActive,
 } from '@/lib/ui/navigation';
@@ -30,6 +33,7 @@ import MobileBottomNav from '@/components/MobileBottomNav';
 import Sidebar from '@/components/Sidebar';
 import { useSite } from '@/components/SiteProvider';
 import TopSearchBar from '@/components/TopSearchBar';
+import BrandMark from '@/components/ui/BrandMark';
 import useTvBrowseNavigation from '@/components/useTvBrowseNavigation';
 
 interface AppShellProps {
@@ -47,6 +51,13 @@ const tvNavigation = [
   { href: '/?tab=favorites', label: '收藏夹', key: 'favorites', icon: Heart },
   { href: '/history', label: '播放历史', key: 'history', icon: History },
 ];
+
+const tvCatalogIconMap: Partial<Record<NavigationIcon, typeof Film>> = {
+  film: Film,
+  tv: Clapperboard,
+  clover: Popcorn,
+  sliders: SlidersHorizontal,
+};
 
 export default function AppShell({
   children,
@@ -178,14 +189,7 @@ export default function AppShell({
               <nav aria-label='电视导航' className='ui-tv-nav'>
                 <span className='ui-brand'>
                   <span className='ui-brand-mark'>
-                    <Image
-                      src='/logo.png'
-                      alt=''
-                      width={32}
-                      height={32}
-                      aria-hidden
-                      className='h-8 w-8 shrink-0 object-cover'
-                    />
+                    <BrandMark className='h-5 w-5' />
                   </span>
                   <span>{siteName}</span>
                 </span>
@@ -206,7 +210,11 @@ export default function AppShell({
                     data-active={isNavigationItemActive(activePath, href)}
                     className='ui-nav-item'
                   >
-                    <Icon aria-hidden className='h-6 w-6' />
+                    <Icon
+                      aria-hidden='true'
+                      className='h-6 w-6'
+                      strokeWidth={1.75}
+                    />
                     {label}
                   </Link>
                 ))}
@@ -217,7 +225,11 @@ export default function AppShell({
                   data-active={tvSettingsActive}
                   aria-current={tvSettingsActive ? 'page' : undefined}
                 >
-                  <Settings aria-hidden className='h-6 w-6' />
+                  <Settings
+                    aria-hidden='true'
+                    className='h-6 w-6'
+                    strokeWidth={1.75}
+                  />
                   设置
                 </Link>
               </nav>
@@ -225,21 +237,34 @@ export default function AppShell({
             {/* 电视模式保留顶部分类导航：10-foot 界面焦点路径依赖它 */}
             {tvMode && activePath.startsWith('/douban') && (
               <nav aria-label='影片分类' className='mb-6 flex flex-wrap gap-2'>
-                {catalogNavigationItems.map((item) => (
-                  <Link
-                    key={item.key}
-                    href={buildTvModeHref(item.href, tvMode)}
-                    data-active={isNavigationItemActive(activePath, item.href)}
-                    aria-current={
-                      isNavigationItemActive(activePath, item.href)
-                        ? 'page'
-                        : undefined
-                    }
-                    className='ui-nav-item'
-                  >
-                    {item.label}
-                  </Link>
-                ))}
+                {catalogNavigationItems.map((item) => {
+                  const CatalogIcon = tvCatalogIconMap[item.icon];
+                  return (
+                    <Link
+                      key={item.key}
+                      href={buildTvModeHref(item.href, tvMode)}
+                      data-active={isNavigationItemActive(
+                        activePath,
+                        item.href
+                      )}
+                      aria-current={
+                        isNavigationItemActive(activePath, item.href)
+                          ? 'page'
+                          : undefined
+                      }
+                      className='ui-nav-item'
+                    >
+                      {CatalogIcon ? (
+                        <CatalogIcon
+                          aria-hidden='true'
+                          className='h-6 w-6'
+                          strokeWidth={1.75}
+                        />
+                      ) : null}
+                      {item.label}
+                    </Link>
+                  );
+                })}
               </nav>
             )}
             {children}

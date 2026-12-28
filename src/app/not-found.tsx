@@ -15,9 +15,14 @@ export default function NotFound() {
         <p className='mb-8 text-sm leading-6 text-[rgb(var(--ui-text-muted))]'>
           你访问的地址不存在，或者已经被移动。
         </p>
-        <Link href='/' className='ui-primary-button'>
-          返回首页
-        </Link>
+        <div className='flex flex-wrap items-center justify-center gap-3'>
+          <Link href='/' className='ui-primary-button'>
+            返回首页
+          </Link>
+          <Link href='/search' className='ui-secondary-button'>
+            去搜索
+          </Link>
+        </div>
       </div>
     </main>
   );

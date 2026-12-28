@@ -90,7 +90,11 @@ const DraggableRow = ({
               {...listeners}
               tabIndex={-1}
             >
-              <GripVertical size={16} />
+              <GripVertical
+                aria-hidden='true'
+                className='h-4 w-4'
+                strokeWidth={1.75}
+              />
             </button>
             <button
               type='button'
@@ -99,7 +103,11 @@ const DraggableRow = ({
               onClick={() => onMove(index, index - 1)}
               className='ui-admin-sort-button'
             >
-              <ChevronUp size={16} />
+              <ChevronUp
+                aria-hidden='true'
+                className='h-4 w-4'
+                strokeWidth={1.75}
+              />
             </button>
             <button
               type='button'
@@ -108,7 +116,11 @@ const DraggableRow = ({
               onClick={() => onMove(index, index + 1)}
               className='ui-admin-sort-button'
             >
-              <ChevronDown size={16} />
+              <ChevronDown
+                aria-hidden='true'
+                className='h-4 w-4'
+                strokeWidth={1.75}
+              />
             </button>
           </div>
         </td>
@@ -742,7 +754,7 @@ export function VideoSourceSection({
       )}
 
       {showAddForm && (
-        <div className='space-y-4 rounded-ui-sm bg-[rgb(var(--ui-surface))] p-4'>
+        <div className='space-y-4 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4'>
           <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
             <div>
               <label

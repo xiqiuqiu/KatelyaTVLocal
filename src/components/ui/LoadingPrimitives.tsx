@@ -98,7 +98,7 @@ export function SkeletonPosterCard({
     <div className={className} style={styleInfo}>
       <SkeletonBlock className={`w-full ${aspectRatio} rounded-ui-md`} />
       <SkeletonText
-        className='mt-3 px-1'
+        className='mt-3 px-0'
         lineClassName={lineClassName}
         lines={lines}
         widths={widths}
