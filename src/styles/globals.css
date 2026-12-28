@@ -16,10 +16,6 @@
 }
 
 @layer base {
-  .cursor-newtab {
-    cursor: url('/images/new-tab.png') 10 10, pointer;
-  }
-
   /* 移动端默认 body 为 text-sm；输入框至少 16px，避免 iOS 聚焦缩放 */
   input:not([type='button']):not([type='submit']):not([type='reset']):not(
       [type='checkbox']
@@ -58,28 +54,9 @@
 
   body,
   .p {
-    @apply font-primary text-sm md:text-base;
+    @apply font-primary text-sm leading-[1.6] md:text-base md:leading-[1.6];
   }
   /* #endregion  /**======== Typography =========== */
-
-  .layout {
-    /* 1100px */
-    max-width: 68.75rem;
-    @apply mx-auto w-11/12;
-  }
-
-  .bg-dark a.custom-link {
-    border-color: rgb(var(--ui-border));
-  }
-
-  .bg-dark a.custom-link:hover {
-    border-color: transparent;
-  }
-
-  /* Class to adjust with sticky footer */
-  .min-h-main {
-    @apply min-h-[calc(100dvh-56px)];
-  }
 }
 
 @layer utilities {
@@ -87,27 +64,13 @@
     scroll-behavior: auto;
   }
 
-  .animated-underline {
-    background-image: linear-gradient(transparent, transparent),
-      linear-gradient(
-        to right,
-        var(--color-primary-400),
-        var(--color-primary-500)
-      );
-    background-size: 100% 2px, 0 2px;
-    background-position: 100% 100%, 0 100%;
-    background-repeat: no-repeat;
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .animated-underline {
-      transition: 0.3s ease;
-      transition-property: background-size, color, background-color,
-        border-color;
-    }
-  }
-  .animated-underline:hover,
-  .animated-underline:focus-visible {
-    background-size: 0 2px, 100% 2px;
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
   }
 
   [data-tv-mode='true']

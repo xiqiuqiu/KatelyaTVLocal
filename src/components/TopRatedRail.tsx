@@ -50,7 +50,9 @@ export default function TopRatedRail({
         {items.map((entry) => (
           <div
             className={
-              tvMode ? 'w-full' : 'w-[46vw] max-w-40 shrink-0 sm:w-36 xl:w-40'
+              tvMode
+                ? 'w-full'
+                : 'w-[calc(46vw+30px)] max-w-[190px] shrink-0 sm:w-[174px] xl:w-[190px]'
             }
             key={getTopRatedKey(entry)}
           >

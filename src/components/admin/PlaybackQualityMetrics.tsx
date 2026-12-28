@@ -6,6 +6,8 @@ import type {
 } from '@/lib/playback-quality.server';
 import { SOURCE_RANKING_EXPERIMENT_POLICIES } from '@/lib/source-ranking/experiment';
 
+import { AdminTableShell } from './admin-shared';
+
 type Summary = NonNullable<Awaited<ReturnType<typeof readPlaybackDashboard>>>;
 type ExperimentRow = NonNullable<
   Awaited<ReturnType<typeof readSourceRankingExperiment>>
@@ -130,54 +132,50 @@ function SourceRankingComparison({
   if (rows.length === 0) return <p role='status'>暂无线路排名对比样本</p>;
 
   return (
-    <div
-      className={`ui-admin-table-region overflow-x-auto transition-opacity ${
-        loading ? 'opacity-60' : ''
-      }`}
-      role='region'
-      aria-label='线路排名对比'
-      tabIndex={0}
+    <AdminTableShell
+      label='线路排名对比'
+      className={`transition-opacity ${loading ? 'opacity-60' : ''}`}
     >
       <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-left text-sm'>
         <thead>
           <tr>
             <th
-              className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'
+              className='px-3 py-2.5 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'
               scope='col'
               title='按账号固定分组，仅统计有多条候选线路的首次自动选线'
             >
               组别
             </th>
             <th
-              className='p-2 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
+              className='px-3 py-2.5 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
               scope='col'
               title='参与统计的账号数与自动选线起播次数'
             >
               账号 / 起播
             </th>
             <th
-              className='p-2 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
+              className='px-3 py-2.5 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
               scope='col'
               title='首条线路成功率按已判定结果计算'
             >
               首条线路成功率
             </th>
             <th
-              className='p-2 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
+              className='px-3 py-2.5 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
               scope='col'
               title='仅统计同一轮已确认首帧的前台点击样本'
             >
               点击到首帧 P95
             </th>
             <th
-              className='p-2 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
+              className='px-3 py-2.5 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
               scope='col'
               title='前台连续播放满 5 分钟占可判定观看的比例'
             >
               无中断播放率
             </th>
             <th
-              className='p-2 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
+              className='px-3 py-2.5 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'
               scope='col'
               title='播放异常后自动恢复成功的比例'
             >
@@ -185,7 +183,7 @@ function SourceRankingComparison({
             </th>
           </tr>
         </thead>
-        <tbody className='divide-y divide-[rgb(var(--ui-border))]'>
+        <tbody className='divide-y divide-[rgb(var(--ui-border)/0.65)]'>
           {[
             {
               name: '对照组（默认排序）',
@@ -201,32 +199,36 @@ function SourceRankingComparison({
             const row = rows.find((item) => item.policyVersion === policy);
             return (
               <tr key={policy}>
-                <th className='p-2 font-medium' scope='row' title={tooltip}>
+                <th
+                  className='px-3 py-3 font-medium'
+                  scope='row'
+                  title={tooltip}
+                >
                   {name}
                 </th>
-                <td className='p-2 text-right tabular-nums'>
+                <td className='px-3 py-3 text-right tabular-nums'>
                   {row?.accounts ?? 0} / {row?.starts ?? 0}
                 </td>
-                <td className='p-2 text-right tabular-nums'>
+                <td className='px-3 py-3 text-right tabular-nums'>
                   {formatSampleRate(
                     row?.firstSourceSuccesses ?? 0,
                     row?.decidedStarts ?? 0
                   )}
                 </td>
-                <td className='p-2 text-right tabular-nums'>
+                <td className='px-3 py-3 text-right tabular-nums'>
                   {row && row.clickP95Ms !== null
                     ? `${(row.clickP95Ms / 1000).toFixed(2)} 秒（${
                         row.clickSamples
                       }）`
                     : '暂无样本'}
                 </td>
-                <td className='p-2 text-right tabular-nums'>
+                <td className='px-3 py-3 text-right tabular-nums'>
                   {formatSampleRate(
                     row?.uninterruptedVisits ?? 0,
                     row?.observedVisits ?? 0
                   )}
                 </td>
-                <td className='p-2 text-right tabular-nums'>
+                <td className='px-3 py-3 text-right tabular-nums'>
                   {formatSampleRate(
                     row?.recovered ?? 0,
                     (row?.recovered ?? 0) + (row?.failed ?? 0)
@@ -237,7 +239,7 @@ function SourceRankingComparison({
           })}
         </tbody>
       </table>
-    </div>
+    </AdminTableShell>
   );
 }
 
@@ -252,6 +254,7 @@ export default function PlaybackQualityMetrics() {
   const [showAllVisits, setShowAllVisits] = useState(false);
   const { qoe, banner, playback } = stats ?? {};
   const [message, setMessage] = useState('正在读取统计…');
+  const [messageIsError, setMessageIsError] = useState(false);
 
   const updateDays = (nextDays: string) => {
     setDays(nextDays);
@@ -277,6 +280,7 @@ export default function PlaybackQualityMetrics() {
     const controller = new AbortController();
     async function load() {
       setLoading(true);
+      setMessageIsError(false);
       setMessage((prev) => (prev ? '正在读取统计…' : ''));
       try {
         const response = await fetch(
@@ -290,9 +294,11 @@ export default function PlaybackQualityMetrics() {
           throw new Error('播放质量统计暂不可用');
         setStats(payload);
         setMessage('');
+        setMessageIsError(false);
       } catch (err) {
         if (!controller.signal.aborted) {
           setStats(null);
+          setMessageIsError(true);
           setMessage(
             err instanceof Error ? err.message : '读取播放质量统计失败'
           );
@@ -316,8 +322,8 @@ export default function PlaybackQualityMetrics() {
   return (
     <section aria-label='播放质量统计' className='space-y-3'>
       <div className='flex flex-wrap items-center gap-3 text-sm'>
-        <label>
-          会话分组{' '}
+        <label className='inline-flex items-center gap-2'>
+          <span>会话分组</span>
           <select
             className='ui-secondary-button ui-admin-compact'
             value={cohort}
@@ -327,8 +333,8 @@ export default function PlaybackQualityMetrics() {
             <option value='test'>测试会话</option>
           </select>
         </label>
-        <label>
-          统计周期{' '}
+        <label className='inline-flex items-center gap-2'>
+          <span>统计周期</span>
           <select
             className='ui-secondary-button ui-admin-compact'
             value={days}
@@ -348,7 +354,19 @@ export default function PlaybackQualityMetrics() {
           {loading && stats ? '刷新中…' : '刷新统计'}
         </button>
       </div>
-      {message && <p role='status'>{message}</p>}
+      {message &&
+        (messageIsError ? (
+          <div
+            role='alert'
+            className='rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
+          >
+            {message}
+          </div>
+        ) : (
+          <p role='status' className='text-sm text-[rgb(var(--ui-text-muted))]'>
+            {message}
+          </p>
+        ))}
       {qoe && (
         <div
           className={`grid gap-3 transition-opacity sm:grid-cols-2 lg:grid-cols-4 ${
@@ -390,7 +408,7 @@ export default function PlaybackQualityMetrics() {
             <div
               key={name}
               title={tooltip}
-              className='rounded-lg border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4'
+              className='rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4'
             >
               <h4 className='text-sm font-medium'>{name}</h4>
               <p className='my-2 text-2xl font-semibold tabular-nums'>
@@ -445,43 +463,38 @@ export default function PlaybackQualityMetrics() {
             </p>
           ) : (
             <>
-              <div
-                className='ui-admin-table-region overflow-x-auto'
-                role='region'
-                aria-label='最近播放记录'
-                tabIndex={0}
-              >
+              <AdminTableShell label='最近播放记录'>
                 <table className='min-w-full divide-y divide-[rgb(var(--ui-border))] text-left text-sm'>
                   <thead>
                     <tr>
-                      <th className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                      <th className='px-3 py-2.5 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                         开始时间（台北）
                       </th>
-                      <th className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                      <th className='px-3 py-2.5 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                         用户
                       </th>
-                      <th className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                      <th className='px-3 py-2.5 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                         影片与集数
                       </th>
-                      <th className='p-2 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                      <th className='px-3 py-2.5 text-left text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                         起播结果
                       </th>
-                      <th className='p-2 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
+                      <th className='px-3 py-2.5 text-right text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
                         成功线路
                       </th>
                     </tr>
                   </thead>
-                  <tbody className='divide-y divide-[rgb(var(--ui-border))]'>
+                  <tbody className='divide-y divide-[rgb(var(--ui-border)/0.65)]'>
                     {visibleVisits.map((visit, index) => (
                       <tr key={index}>
-                        <td className='whitespace-nowrap p-2 tabular-nums'>
+                        <td className='whitespace-nowrap px-3 py-3 tabular-nums'>
                           {new Date(visit.startedAt).toLocaleString('zh-CN', {
                             timeZone: 'Asia/Taipei',
                             hour12: false,
                           })}
                         </td>
-                        <td className='p-2'>{visit.owner}</td>
-                        <td className='p-2'>
+                        <td className='px-3 py-3'>{visit.owner}</td>
+                        <td className='px-3 py-3'>
                           {visit.contentKey?.replace(
                             /::(unknown|\d{4})$/,
                             (_, year) =>
@@ -489,17 +502,17 @@ export default function PlaybackQualityMetrics() {
                           ) || '未知影片'}{' '}
                           第 {visit.episodeIndex + 1} 集
                         </td>
-                        <td className='p-2'>
+                        <td className='px-3 py-3'>
                           {startupLabels[visit.startupStatus]}
                         </td>
-                        <td className='p-2 text-right tabular-nums'>
+                        <td className='px-3 py-3 text-right tabular-nums'>
                           {visit.sourceKey || '—'}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </AdminTableShell>
               {playback.visits.length > DEFAULT_VISIBLE_VISITS && (
                 <div>
                   <button

@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertCircle, Loader2, Search } from 'lucide-react';
+import { AlertCircle, Loader2, Sparkles } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 
@@ -883,7 +883,7 @@ function AiFindTvForm({ session }: { session: AiFindPanelSession }) {
 
 function AiFindDesktopForm({ session }: { session: AiFindPanelSession }) {
   return (
-    <Surface className='ui-ai-find-form p-4 sm:p-6' variant='plain'>
+    <Surface className='ui-ai-find-form p-4 sm:p-6' variant='raised'>
       <form
         className='space-y-4'
         onSubmit={(event) => {
@@ -911,9 +911,17 @@ function AiFindDesktopForm({ session }: { session: AiFindPanelSession }) {
             type='submit'
           >
             {session.loading ? (
-              <Loader2 className='h-4 w-4 animate-spin' />
+              <Loader2
+                aria-hidden='true'
+                className='h-4 w-4 animate-spin'
+                strokeWidth={1.75}
+              />
             ) : (
-              <Search aria-hidden className='h-4 w-4' />
+              <Sparkles
+                aria-hidden='true'
+                className='h-4 w-4'
+                strokeWidth={1.75}
+              />
             )}
             {session.loading ? '查找中' : '开始找片'}
           </button>
@@ -931,12 +939,16 @@ function AiFindDesktopForm({ session }: { session: AiFindPanelSession }) {
 
         {session.error ? (
           <div
-            className='flex items-center gap-2 rounded-xl border border-[rgb(var(--ui-critical)/0.22)] bg-[rgb(var(--ui-critical)/0.08)] px-3 py-2 text-sm text-[rgb(var(--ui-critical))]'
+            className='flex items-center gap-2 rounded-ui-md border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.08)] px-3 py-2 text-sm text-[rgb(var(--ui-critical))]'
             id='ai-find-error'
             role='alert'
           >
-            <AlertCircle className='h-4 w-4' />
-            <span>{session.error}</span>
+            <AlertCircle
+              aria-hidden='true'
+              className='h-4 w-4 shrink-0'
+              strokeWidth={1.75}
+            />
+            <span>{aiFindErrorText(session.error)}</span>
           </div>
         ) : null}
       </form>
@@ -949,7 +961,7 @@ function AiFindPanelLayout({ session }: { session: AiFindPanelSession }) {
   return (
     <section
       ref={session.panelRef}
-      className={session.tvMode ? 'space-y-8' : 'space-y-7'}
+      className={session.tvMode ? 'space-y-8' : 'space-y-6'}
     >
       {session.tvMode ? (
         <AiFindTvForm session={session} />

@@ -170,41 +170,40 @@ export function IntroOutroSkipPopover({
   };
 
   const stepperButtonClass =
-    'inline-flex min-h-8 items-center justify-center rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] px-2.5 text-xs font-medium text-[rgb(var(--ui-text))] transition hover:border-[rgb(var(--ui-text-muted)/0.45)] disabled:cursor-not-allowed disabled:opacity-45';
+    'inline-flex min-h-11 items-center justify-center rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-2.5 text-xs font-medium text-[rgb(var(--ui-text))] transition hover:border-[rgb(var(--ui-text-muted)/0.45)] disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-9';
   const captureButtonClass =
-    'inline-flex min-h-8 items-center justify-center rounded-ui-sm border border-[rgb(var(--ui-accent)/0.4)] bg-[rgb(var(--ui-accent)/0.12)] px-2.5 text-xs font-medium text-[rgb(var(--ui-text))] transition hover:bg-[rgb(var(--ui-accent)/0.2)] disabled:cursor-not-allowed disabled:opacity-45';
+    'inline-flex min-h-11 items-center justify-center rounded-ui-sm border border-[rgb(var(--ui-accent)/0.4)] bg-[rgb(var(--ui-accent)/0.12)] px-2.5 text-xs font-medium text-[rgb(var(--ui-text))] transition hover:bg-[rgb(var(--ui-accent)/0.2)] disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-9';
 
   return (
-    <div ref={containerRef} className='relative inline-flex'>
+    <div ref={containerRef} className='relative inline-flex max-w-full'>
       <button
         ref={triggerRef}
         type='button'
         aria-expanded={open}
         aria-controls={panelId}
+        data-active={activeSummary ? 'true' : undefined}
         onClick={(event) => {
           event.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className={`ui-secondary-button${
-          activeSummary ? ' border-[rgb(var(--ui-accent)/0.45)]' : ''
-        }`}
+        className='ui-secondary-button max-w-full'
       >
         <SkipForward
           aria-hidden='true'
           className={
             activeSummary
-              ? 'h-4 w-4 text-[rgb(var(--ui-accent))]'
-              : 'h-4 w-4 text-[rgb(var(--ui-text-muted))]'
+              ? 'h-4 w-4 shrink-0 text-[rgb(var(--ui-accent))]'
+              : 'h-4 w-4 shrink-0 text-[rgb(var(--ui-text-muted))]'
           }
         />
-        <span>片头片尾</span>
+        <span className='shrink-0'>片头片尾</span>
         {activeSummary ? (
           <>
             <span
               aria-hidden='true'
-              className='h-1.5 w-1.5 rounded-full bg-[rgb(var(--ui-accent))]'
+              className='h-1.5 w-1.5 shrink-0 rounded-full bg-[rgb(var(--ui-accent))]'
             />
-            <span className='text-xs font-normal tabular-nums text-[rgb(var(--ui-text-muted))]'>
+            <span className='min-w-0 truncate text-xs font-normal tabular-nums text-[rgb(var(--ui-text-muted))]'>
               {activeSummary}
             </span>
           </>
@@ -238,7 +237,9 @@ export function IntroOutroSkipPopover({
             <div
               role='group'
               aria-label='片头设置'
-              className='rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-bg)/0.5)] p-2.5'
+              className={`rounded-ui-sm bg-[rgb(var(--ui-surface-strong)/0.6)] p-3 transition-opacity ${
+                enabled ? '' : 'opacity-60'
+              }`.trim()}
             >
               <div className='flex items-center justify-between gap-2'>
                 <span className='text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
@@ -293,7 +294,9 @@ export function IntroOutroSkipPopover({
             <div
               role='group'
               aria-label='片尾设置'
-              className='rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-bg)/0.5)] p-2.5'
+              className={`rounded-ui-sm bg-[rgb(var(--ui-surface-strong)/0.6)] p-3 transition-opacity ${
+                enabled ? '' : 'opacity-60'
+              }`.trim()}
             >
               <div className='flex items-center justify-between gap-2'>
                 <span className='text-xs font-medium text-[rgb(var(--ui-text-muted))]'>
@@ -348,14 +351,14 @@ export function IntroOutroSkipPopover({
           </div>
 
           <div className='mt-3 flex items-center justify-between gap-2 border-t border-[rgb(var(--ui-border))] pt-2.5'>
-            <p className='text-[11px] leading-snug text-[rgb(var(--ui-text-muted))]'>
+            <p className='text-xs leading-snug text-[rgb(var(--ui-text-muted))]'>
               仅对本剧生效 · 到达片尾前自动预加载下一集
             </p>
             {hasConfiguredState ? (
               <button
                 type='button'
                 onClick={onClear}
-                className='shrink-0 text-xs font-medium text-[rgb(var(--ui-critical))] transition hover:underline'
+                className='inline-flex min-h-9 shrink-0 items-center justify-center rounded-ui-xs px-2 text-xs font-medium text-[rgb(var(--ui-critical))] transition hover:underline'
               >
                 全部重置
               </button>

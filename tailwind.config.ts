@@ -28,13 +28,32 @@ const config: Config = {
       },
       fontFamily: {
         primary: ['var(--font-primary)', ...defaultTheme.fontFamily.sans],
+        display: ['var(--font-display)', ...defaultTheme.fontFamily.serif],
+        mono: ['var(--font-mono)', ...defaultTheme.fontFamily.mono],
       },
       borderRadius: {
+        'ui-xs': 'var(--ui-radius-xs)',
         'ui-sm': 'var(--ui-radius-sm)',
         'ui-md': 'var(--ui-radius-md)',
         'ui-lg': 'var(--ui-radius-lg)',
       },
       colors: {
+        ui: {
+          bg: 'rgb(var(--ui-bg) / <alpha-value>)',
+          surface: 'rgb(var(--ui-surface) / <alpha-value>)',
+          surfaceStrong: 'rgb(var(--ui-surface-strong) / <alpha-value>)',
+          border: 'rgb(var(--ui-border) / <alpha-value>)',
+          text: 'rgb(var(--ui-text) / <alpha-value>)',
+          muted: 'rgb(var(--ui-text-muted) / <alpha-value>)',
+          accent: 'rgb(var(--ui-accent) / <alpha-value>)',
+          accentWarm: 'rgb(var(--ui-accent-warm) / <alpha-value>)',
+          cta: 'rgb(var(--ui-cta) / <alpha-value>)',
+          onCta: 'rgb(var(--ui-on-cta) / <alpha-value>)',
+          onAccent: 'rgb(var(--ui-on-accent) / <alpha-value>)',
+          success: 'rgb(var(--ui-success) / <alpha-value>)',
+          critical: 'rgb(var(--ui-critical) / <alpha-value>)',
+          focus: 'rgb(var(--ui-focus) / <alpha-value>)',
+        },
         primary: {
           50: 'rgb(var(--ui-accent) / <alpha-value>)',
           100: 'rgb(var(--ui-accent) / <alpha-value>)',
@@ -62,7 +81,7 @@ const config: Config = {
       transitionDuration: {
         motionFast: '120ms',
         motionBase: '180ms',
-        motionSlow: '240ms',
+        motionSlow: '220ms',
       },
       keyframes: {
         flicker: {

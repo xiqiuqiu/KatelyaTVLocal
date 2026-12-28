@@ -1,17 +1,17 @@
 'use client';
 
 import {
-  Clover,
+  Clapperboard,
   Compass,
   Film,
   Heart,
   History,
   Home,
+  Popcorn,
   Search,
   Settings,
   Shield,
   SlidersHorizontal,
-  Tv,
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
@@ -44,8 +44,8 @@ const iconMap: Record<NavigationIcon, typeof Home> = {
   home: Home,
   search: Search,
   film: Film,
-  tv: Tv,
-  clover: Clover,
+  tv: Clapperboard,
+  clover: Popcorn,
   heart: Heart,
   compass: Compass,
   history: History,
@@ -115,7 +115,7 @@ const Sidebar = ({ onToggle, activePath = '/', collapsed }: SidebarProps) => {
         className={`ui-nav-item ${isCollapsed ? 'justify-center' : ''}`}
       >
         <span className='flex h-5 w-5 items-center justify-center'>
-          <Icon className='h-5 w-5' />
+          <Icon aria-hidden='true' className='h-5 w-5' strokeWidth={1.75} />
         </span>
         <span
           className={`truncate overflow-hidden ${
@@ -140,24 +140,24 @@ const Sidebar = ({ onToggle, activePath = '/', collapsed }: SidebarProps) => {
         className='ui-sidebar hidden md:flex'
       >
         <div className='flex h-full flex-col px-3 pb-4 pt-4'>
-          <nav aria-label='主导航' className='ui-sidebar-nav space-y-0.5'>
+          <nav aria-label='主导航' className='ui-sidebar-nav'>
             {renderNavItem(sidebarNavigationItems[0])}
           </nav>
           <nav
             aria-label='影片分类'
-            className='ui-sidebar-nav ui-sidebar-catalog space-y-0.5'
+            className='ui-sidebar-nav ui-sidebar-catalog'
           >
             {catalogNavigationItems.map(renderNavItem)}
           </nav>
           <nav
             aria-label='个人内容'
-            className='ui-sidebar-nav ui-sidebar-personal space-y-0.5'
+            className='ui-sidebar-nav ui-sidebar-personal'
           >
             {personalNavigationItems.map(renderNavItem)}
           </nav>
           <nav
             aria-label='设置与管理'
-            className='ui-sidebar-nav mt-auto space-y-0.5 border-t border-[rgb(var(--ui-border))] pt-3'
+            className='ui-sidebar-nav mt-auto border-t border-[rgb(var(--ui-border))] pt-3'
           >
             <Link
               href='/settings'
@@ -168,7 +168,11 @@ const Sidebar = ({ onToggle, activePath = '/', collapsed }: SidebarProps) => {
               onClick={() => setActive('/settings')}
               className={`ui-nav-item ${isCollapsed ? 'justify-center' : ''}`}
             >
-              <Settings aria-hidden className='h-5 w-5 shrink-0' />
+              <Settings
+                aria-hidden='true'
+                className='h-5 w-5 shrink-0'
+                strokeWidth={1.75}
+              />
               {!isCollapsed && <span>设置</span>}
             </Link>
             {isAdmin && (
@@ -181,7 +185,11 @@ const Sidebar = ({ onToggle, activePath = '/', collapsed }: SidebarProps) => {
                 onClick={() => setActive('/admin')}
                 className={`ui-nav-item ${isCollapsed ? 'justify-center' : ''}`}
               >
-                <Shield aria-hidden className='h-5 w-5 shrink-0' />
+                <Shield
+                  aria-hidden='true'
+                  className='h-5 w-5 shrink-0'
+                  strokeWidth={1.75}
+                />
                 {!isCollapsed && <span>站点管理</span>}
               </Link>
             )}

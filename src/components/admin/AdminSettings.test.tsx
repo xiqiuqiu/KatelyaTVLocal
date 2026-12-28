@@ -212,37 +212,86 @@ it('switches flat admin tabs with desktop arrow keys and syncs section to URL', 
   );
 });
 
-it('checks the select-all checkbox when all selectable non-config sources are selected', async () => {
+it('supports selecting all sources including built-in config sources, indeterminate state, batch toggle, and guarded batch delete', async () => {
   const mixedConfig: AdminConfig = {
     ...config,
     SourceConfig: [
       {
         key: 'preset',
-        name: '示例源',
+        name: '内置源甲',
         api: 'https://p.example/api',
         from: 'config',
+        disabled: false,
       },
       ...config.SourceConfig,
     ],
   };
-  (global.fetch as jest.Mock).mockResolvedValueOnce({
-    ok: true,
-    json: async () => ({ Config: mixedConfig, Role: mockRole }),
-  });
+  const apiCalls: Array<Record<string, unknown>> = [];
+  (global.fetch as jest.Mock).mockImplementation(
+    async (url: string, options?: RequestInit) => {
+      if (url === '/api/admin/source' && options?.method === 'POST') {
+        apiCalls.push(JSON.parse(String(options.body || '{}')));
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      return {
+        ok: true,
+        json: async () => ({ Config: mixedConfig, Role: mockRole }),
+      };
+    }
+  );
 
   render(<AdminSettings initialSection='videoSource' />);
   fireEvent.click(await screen.findByRole('button', { name: '批量选择' }));
 
   const selectAll = screen.getByRole('checkbox', {
-    name: '选择全部可管理视频源',
-  });
-  expect(selectAll).not.toBeChecked();
+    name: '选择全部视频源',
+  }) as HTMLInputElement;
+  const presetBox = screen.getByRole('checkbox', {
+    name: '选择 内置源甲',
+  }) as HTMLInputElement;
+  const customBoxA = screen.getByRole('checkbox', {
+    name: '选择 来源甲',
+  }) as HTMLInputElement;
+  const customBoxB = screen.getByRole('checkbox', {
+    name: '选择 来源乙',
+  }) as HTMLInputElement;
 
+  expect(selectAll).not.toBeChecked();
+  expect(selectAll.indeterminate).toBe(false);
+  expect(presetBox).not.toBeDisabled();
+
+  // Select only built-in config source: indeterminate header, batch disable enabled, batch delete disabled
+  fireEvent.click(presetBox);
+  expect(presetBox).toBeChecked();
+  expect(selectAll.indeterminate).toBe(true);
+  expect(screen.getByRole('button', { name: '批量禁用' })).not.toBeDisabled();
+  expect(screen.getByRole('button', { name: '批量删除' })).toBeDisabled();
+
+  // Batch disable works on built-in config source
+  fireEvent.click(screen.getByRole('button', { name: '批量禁用' }));
+  await waitFor(() =>
+    expect(apiCalls).toContainEqual({ action: 'disable', key: 'preset' })
+  );
+
+  // Select all checks built-in + custom sources and clears indeterminate
   fireEvent.click(selectAll);
   expect(selectAll).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: '选择 示例源' })).toBeDisabled();
-  expect(screen.getByRole('checkbox', { name: '选择 来源甲' })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: '选择 来源乙' })).toBeChecked();
+  expect(selectAll.indeterminate).toBe(false);
+  expect(presetBox).toBeChecked();
+  expect(customBoxA).toBeChecked();
+  expect(customBoxB).toBeChecked();
+
+  // Batch delete only deletes custom sources while keeping built-in config source
+  fireEvent.click(screen.getByRole('button', { name: /批量删除/ }));
+  expect(
+    screen.getByText(/即将删除 2 个自定义视频源（自动保留 1 个内置配置文件源）/)
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+  await waitFor(() => {
+    expect(apiCalls).toContainEqual({ action: 'delete', key: 'a' });
+    expect(apiCalls).toContainEqual({ action: 'delete', key: 'b' });
+  });
+  expect(apiCalls).not.toContainEqual({ action: 'delete', key: 'preset' });
 });
 
 it('separates cohorts and distinguishes missing samples, zero success and unavailable storage', async () => {

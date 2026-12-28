@@ -1,5 +1,7 @@
 'use client';
 
+import { ArrowLeft } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
 import { resolveTvRemoteClickTarget } from '@/lib/tv-interaction';
@@ -23,8 +25,8 @@ function describeTarget(target: EventTarget | null): string {
 }
 
 const focusClass =
-  'focus:scale-[1.03] focus:border-[#d5ff5f] focus:bg-[#d5ff5f] focus:text-[#07110f] focus:outline-none focus:shadow-[0_0_0_5px_rgba(213,255,95,0.25)]';
-const controlClass = `min-h-16 rounded-2xl border-2 border-white/15 bg-white/[0.06] px-4 text-lg font-semibold transition ${focusClass}`;
+  'focus:scale-[1.03] focus:border-[rgb(var(--ui-cta))] focus:bg-[rgb(var(--ui-cta))] focus:text-[rgb(var(--ui-on-cta))] focus:outline-none focus:ring-4 focus:ring-[rgb(var(--ui-focus)/0.3)]';
+const controlClass = `min-h-16 rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 text-lg font-semibold text-[rgb(var(--ui-text))] transition hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface-strong))] ${focusClass}`;
 
 export default function TvRemoteDebugClient() {
   const firstControlRef = useRef<HTMLButtonElement>(null);
@@ -334,51 +336,68 @@ export default function TvRemoteDebugClient() {
   return (
     <main
       ref={mainRef}
-      className='min-h-dvh overflow-x-hidden bg-[#07110f] px-6 py-6 text-[#f4f1df]'
+      className='min-h-dvh overflow-x-hidden bg-[rgb(var(--ui-bg))] px-5 py-6 text-[rgb(var(--ui-text))] sm:px-6'
     >
       <div className='mx-auto max-w-[1500px]'>
-        <header className='mb-6 flex items-start justify-between gap-6 border-b border-[#d5ff5f]/25 pb-5'>
+        <header className='mb-6 flex flex-wrap items-start justify-between gap-4 border-b border-[rgb(var(--ui-border))] pb-5'>
           <div>
-            <p className='text-base font-semibold tracking-[0.18em] text-[#d5ff5f]'>
+            <p className='text-sm font-semibold tracking-[0.18em] text-[rgb(var(--ui-accent))] sm:text-base'>
               TV INTERACTION · LOCAL DEBUG
             </p>
-            <h1 className='mt-2 text-3xl font-semibold'>电视端交互模拟</h1>
-            <p className='mt-2 text-lg text-[#b8c8c2]'>
+            <h1 className='mt-2 text-3xl font-semibold text-[rgb(var(--ui-text))]'>
+              电视端交互模拟
+            </h1>
+            <p className='mt-2 text-base text-[rgb(var(--ui-text-muted))] sm:text-lg'>
               模拟播放控制、选集、换源、弹层、焦点恢复和浏览器返回。
             </p>
           </div>
-          <div
-            className={`rounded-full border px-4 py-2 text-base font-semibold ${
-              connected
-                ? 'border-emerald-400/50 bg-emerald-400/10 text-emerald-200'
-                : 'border-amber-400/50 bg-amber-400/10 text-amber-100'
-            }`}
-          >
-            {connected ? '日志已连接' : '正在连接'}
+          <div className='flex flex-wrap items-center gap-3'>
+            <Link
+              href='/'
+              className='inline-flex min-h-11 items-center gap-2 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-2 text-sm font-semibold text-[rgb(var(--ui-text))] transition-colors hover:border-[rgb(var(--ui-accent)/0.5)] hover:bg-[rgb(var(--ui-surface-strong))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--ui-focus))]'
+            >
+              <ArrowLeft
+                className='h-4 w-4'
+                strokeWidth={1.75}
+                aria-hidden='true'
+              />
+              <span>返回首页</span>
+            </Link>
+            <div
+              className={`rounded-full border px-4 py-2 text-sm font-semibold sm:text-base ${
+                connected
+                  ? 'border-[rgb(var(--ui-success)/0.45)] bg-[rgb(var(--ui-success)/0.12)] text-[rgb(var(--ui-success))]'
+                  : 'border-[rgb(var(--ui-accent)/0.45)] bg-[rgb(var(--ui-accent)/0.12)] text-[rgb(var(--ui-accent))]'
+              }`}
+            >
+              {connected ? '日志已连接' : '正在连接'}
+            </div>
           </div>
         </header>
 
         <div className='grid gap-6 xl:grid-cols-[1.45fr_1fr]'>
           <section className='space-y-5'>
-            <div className='overflow-hidden rounded-3xl border border-white/15 bg-black shadow-2xl'>
-              <div className='relative flex aspect-video min-h-64 items-center justify-center bg-[radial-gradient(circle_at_center,#183a31_0%,#07110f_65%)]'>
+            <div className='overflow-hidden rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] shadow-ui-strong'>
+              <div className='relative flex aspect-video min-h-64 items-center justify-center bg-[radial-gradient(circle_at_center,rgb(var(--ui-accent)/0.16)_0%,rgb(var(--ui-surface-strong))_68%)]'>
                 <div className='text-center'>
-                  <p className='text-lg text-[#b8c8c2]'>
+                  <p className='text-base text-[rgb(var(--ui-text-muted))] sm:text-lg'>
                     正在播放 · 第 {episode} 集
                   </p>
-                  <p className='mt-3 text-4xl font-semibold'>
+                  <p className='mt-3 text-3xl font-semibold text-[rgb(var(--ui-text))] sm:text-4xl'>
                     {playing ? '播放中' : '已暂停'}
                   </p>
-                  <p className='mt-3 text-lg text-[#d5ff5f]'>{source}</p>
+                  <p className='mt-3 text-base font-medium text-[rgb(var(--ui-accent))] sm:text-lg'>
+                    {source}
+                  </p>
                 </div>
                 <div className='absolute inset-x-6 bottom-5'>
-                  <div className='h-2 overflow-hidden rounded-full bg-white/15'>
+                  <div className='h-2 overflow-hidden rounded-full bg-[rgb(var(--ui-border))]'>
                     <div
-                      className='h-full bg-[#d5ff5f]'
+                      className='h-full bg-[rgb(var(--ui-accent))]'
                       style={{ width: `${progress}%` }}
                     />
                   </div>
-                  <div className='mt-2 flex justify-between text-sm text-white/60'>
+                  <div className='mt-2 flex justify-between text-sm text-[rgb(var(--ui-text-muted))]'>
                     <span>{Math.round((progress / 100) * 48)}:00</span>
                     <span>48:00</span>
                   </div>
@@ -386,7 +405,7 @@ export default function TvRemoteDebugClient() {
               </div>
             </div>
 
-            <div className='grid grid-cols-4 gap-3'>
+            <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
               <button
                 ref={firstControlRef}
                 type='button'
@@ -466,7 +485,7 @@ export default function TvRemoteDebugClient() {
               </button>
             </div>
 
-            <div className='grid grid-cols-3 gap-3'>
+            <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
               {['返回首页', '搜索影片', '播放历史'].map((label) => (
                 <button
                   key={label}
@@ -480,33 +499,37 @@ export default function TvRemoteDebugClient() {
               ))}
             </div>
 
-            <div className='rounded-2xl border border-[#d5ff5f]/25 bg-[#d5ff5f]/10 px-5 py-4 text-lg text-[#eaffaa]'>
+            <div className='rounded-ui-md border border-[rgb(var(--ui-accent)/0.35)] bg-[rgb(var(--ui-accent)/0.1)] px-5 py-4 text-base font-medium text-[rgb(var(--ui-text))] sm:text-lg'>
               当前状态：{notice}
             </div>
           </section>
 
           <section>
-            <h2 className='mb-4 text-2xl font-semibold'>服务器已收到的日志</h2>
-            <div className='h-[650px] overflow-y-auto rounded-2xl border border-white/10 bg-black/35 p-4 font-mono text-sm'>
+            <h2 className='mb-4 text-xl font-semibold text-[rgb(var(--ui-text))] sm:text-2xl'>
+              服务器已收到的日志
+            </h2>
+            <div className='max-h-[65vh] min-h-[320px] overflow-y-auto rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] p-4 font-mono text-sm'>
               {events.length === 0 ? (
-                <p className='text-white/50'>等待遥控器事件……</p>
+                <p className='text-[rgb(var(--ui-text-muted))]'>
+                  等待遥控器事件……
+                </p>
               ) : (
                 <div className='space-y-2'>
                   {events.map((event) => (
                     <div
                       key={event.id}
-                      className='rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2'
+                      className='rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-3 py-2'
                     >
-                      <div className='flex justify-between gap-4 text-[#d5ff5f]'>
+                      <div className='flex justify-between gap-4 font-medium text-[rgb(var(--ui-accent))]'>
                         <span>{event.eventType}</span>
-                        <span className='text-white/45'>
+                        <span className='text-[rgb(var(--ui-text-muted))]'>
                           {new Date(event.receivedAt).toLocaleTimeString(
                             'zh-CN',
                             { hour12: false }
                           )}
                         </span>
                       </div>
-                      <pre className='mt-1 whitespace-pre-wrap break-all text-white/70'>
+                      <pre className='mt-1 whitespace-pre-wrap break-all text-[rgb(var(--ui-text-muted))]'>
                         {JSON.stringify(event.payload || {}, null, 2)}
                       </pre>
                     </div>
@@ -514,7 +537,7 @@ export default function TvRemoteDebugClient() {
                 </div>
               )}
             </div>
-            <p className='mt-3 break-all text-xs text-white/40'>
+            <p className='mt-3 break-all text-xs text-[rgb(var(--ui-text-muted))]'>
               会话：{sessionId || '正在初始化'}
             </p>
           </section>
@@ -523,21 +546,23 @@ export default function TvRemoteDebugClient() {
 
       {panel && (
         <div
-          className='fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-8 py-8 backdrop-blur-sm'
+          className='fixed inset-0 z-50 flex items-center justify-center bg-[rgb(var(--ui-bg)/0.82)] px-4 py-6 backdrop-blur-sm sm:px-8 sm:py-8'
           role='dialog'
           aria-modal='true'
           aria-label={panelTitle}
         >
           <div
             ref={panelRef}
-            className='max-h-full w-full max-w-4xl overflow-y-auto rounded-3xl border border-white/15 bg-[#0b1815] p-7 shadow-2xl'
+            className='max-h-full w-full max-w-4xl overflow-y-auto rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-6 shadow-ui-strong sm:p-7'
           >
             <div className='mb-6 flex items-center justify-between gap-5'>
               <div>
-                <p className='text-sm font-semibold tracking-[0.18em] text-[#d5ff5f]'>
+                <p className='text-sm font-semibold tracking-[0.18em] text-[rgb(var(--ui-accent))]'>
                   TV PANEL
                 </p>
-                <h2 className='mt-2 text-3xl font-semibold'>{panelTitle}</h2>
+                <h2 className='mt-2 text-2xl font-semibold text-[rgb(var(--ui-text))] sm:text-3xl'>
+                  {panelTitle}
+                </h2>
               </div>
               <button
                 type='button'
@@ -550,7 +575,7 @@ export default function TvRemoteDebugClient() {
             </div>
 
             {panel === 'episodes' && (
-              <div className='grid grid-cols-4 gap-3'>
+              <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
                 {Array.from({ length: 12 }, (_, index) => index + 1).map(
                   (number) => (
                     <button
@@ -559,7 +584,7 @@ export default function TvRemoteDebugClient() {
                       aria-label={`选择第 ${number} 集`}
                       className={`${controlClass} ${
                         episode === number
-                          ? 'border-[#d5ff5f] text-[#d5ff5f]'
+                          ? 'border-[rgb(var(--ui-accent))] text-[rgb(var(--ui-accent))]'
                           : ''
                       }`}
                       onClick={() => {
@@ -576,14 +601,16 @@ export default function TvRemoteDebugClient() {
             )}
 
             {panel === 'sources' && (
-              <div className='grid grid-cols-2 gap-4'>
+              <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
                 {['线路 A', '线路 B', '线路 C', '线路 D'].map((item) => (
                   <button
                     key={item}
                     type='button'
                     aria-label={`切换到${item}`}
                     className={`${controlClass} min-h-24 ${
-                      source === item ? 'border-[#d5ff5f] text-[#d5ff5f]' : ''
+                      source === item
+                        ? 'border-[rgb(var(--ui-accent))] text-[rgb(var(--ui-accent))]'
+                        : ''
                     }`}
                     onClick={() => {
                       setSource(item);
@@ -598,7 +625,7 @@ export default function TvRemoteDebugClient() {
             )}
 
             {panel === 'settings' && (
-              <div className='grid grid-cols-2 gap-4'>
+              <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
                 {['画面比例', '清晰度 1080P', '字幕设置', '退出电视模式'].map(
                   (item) => (
                     <button
@@ -615,7 +642,7 @@ export default function TvRemoteDebugClient() {
               </div>
             )}
 
-            <p className='mt-6 text-lg text-white/55'>
+            <p className='mt-6 text-base text-[rgb(var(--ui-text-muted))] sm:text-lg'>
               请在面板打开时按遥控器返回键，验证浏览器是否触发 popstate。
             </p>
           </div>

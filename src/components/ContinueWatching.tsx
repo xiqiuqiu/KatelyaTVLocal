@@ -292,7 +292,7 @@ export default function ContinueWatching({
   };
 
   return (
-    <section className={className}>
+    <section className={className ? `space-y-4 ${className}` : 'space-y-4'}>
       <SectionHeader
         action={
           !loading && playRecords.length > 0 ? (
@@ -304,13 +304,12 @@ export default function ContinueWatching({
             </ActionLink>
           ) : null
         }
-        className={tvMode ? 'mb-2' : 'mb-4'}
         title='继续观看'
       />
       <Row
         className={
           tvMode
-            ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
+            ? 'grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
             : '[&>div:first-child]:pb-2'
         }
       >

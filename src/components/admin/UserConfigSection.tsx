@@ -9,6 +9,7 @@ import Switch from '@/components/ui/Switch';
 
 import {
   type FeedbackState,
+  AdminTableShell,
   InlineFeedback,
   useRuntimeStorageType,
 } from './admin-shared';
@@ -224,7 +225,7 @@ export function UserConfigSection({
       </div>
 
       {showAddUserForm && (
-        <div className='rounded-ui-sm bg-[rgb(var(--ui-surface))] p-4'>
+        <div className='rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-end'>
             <div className='flex-1'>
               <label
@@ -274,12 +275,7 @@ export function UserConfigSection({
         </div>
       )}
 
-      <div
-        className='ui-admin-table-region overflow-x-auto'
-        role='region'
-        aria-label='用户数据表格'
-        tabIndex={0}
-      >
+      <AdminTableShell label='用户数据表格'>
         <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
           <thead>
             <tr>
@@ -335,7 +331,7 @@ export function UserConfigSection({
 
               return (
                 <Fragment key={user.username}>
-                  <tr>
+                  <tr data-selected={rowAction ? 'true' : undefined}>
                     <td className='px-3 py-3 whitespace-nowrap text-sm font-medium text-[rgb(var(--ui-text))]'>
                       {user.username}
                     </td>
@@ -558,7 +554,7 @@ export function UserConfigSection({
             })}
           </tbody>
         </table>
-      </div>
+      </AdminTableShell>
     </div>
   );
 }

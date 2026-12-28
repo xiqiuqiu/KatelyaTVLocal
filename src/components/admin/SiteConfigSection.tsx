@@ -81,7 +81,7 @@ export function SiteConfigSection({ config }: { config: AdminConfig | null }) {
 
       {isEnvManaged ? (
         <div
-          className='flex flex-wrap items-center gap-x-6 gap-y-2 rounded-ui-sm bg-[rgb(var(--ui-surface))] px-4 py-3 text-sm'
+          className='flex flex-wrap items-center gap-x-6 gap-y-2 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] px-4 py-3 text-sm'
           title={`当前为 ${
             isD1Storage ? 'D1' : 'Upstash'
           } 环境，站点名称、站点公告、图片代理及豆瓣代理请通过环境变量修改`}

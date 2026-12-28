@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import type { AiUsageReport, AiUsageSubject } from './admin-shared';
+import {
+  type AiUsageReport,
+  type AiUsageSubject,
+  AdminTableShell,
+} from './admin-shared';
 
 export function AiUsageSection() {
   const [report, setReport] = useState<AiUsageReport | null>(null);
@@ -69,7 +73,7 @@ export function AiUsageSection() {
       {error && (
         <div
           role='alert'
-          className='rounded-ui-sm bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
+          className='rounded-ui-sm border border-[rgb(var(--ui-critical)/0.3)] bg-[rgb(var(--ui-critical)/0.12)] px-4 py-3 text-sm text-[rgb(var(--ui-critical))]'
         >
           {error}
         </div>
@@ -83,12 +87,7 @@ export function AiUsageSection() {
 
       {report && (
         <>
-          <div
-            className='ui-admin-table-region overflow-x-auto'
-            role='region'
-            aria-label='每日 AI 用量表格'
-            tabIndex={0}
-          >
+          <AdminTableShell label='每日 AI 用量表格'>
             <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
               <thead>
                 <tr>
@@ -125,7 +124,7 @@ export function AiUsageSection() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </AdminTableShell>
 
           <div className='space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-3'>
@@ -133,7 +132,7 @@ export function AiUsageSection() {
                 今日用量排行
               </h3>
               <div
-                className='inline-flex gap-1 rounded-ui-sm bg-[rgb(var(--ui-surface))] p-1'
+                className='inline-flex gap-1 rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-1'
                 role='group'
                 aria-label='排行维度'
               >
@@ -157,11 +156,8 @@ export function AiUsageSection() {
                 </button>
               </div>
             </div>
-            <div
-              className='ui-admin-table-region overflow-x-auto'
-              role='region'
-              aria-label={rankTab === 'users' ? '用户用量排行' : 'IP 用量排行'}
-              tabIndex={0}
+            <AdminTableShell
+              label={rankTab === 'users' ? '用户用量排行' : 'IP 用量排行'}
             >
               <table className='min-w-full divide-y divide-[rgb(var(--ui-border))]'>
                 <thead>
@@ -218,7 +214,7 @@ export function AiUsageSection() {
                   )}
                 </tbody>
               </table>
-            </div>
+            </AdminTableShell>
           </div>
         </>
       )}

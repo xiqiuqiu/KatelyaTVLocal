@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { twMerge } from 'tailwind-merge';
 
 interface SectionHeaderProps {
   action?: ReactNode;
@@ -15,7 +16,10 @@ export default function SectionHeader({
 }: SectionHeaderProps) {
   return (
     <div
-      className={`ui-section-header flex items-center justify-between gap-3 ${className}`.trim()}
+      className={twMerge(
+        'ui-section-header flex items-center justify-between gap-3',
+        className
+      )}
     >
       <div className='min-w-0'>
         <h2 className='text-lg font-semibold tracking-tight text-[rgb(var(--ui-text))] sm:text-xl'>

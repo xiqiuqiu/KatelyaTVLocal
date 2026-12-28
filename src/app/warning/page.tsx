@@ -1,5 +1,6 @@
 import { AlertTriangle, LockKeyhole } from 'lucide-react';
 import { Metadata } from 'next';
+import Link from 'next/link';
 
 export const metadata: Metadata = {
   title: '安全警告 - ReelFind',
@@ -14,7 +15,11 @@ export default function WarningPage() {
       <div className='w-full max-w-2xl rounded-ui-lg border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-5 sm:p-8'>
         <div className='mb-5 flex justify-center sm:mb-6'>
           <div className='flex h-14 w-14 items-center justify-center rounded-full bg-[rgb(var(--ui-critical)/0.14)] text-[rgb(var(--ui-critical))] sm:h-16 sm:w-16'>
-            <AlertTriangle aria-hidden className='h-8 w-8 sm:h-9 sm:w-9' />
+            <AlertTriangle
+              aria-hidden='true'
+              className='h-8 w-8 sm:h-9 sm:w-9'
+              strokeWidth={1.5}
+            />
           </div>
         </div>
 
@@ -47,8 +52,12 @@ export default function WarningPage() {
           </div>
 
           <div className='rounded-ui-md border border-[rgb(var(--ui-accent-warm)/0.3)] bg-[rgb(var(--ui-accent-warm)/0.1)] p-4'>
-            <h3 className='mb-1.5 flex items-center gap-2 text-base font-semibold text-[rgb(var(--ui-accent-warm))] sm:text-lg'>
-              <LockKeyhole aria-hidden className='h-4 w-4 shrink-0' />
+            <h3 className='mb-1.5 flex items-center gap-2 text-base font-semibold text-[rgb(var(--ui-accent))] sm:text-lg'>
+              <LockKeyhole
+                aria-hidden='true'
+                className='h-4 w-4 shrink-0'
+                strokeWidth={1.75}
+              />
               安全配置建议
             </h3>
             <p className='text-sm text-[rgb(var(--ui-text))] sm:text-base'>
@@ -61,8 +70,13 @@ export default function WarningPage() {
           </div>
         </div>
 
-        <div className='mt-6 border-t border-[rgb(var(--ui-border))] pt-4 text-center text-xs text-[rgb(var(--ui-text-muted))] sm:mt-8 sm:pt-6 sm:text-sm'>
-          <p>为确保系统安全性和合规性，请及时完成安全配置</p>
+        <div className='mt-6 flex flex-col items-center gap-3 border-t border-[rgb(var(--ui-border))] pt-5 text-center sm:mt-8 sm:pt-6'>
+          <Link href='/' className='ui-primary-button'>
+            返回首页
+          </Link>
+          <p className='text-xs text-[rgb(var(--ui-text-muted))] sm:text-sm'>
+            配置环境变量后重新部署并刷新页面即可生效
+          </p>
         </div>
       </div>
     </main>

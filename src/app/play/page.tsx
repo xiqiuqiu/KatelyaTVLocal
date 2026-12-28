@@ -589,6 +589,7 @@ function StartupBudgetPanel({
   onLeave: () => void;
 }) {
   const primary = useRef<HTMLButtonElement>(null);
+  const isSingleAction = selecting && hasSources;
   useEffect(() => {
     primary.current?.focus();
   }, [selecting]);
@@ -596,7 +597,7 @@ function StartupBudgetPanel({
     <dialog
       open
       aria-labelledby='startup-budget-title'
-      className='relative m-0 w-full max-w-lg rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))] p-5 text-center text-[rgb(var(--ui-text))] shadow-ui-strong'
+      className='ui-startup-budget relative m-0 w-full max-w-lg rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] p-4 text-center text-[rgb(var(--ui-text))] shadow-ui-strong sm:p-5'
     >
       <h2 id='startup-budget-title' className='text-lg font-semibold'>
         {selecting ? '选择播放线路' : '暂未开始播放'}
@@ -610,7 +611,13 @@ function StartupBudgetPanel({
             : '暂未获取到线路，可重新获取线路或返回搜索。'
           : '这次连接已等待 30 秒，暂未开始播放。'}
       </p>
-      <div className='mt-5 grid gap-2 sm:grid-cols-3'>
+      <div
+        className={
+          isSingleAction
+            ? 'mt-5 flex justify-center'
+            : 'mt-5 grid gap-2 sm:grid-cols-3'
+        }
+      >
         {!selecting && (
           <>
             <button
@@ -675,7 +682,7 @@ function PlayLoadingView({
           <StartupBudgetPanel {...session.startupPanelProps} />
           {session.startupPanelProps.selecting &&
             session.availableSources.length > 0 && (
-              <div className='w-full'>
+              <PlayerSidebar className='min-w-0 w-full'>
                 <EpisodeSelector
                   activeTab='sources'
                   tvMode={session.isTvMode}
@@ -696,7 +703,7 @@ function PlayLoadingView({
                   sessionFailedSourceKeys={session.sessionFailedSourceKeys}
                   onProbeOutcome={session.handleSelectorProbeOutcome}
                 />
-              </div>
+              </PlayerSidebar>
             )}
         </div>
       ) : (
@@ -753,10 +760,14 @@ function PlayErrorView({
   };
   const copy = errorCopy[session.errorKind] || errorCopy.generic;
   const searchTarget = session.searchTitle || session.videoTitle;
+  const hasPrimaryAlternateSourceAction = Boolean(
+    session.errorKind === 'missing-episode' &&
+      session.missingEpisodePrompt?.alternateSourcesWithEpisode[0]
+  );
 
   return (
     <PageLayout activePath='/play' tvMode={session.isTvMode}>
-      <div className='ui-play-error flex min-h-[70vh] items-center justify-center px-3'>
+      <div className='ui-play-error flex min-h-[70vh] items-center justify-center'>
         <Surface
           variant='plain'
           className='ui-loading-panel mx-auto w-full max-w-xl px-6 py-8 text-center sm:px-8 sm:py-10'
@@ -805,7 +816,11 @@ function PlayErrorView({
             <button
               type='button'
               onClick={() => window.location.reload()}
-              className='ui-primary-button'
+              className={
+                hasPrimaryAlternateSourceAction
+                  ? 'ui-secondary-button'
+                  : 'ui-primary-button'
+              }
             >
               <RefreshCw className='h-4 w-4' />
               重新加载
@@ -952,10 +967,7 @@ function PlayVideoSurface({
     !session.inPlayerFailure &&
     !session.startupPresentation;
   return (
-    <Surface
-      variant='plain'
-      className='min-w-0 self-start overflow-hidden bg-black'
-    >
+    <div className='min-w-0 self-start overflow-hidden rounded-ui-md border border-[rgb(var(--ui-border))] bg-black'>
       <div
         className='relative aspect-video w-full overflow-hidden'
         data-player-loading-overlay={showPlayerLoadingOverlay || undefined}
@@ -972,7 +984,7 @@ function PlayVideoSurface({
               role='status'
               aria-live='polite'
               data-network-slow-notice='true'
-              className='rounded-full border border-white/25 bg-black/88 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
+              className='rounded-full border border-white/25 bg-black/90 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
             >
               {session.networkSlowNotice}
             </div>
@@ -980,18 +992,18 @@ function PlayVideoSurface({
         )}
 
         {session.deadSegmentUndoToast && (
-          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-45 flex justify-center px-3 md:bottom-16'>
+          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-[45] flex justify-center px-3 md:bottom-16'>
             <div
               role='status'
               aria-live='polite'
               data-dead-segment-undo-toast='true'
-              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/88 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
+              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/90 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
             >
               <span>已跳过失效片段</span>
               <button
                 type='button'
                 onClick={session.handleUndoDeadSegmentSkip}
-                className='rounded-full border border-white/30 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white transition hover:bg-white/25'
+                className='inline-flex min-h-8 items-center justify-center rounded-full border border-white/30 bg-white/15 px-3 text-xs font-semibold text-white transition hover:bg-white/25'
               >
                 撤销
               </button>
@@ -1011,12 +1023,12 @@ function PlayVideoSurface({
         )}
 
         {session.outroCountdownToast && (
-          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-45 flex justify-center px-3 md:bottom-16'>
+          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-[45] flex justify-center px-3 md:bottom-16'>
             <div
               role='status'
               aria-live='polite'
               data-outro-countdown-toast='true'
-              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/88 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
+              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/90 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
             >
               <span>
                 即将跳过片尾进入第{' '}
@@ -1026,7 +1038,7 @@ function PlayVideoSurface({
               <button
                 type='button'
                 onClick={session.handleCancelOutroSkip}
-                className='rounded-full border border-white/30 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white transition hover:bg-white/25'
+                className='inline-flex min-h-8 items-center justify-center rounded-full border border-white/30 bg-white/15 px-3 text-xs font-semibold text-white transition hover:bg-white/25'
               >
                 取消
               </button>
@@ -1035,18 +1047,18 @@ function PlayVideoSurface({
         )}
 
         {!session.outroCountdownToast && session.introSkipUndoToast && (
-          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-45 flex justify-center px-3 md:bottom-16'>
+          <div className='pointer-events-none absolute inset-x-0 bottom-14 z-[45] flex justify-center px-3 md:bottom-16'>
             <div
               role='status'
               aria-live='polite'
               data-intro-skip-undo-toast='true'
-              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/88 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
+              className='pointer-events-auto flex items-center gap-3 rounded-full border border-white/25 bg-black/90 px-4 py-2 text-sm font-medium text-white shadow-ui-strong backdrop-blur-md'
             >
               <span>已跳过片头</span>
               <button
                 type='button'
                 onClick={session.handleUndoIntroSkip}
-                className='rounded-full border border-white/30 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white transition hover:bg-white/25'
+                className='inline-flex min-h-8 items-center justify-center rounded-full border border-white/30 bg-white/15 px-3 text-xs font-semibold text-white transition hover:bg-white/25'
               >
                 撤销
               </button>
@@ -1068,9 +1080,15 @@ function PlayVideoSurface({
         {session.inPlayerFailure && !session.inPlayerFailure.deferred && (
           <div
             data-tv-player-blocking-overlay='true'
-            className='absolute inset-0 z-[80] flex items-center justify-center bg-black/85 px-4'
+            role='dialog'
+            aria-label={
+              session.inPlayerFailure.reason === 'source-unavailable-paused'
+                ? '暂停期间线路已中断'
+                : '当前线路无法继续恢复'
+            }
+            className='absolute inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-black/85 p-3 sm:items-center sm:p-4'
           >
-            <div className='w-full max-w-sm rounded-ui-md border border-white/15 bg-black/90 p-5 text-center text-white shadow-ui-strong'>
+            <div className='w-full max-w-sm rounded-ui-md border border-white/15 bg-black/90 p-4 text-center text-white shadow-ui-strong sm:p-5'>
               <h3 className='text-lg font-semibold'>
                 {session.inPlayerFailure.reason === 'source-unavailable-paused'
                   ? '暂停期间线路已中断'
@@ -1089,14 +1107,14 @@ function PlayVideoSurface({
                 <button
                   type='button'
                   onClick={session.handleRetryPlayback}
-                  className='inline-flex min-h-11 items-center justify-center rounded-ui-md bg-white px-4 text-sm font-semibold text-black transition hover:bg-white/90'
+                  className='inline-flex min-h-11 items-center justify-center rounded-ui-sm bg-white px-4 text-sm font-semibold text-black transition hover:bg-white/90'
                 >
                   重试当前线路
                 </button>
                 <button
                   type='button'
                   onClick={() => session.handleOpenRecoveryPanel('sources')}
-                  className='inline-flex min-h-11 items-center justify-center rounded-ui-md border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
+                  className='inline-flex min-h-11 items-center justify-center rounded-ui-sm border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
                 >
                   切换线路
                 </button>
@@ -1104,7 +1122,7 @@ function PlayVideoSurface({
                   <button
                     type='button'
                     onClick={() => session.handleOpenRecoveryPanel('episodes')}
-                    className='inline-flex min-h-11 items-center justify-center rounded-ui-md border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
+                    className='inline-flex min-h-11 items-center justify-center rounded-ui-sm border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
                   >
                     选择其他集数
                   </button>
@@ -1112,7 +1130,7 @@ function PlayVideoSurface({
                 <button
                   type='button'
                   onClick={() => session.router.back()}
-                  className='inline-flex min-h-11 items-center justify-center rounded-ui-md px-4 text-sm font-semibold text-white/80 transition hover:text-white'
+                  className='inline-flex min-h-11 items-center justify-center rounded-ui-sm px-4 text-sm font-semibold text-white/80 transition hover:text-white'
                 >
                   返回上一页
                 </button>
@@ -1126,9 +1144,9 @@ function PlayVideoSurface({
             data-tv-player-blocking-overlay='true'
             role='dialog'
             aria-label='所选线路缺少当前集'
-            className='absolute inset-0 z-[85] flex items-center justify-center bg-black/85 px-4'
+            className='absolute inset-0 z-[85] flex items-start justify-center overflow-y-auto bg-black/85 p-3 sm:items-center sm:p-4'
           >
-            <div className='w-full max-w-sm rounded-ui-md border border-white/15 bg-black/90 p-5 text-center text-white shadow-ui-strong'>
+            <div className='w-full max-w-sm rounded-ui-md border border-white/15 bg-black/90 p-4 text-center text-white shadow-ui-strong sm:p-5'>
               <h3 className='text-lg font-semibold'>
                 {session.missingEpisodePrompt.targetSource?.source_name
                   ? `${session.missingEpisodePrompt.targetSource.source_name} 缺第 ${session.missingEpisodePrompt.requestedEpisodeNumber} 集`
@@ -1141,7 +1159,7 @@ function PlayVideoSurface({
                 <button
                   type='button'
                   onClick={session.handleMissingEpisodeSwitchAlternate}
-                  className='inline-flex min-h-11 items-center justify-center rounded-ui-md bg-white px-4 text-sm font-semibold text-black transition hover:bg-white/90'
+                  className='inline-flex min-h-11 items-center justify-center rounded-ui-sm bg-white px-4 text-sm font-semibold text-black transition hover:bg-white/90'
                 >
                   切换其他含第{' '}
                   {session.missingEpisodePrompt.requestedEpisodeNumber} 集的线路
@@ -1149,7 +1167,7 @@ function PlayVideoSurface({
                 <button
                   type='button'
                   onClick={session.handleMissingEpisodeReselect}
-                  className='inline-flex min-h-11 items-center justify-center rounded-ui-md border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
+                  className='inline-flex min-h-11 items-center justify-center rounded-ui-sm border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
                 >
                   重选集数
                 </button>
@@ -1157,7 +1175,7 @@ function PlayVideoSurface({
                   <button
                     type='button'
                     onClick={session.handleMissingEpisodePlayFirst}
-                    className='inline-flex min-h-11 items-center justify-center rounded-ui-md border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
+                    className='inline-flex min-h-11 items-center justify-center rounded-ui-sm border border-white/20 bg-white/10 px-4 text-sm font-semibold text-white transition hover:bg-white/15'
                   >
                     从第 1 集播放
                   </button>
@@ -1165,7 +1183,7 @@ function PlayVideoSurface({
                 <button
                   type='button'
                   onClick={session.dismissMissingEpisodePrompt}
-                  className='inline-flex min-h-11 items-center justify-center rounded-ui-md px-4 text-sm font-semibold text-white/80 transition hover:text-white'
+                  className='inline-flex min-h-11 items-center justify-center rounded-ui-sm px-4 text-sm font-semibold text-white/80 transition hover:text-white'
                 >
                   留在当前画面
                 </button>
@@ -1177,7 +1195,7 @@ function PlayVideoSurface({
         {session.startupPresentation && (
           <div
             data-tv-player-blocking-overlay='true'
-            className='absolute inset-0 z-[90] flex items-center justify-center bg-black/85 p-4'
+            className='absolute inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-black/85 p-3 sm:items-center sm:p-4'
           >
             <StartupBudgetPanel {...session.startupPanelProps} />
           </div>
@@ -1188,32 +1206,35 @@ function PlayVideoSurface({
           <PlayerLoadingOverlay
             stage={session.videoLoadingStage}
             sourceSwitchProgress={session.sourceSwitchProgress}
+            tvMode={session.isTvMode}
           />
         )}
 
         {session.playbackDebugEnabled && (
-          <div className='absolute bottom-3 right-3 z-30 text-xs text-amber-50'>
+          <div className='absolute right-3 top-3 z-30 text-xs text-white'>
             {session.playbackDebugCollapsed ? (
               <button
                 type='button'
                 onClick={() => session.setPlaybackDebugCollapsed(false)}
-                className='rounded-full border border-amber-400/40 bg-black/75 px-3 py-1.5 font-medium text-amber-100 shadow-ui-strong transition hover:bg-black/90'
+                className='rounded-full border border-[rgb(var(--ui-accent)/0.45)] bg-black/80 px-3 py-1.5 font-medium text-[rgb(var(--ui-accent-warm))] shadow-ui-strong transition hover:bg-black/90'
               >
                 调试 · {session.playbackDebugEvents.length}
               </button>
             ) : (
-              <div className='w-[min(300px,calc(100vw-2rem))] overflow-hidden rounded-ui-md border border-amber-400/40 bg-black/80 p-2.5 shadow-ui-strong'>
+              <div className='w-[min(300px,calc(100vw-2rem))] overflow-hidden rounded-ui-md border border-[rgb(var(--ui-accent)/0.45)] bg-black/85 p-3 text-xs shadow-ui-strong'>
                 <div className='mb-2 flex items-center justify-between gap-2'>
-                  <span className='font-semibold'>播放调试</span>
+                  <span className='font-semibold text-[rgb(var(--ui-accent-warm))]'>
+                    播放调试
+                  </span>
                   <button
                     type='button'
                     onClick={() => session.setPlaybackDebugCollapsed(true)}
-                    className='rounded border border-white/10 bg-white/10 px-2 py-0.5 text-[11px] text-amber-100 transition hover:bg-white/20'
+                    className='rounded-ui-xs border border-white/15 bg-white/10 px-2 py-0.5 text-xs text-white/90 transition hover:bg-white/20'
                   >
                     收起
                   </button>
                 </div>
-                <div className='mb-2 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] text-amber-100/90'>
+                <div className='mb-2 grid grid-cols-2 gap-x-2 gap-y-1 text-xs text-white/85'>
                   <div>
                     <PlaybackDebugPlayhead
                       currentTimeRef={session.currentPlayTimeRef}
@@ -1235,22 +1256,22 @@ function PlayVideoSurface({
                 </div>
                 <div className='max-h-24 space-y-1 overflow-hidden'>
                   {session.playbackDebugEvents.length === 0 ? (
-                    <div className='text-amber-100/70'>等待播放事件...</div>
+                    <div className='text-white/70'>等待播放事件...</div>
                   ) : (
                     session.playbackDebugEvents.slice(0, 3).map((event) => (
                       <div
                         key={`${event.createdAt}-${event.eventType}`}
-                        className='rounded bg-white/5 px-2 py-1'
+                        className='rounded-ui-xs bg-white/5 px-2 py-1'
                       >
                         <div className='flex justify-between gap-2'>
                           <span className='truncate font-medium'>
                             {event.eventType}
                           </span>
-                          <span>
+                          <span className='tabular-nums text-[rgb(var(--ui-accent-warm))]'>
                             {formatDebugPlaybackTime(event.currentTime)}
                           </span>
                         </div>
-                        <div className='truncate text-amber-100/80'>
+                        <div className='truncate text-white/75'>
                           {event.message}
                         </div>
                       </div>
@@ -1262,7 +1283,7 @@ function PlayVideoSurface({
           </div>
         )}
       </div>
-    </Surface>
+    </div>
   );
 }
 
@@ -12566,7 +12587,7 @@ function usePlayPageSession() {
                   detailRef.current.episodes.length - 1
                   ? {}
                   : { display: 'none' },
-              html: '<i class="art-icon flex"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" fill="currentColor"/></svg></i>',
+              html: '<i class="art-icon flex" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg></i>',
               tooltip: '播放下一集',
               click: function () {
                 handleNextEpisode();

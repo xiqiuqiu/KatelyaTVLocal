@@ -1,5 +1,6 @@
 'use client';
 
+import { ArrowUpDown, Check } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 
 import { formatEpisodeDisplayLabel } from '@/lib/episode-alignment';
@@ -137,7 +138,7 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
   return (
     <div className='flex min-h-0 flex-1 flex-col'>
       <div className='mb-3 flex flex-shrink-0 items-center gap-2'>
-        <div className='relative min-w-0 flex-1 overflow-hidden rounded-ui-md bg-[rgb(var(--ui-bg-elevated))]'>
+        <div className='relative min-w-0 flex-1 overflow-hidden rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface-strong))]'>
           <div
             className='snap-x snap-mandatory touch-pan-x overflow-x-auto overflow-y-hidden scroll-smooth scrollbar-thin scrollbar-track-transparent scrollbar-thumb-[rgb(var(--ui-border))] hover:scrollbar-thumb-[rgb(var(--ui-border))] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-[rgb(var(--ui-border))] hover:[&::-webkit-scrollbar-thumb]:bg-[rgb(var(--ui-border))] [&::-webkit-scrollbar-track]:bg-transparent'
             ref={categoryContainerRef}
@@ -148,18 +149,11 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
               WebkitOverflowScrolling: 'touch',
             }}
           >
-            <div className='ui-player-category-list flex min-w-max gap-1.5 px-1.5 py-1.5'>
+            <div className='ui-player-category-list flex min-w-max gap-1.5 p-1'>
               {categories.map((label, idx) => {
                 const isActive = idx === currentPage;
-                const getButtonWidth = (text: string) => {
-                  if (text.length <= 2) return 'w-12';
-                  if (text.length <= 5) return 'w-16';
-                  if (text.length <= 8) return 'w-20';
-                  if (text.length <= 11) return 'w-24';
-                  return 'w-28';
-                };
-
-                const buttonWidth = getButtonWidth(label);
+                const buttonWidth =
+                  label.length <= 2 ? 'min-w-12 w-auto' : 'min-w-16 w-auto';
 
                 return (
                   <button
@@ -177,8 +171,8 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
                       totalEpisodes
                     )} 集`}
                   >
-                    <span className='relative z-10 flex items-center justify-center truncate'>
-                      <span className='truncate'>{label}</span>
+                    <span className='relative z-10 flex items-center justify-center'>
+                      <span>{label}</span>
                     </span>
                   </button>
                 );
@@ -187,30 +181,23 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
           </div>
         </div>
         <button
-          className='flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-ui-md border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] transition-[border-color,background-color,color] duration-150 hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]'
+          className='flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-ui-sm border border-[rgb(var(--ui-border))] bg-[rgb(var(--ui-surface))] text-[rgb(var(--ui-text-muted))] transition-[border-color,background-color,color] duration-150 hover:border-[rgb(var(--ui-accent)/0.45)] hover:bg-[rgb(var(--ui-surface-strong)/0.82)] hover:text-[rgb(var(--ui-text))]'
           aria-label='切换集数排序'
+          aria-pressed={descending}
           title={descending ? '切换为正序' : '切换为倒序'}
           onClick={onToggleDescending}
           type='button'
         >
-          <svg
-            className='w-4 h-4'
-            fill='none'
-            stroke='currentColor'
-            viewBox='0 0 24 24'
-          >
-            <path
-              strokeLinecap='round'
-              strokeLinejoin='round'
-              strokeWidth='2'
-              d='M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4'
-            />
-          </svg>
+          <ArrowUpDown
+            className='h-4 w-4'
+            strokeWidth={1.75}
+            aria-hidden='true'
+          />
         </button>
       </div>
 
       <div
-        className={`ui-player-episode-grid grid flex-1 justify-center gap-2 overflow-y-auto pb-1 pr-0.5 ${
+        className={`ui-player-episode-grid grid flex-1 justify-center gap-2 overflow-y-auto pb-1 pr-1 ${
           hasWideLabels
             ? 'grid-cols-[repeat(auto-fill,minmax(76px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(84px,1fr))]'
             : 'grid-cols-[repeat(auto-fill,minmax(44px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(48px,1fr))]'
@@ -266,19 +253,13 @@ const EpisodeSelectorEpisodes: React.FC<EpisodeSelectorEpisodesProps> = ({
               {!isActive && watchState === 'watched' ? (
                 <span
                   aria-hidden='true'
-                  className='pointer-events-none absolute right-1 top-1 flex h-2.5 w-2.5 items-center justify-center text-[rgb(var(--ui-success))]'
+                  className='pointer-events-none absolute right-1 top-1 flex h-3 w-3 items-center justify-center text-[rgb(var(--ui-success))]'
                 >
-                  <svg
-                    className='h-2.5 w-2.5'
-                    viewBox='0 0 12 12'
-                    fill='none'
-                    stroke='currentColor'
-                    strokeWidth='2.2'
-                    strokeLinecap='round'
-                    strokeLinejoin='round'
-                  >
-                    <path d='M2.5 6.2 4.9 8.6 9.5 3.6' />
-                  </svg>
+                  <Check
+                    className='h-3 w-3'
+                    strokeWidth={2.2}
+                    aria-hidden='true'
+                  />
                 </span>
               ) : null}
               {!isActive &&

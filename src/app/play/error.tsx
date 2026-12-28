@@ -1,8 +1,14 @@
 'use client';
 
-import { AlertCircle, ArrowLeft, RefreshCw } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Home, RefreshCw } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+
+import {
+  TV_MODE_PREFERENCE_COOKIE,
+  TV_MODE_QUERY_PARAM,
+} from '@/lib/tv-interaction';
 
 import PageLayout from '@/components/PageLayout';
 import Surface from '@/components/ui/Surface';
@@ -15,15 +21,34 @@ export default function PlayError({
   reset: () => void;
 }) {
   const router = useRouter();
+  const [tvMode, setTvMode] = useState(false);
 
   useEffect(() => {
     // eslint-disable-next-line no-console
     console.error('播放页渲染异常:', error);
   }, [error]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tvParam = params.get(TV_MODE_QUERY_PARAM);
+    if (tvParam === '1') {
+      setTvMode(true);
+      return;
+    }
+    if (tvParam === '0') {
+      setTvMode(false);
+      return;
+    }
+    const cookieMatch = document.cookie
+      .split(';')
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith(`${TV_MODE_PREFERENCE_COOKIE}=`));
+    setTvMode(cookieMatch === `${TV_MODE_PREFERENCE_COOKIE}=tv`);
+  }, []);
+
   return (
-    <PageLayout activePath='/play'>
-      <div className='ui-play-error flex min-h-[70vh] items-center justify-center px-3'>
+    <PageLayout activePath='/play' tvMode={tvMode}>
+      <div className='ui-play-error flex min-h-[70vh] items-center justify-center'>
         <Surface
           variant='plain'
           className='ui-loading-panel mx-auto w-full max-w-xl px-6 py-8 text-center sm:px-8 sm:py-10'
@@ -41,7 +66,7 @@ export default function PlayError({
             </p>
           </div>
 
-          <div className='mt-8 grid gap-3 sm:grid-cols-2'>
+          <div className='mt-8 grid gap-3 sm:grid-cols-3'>
             <button
               type='button'
               onClick={() => reset()}
@@ -59,6 +84,16 @@ export default function PlayError({
               <ArrowLeft className='h-4 w-4' />
               返回上一页
             </button>
+
+            <Link
+              href={tvMode ? '/?tv=1' : '/'}
+              className={`ui-secondary-button${
+                tvMode ? ' min-h-16 text-[26px]' : ''
+              }`}
+            >
+              <Home className='h-4 w-4' />
+              返回首页
+            </Link>
           </div>
         </Surface>
       </div>

@@ -144,7 +144,9 @@ export default function PlayRecommendations({
       <SectionHeader title='相关推荐' />
       <Row
         className={
-          tvMode ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5' : undefined
+          tvMode
+            ? 'grid-cols-2 sm:grid-cols-3 md:gap-6 lg:grid-cols-5'
+            : undefined
         }
       >
         {loading

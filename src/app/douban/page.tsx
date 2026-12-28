@@ -278,7 +278,7 @@ function DoubanPageClient() {
         />
 
         <section className='space-y-4'>
-          <Surface className='ui-discovery-controls' variant='plain'>
+          <div className='ui-discovery-controls'>
             <DoubanSelector
               type={type as 'movie' | 'tv' | 'show'}
               primarySelection={primarySelection}
@@ -286,12 +286,18 @@ function DoubanPageClient() {
               onPrimaryChange={handlePrimaryChange}
               onSecondaryChange={handleSecondaryChange}
             />
-          </Surface>
+          </div>
         </section>
 
         <div className='ui-library-posters min-w-0' ref={listContainerRef}>
           {/* 内容网格 */}
-          <PosterGrid className='grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
+          <PosterGrid
+            className={
+              tvMode
+                ? 'grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-5'
+                : 'grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'
+            }
+          >
             {loading
               ? // 显示骨架屏
                 skeletonData.map((index) => (
@@ -308,6 +314,7 @@ function DoubanPageClient() {
                   <div key={`${item.title}-${index}`} className='w-full'>
                     <VideoCard
                       from='douban'
+                      size={tvMode ? 'default' : 'small'}
                       tvMode={tvMode}
                       title={item.title}
                       poster={item.poster}
@@ -389,7 +396,7 @@ const DoubanFallback = () => {
           aria-label='正在加载片单'
           aria-busy='true'
         >
-          <PosterGrid className='grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
+          <PosterGrid className='grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6'>
             {Array.from({ length: 25 }, (_, index) => index).map((index) => (
               <SkeletonPosterCard
                 key={index}
